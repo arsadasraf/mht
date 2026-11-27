@@ -104,19 +104,30 @@ export const storeApi = apiSlice.injectEndpoints({
       }),
       providesTags: ['DeliveryChallan']
     }),
+    getNextDcNumber: builder.query({
+      query: () => '/store/dc/next-number',
+      providesTags: ['DeliveryChallan']
+    }),
     createDeliveryChallan: builder.mutation({
       query: (data) => ({
         url: '/store/dc',
         method: 'POST',
         body: data
       }),
-      invalidatesTags: ['DeliveryChallan']
+      invalidatesTags: ['DeliveryChallan', 'Inventory']
     }),
     markDcReturned: builder.mutation({
       query: ({ id, returnNotes, returnedItems }) => ({
         url: `/store/dc/${id}/return`,
         method: 'POST',
         body: { returnNotes, returnedItems }
+      }),
+      invalidatesTags: ['DeliveryChallan', 'Inventory']
+    }),
+    deleteDeliveryChallan: builder.mutation({
+      query: (id) => ({
+        url: `/store/dc/${id}`,
+        method: 'DELETE'
       }),
       invalidatesTags: ['DeliveryChallan', 'Inventory']
     }),
@@ -244,8 +255,10 @@ export const {
   useGetWipInventoryQuery,
   useReturnWipMaterialMutation,
   useGetDeliveryChallansQuery,
+  useGetNextDcNumberQuery,
   useCreateDeliveryChallanMutation,
   useMarkDcReturnedMutation,
+  useDeleteDeliveryChallanMutation,
   useGetStoreMastersQuery,
   useCreateStoreMasterMutation,
   useGetStoreConfigQuery,

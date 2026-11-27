@@ -1,0 +1,18 @@
+model ModuleGovernanceConfig {
+  id               String   @id @default(uuid()) @db.Uuid
+  moduleKey        String   @unique // e.g. "store", "purchase", "crm", "project-setup", "design", "quality", "production-trial", "dispatch", "after-sales"
+  prefixPolicy     Json     @default("{}")
+  timePolicy       Json     @default("{}")
+  approvalPolicy   Json     @default("{}")
+
+  // Universal Action Tracking
+  createdById      String?  @db.Uuid
+  createdByName    String   @default("")
+  updatedById      String?  @db.Uuid
+  updatedByName    String   @default("")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([moduleKey])
+  @@map("module_governance_configs")
+}

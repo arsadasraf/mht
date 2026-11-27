@@ -40,7 +40,7 @@ services:
   # 2. Machine House ERP Backend API (Fetches Image, Zero Local Build)
   # ----------------------------------------------------------------------------
   backend:
-    image: minsarsad/mht-backend:v1
+    image: minsarsad/mht-backend:${IMAGE_TAG:-v1}
     container_name: mht-backend
     restart: unless-stopped
     ports:
@@ -52,6 +52,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5000/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - mht-network
 
@@ -59,7 +65,7 @@ services:
   # 3. Machine House ERP Frontend (Fetches Image, Zero Local Build)
   # ----------------------------------------------------------------------------
   frontend:
-    image: minsarsad/mht-frontend:v1
+    image: minsarsad/mht-frontend:${IMAGE_TAG:-v1}
     container_name: mht-frontend
     restart: unless-stopped
     ports:
@@ -67,7 +73,8 @@ services:
     env_file:
       - .env.prod
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - mht-network
 

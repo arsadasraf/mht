@@ -27,6 +27,7 @@ import {
   useGetPurchaseOrdersQuery
 } from '../api/purchaseApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface PurchaseBill {
   id: string;
@@ -460,7 +461,7 @@ export default function PurchaseBillsTab() {
         {/* Center: Month & Year Selector */}
         <div className="flex items-center gap-2">
           {/* Year Dropdown */}
-          <select
+          <SmartSelect
             value={selectedYear}
             onChange={(e) => setSelectedYear(e.target.value)}
             className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -471,10 +472,10 @@ export default function PurchaseBillsTab() {
                 {yr}
               </option>
             ))}
-          </select>
+          </SmartSelect>
 
           {/* Month Dropdown */}
-          <select
+          <SmartSelect
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
             className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -485,7 +486,7 @@ export default function PurchaseBillsTab() {
                 {m.label}
               </option>
             ))}
-          </select>
+          </SmartSelect>
         </div>
 
         {/* Right: Actions */}

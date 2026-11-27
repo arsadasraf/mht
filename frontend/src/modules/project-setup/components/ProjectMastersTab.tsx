@@ -34,6 +34,8 @@ import {
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter from '../../../components/ui/ExcelColumnFilter';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 const DEPARTMENT_MODULES = [
   { id: 'design', label: 'Design & Engineering' },
@@ -47,19 +49,32 @@ const DEPARTMENT_MODULES = [
 ];
 
 export default function ProjectMastersTab({
-  initialSubTab
+  initialSubTab,
+  settingsSubTab = 'prefix'
 }: {
-  initialSubTab?: 'stages' | 'prefixPolicy' | 'approval';
+  initialSubTab?: 'stages' | 'prefixPolicy' | 'approval' | 'settings';
+  settingsSubTab?: GovernanceSubTab;
 } = {}) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
-  const activeSubTab: 'stages' | 'prefixPolicy' | 'approval' =
-    initialSubTab ||
-    (pathname?.endsWith('/prefix-policy')
-      ? 'prefixPolicy'
-      : pathname?.endsWith('/approval')
+
+  const isSettingsRoute =
+    pathname?.includes('/project-setup/masters/settings') ||
+    pathname?.endsWith('/prefix-policy') ||
+    pathname?.endsWith('/approval');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
       ? 'approval'
-      : 'stages');
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
+  const activeSubTab: 'stages' | 'prefixPolicy' | 'approval' | 'settings' =
+    (initialSubTab === 'settings' || initialSubTab === 'prefixPolicy' || initialSubTab === 'approval' || isSettingsRoute)
+      ? 'settings'
+      : 'stages';
 
   // Search & Filters State
   const [searchTerm, setSearchTerm] = useState('');
@@ -105,9 +120,7 @@ export default function ProjectMastersTab({
 
   // Queries & Mutations
   const { data, isLoading } = useGetStageMastersQuery({ includeInactive: true });
-  const { data: usersData } = useGetDepartmentUsersQuery(undefined, {
-    skip: activeSubTab !== 'approval'
-  });
+  const { data: usersData } = useGetDepartmentUsersQuery(undefined);
   const allUsers = useMemo(() => usersData?.users || [], [usersData]);
   const [createStage, { isLoading: isCreating }] = useCreateStageMasterMutation();
   const [updateStage, { isLoading: isUpdating }] = useUpdateStageMasterMutation();
@@ -478,32 +491,15 @@ export default function ProjectMastersTab({
           </Link>
 
           <Link
-            href="/project-setup/masters/prefix-policy"
+            href="/project-setup/masters/settings/prefix"
             className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
-              activeSubTab === 'prefixPolicy'
+              activeSubTab === 'settings'
                 ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
                 : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
             }`}
           >
             <Sliders size={14} />
-            <span>Prefix &amp; Numbering Policy</span>
-          </Link>
-
-          <Link
-            href="/project-setup/masters/approval"
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
-              activeSubTab === 'approval'
-                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            <ShieldCheck size={14} />
-            <span>
-              Approval &amp; Time Policy{' '}
-              {Array.isArray(policy.approverUserIds) && policy.approverUserIds.length > 0
-                ? `(${policy.approverUserIds.length})`
-                : ''}
-            </span>
+            <span>Settings</span>
           </Link>
         </div>
       </div>
@@ -752,518 +748,14 @@ export default function ProjectMastersTab({
         </div>
       )}
 
-      {/* POLICY SUB-TAB */}
-      {activeSubTab === 'prefixPolicy' && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-6 max-w-4xl">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-            <div className="flex items-center gap-2">
-              <Sliders size={18} className="text-orange-500" />
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  Work Order &amp; Stage Prefix Configuration
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Governs auto-generated Work Order numbers, Department Stage codes, and incremental starting sequences.
-                </p>
-              </div>
-            </div>
-
-            <button
-              onClick={handleSavePolicy}
-              disabled={isSavingPolicy}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all disabled:opacity-50"
-            >
-              <Save size={15} />
-              <span>{isSavingPolicy ? 'Saving...' : 'Save Policy'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl border border-slate-200 space-y-2">
-              <label className="block text-xs font-bold text-slate-800">
-                Work Order Prefix
-              </label>
-              <input
-                type="text"
-                value={policy.workOrderPrefix || 'WO'}
-                onChange={(e) =>
-                  setPolicy({ ...policy, workOrderPrefix: e.target.value.toUpperCase() })
-                }
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase focus:bg-white focus:border-orange-500 focus:outline-none"
-              />
-              <span className="text-[11px] text-slate-500">
-                Format: <strong className="font-mono">{policy.workOrderPrefix || 'WO'}-YYYY-{String(policy.workOrderStartSeq || policy.projectStartSeq || 1001).padStart(4, '0')}</strong>
-              </span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 space-y-2">
-              <label className="block text-xs font-bold text-slate-800">
-                Work Order Starting Sequence
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={policy.workOrderStartSeq || policy.projectStartSeq || 1001}
-                onChange={(e) => {
-                  const seq = Number(e.target.value) || 1001;
-                  setPolicy({
-                    ...policy,
-                    workOrderStartSeq: seq,
-                    projectStartSeq: seq
-                  });
-                }}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:border-orange-500 focus:outline-none"
-              />
-              <span className="text-[11px] text-slate-500">
-                Incremental sequence starting from <strong className="font-mono">{String(policy.workOrderStartSeq || policy.projectStartSeq || 1001).padStart(4, '0')}</strong>
-              </span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 space-y-2">
-              <label className="block text-xs font-bold text-slate-800">
-                Department Stage Prefix
-              </label>
-              <input
-                type="text"
-                value={policy.stagePrefix || 'STG'}
-                onChange={(e) =>
-                  setPolicy({ ...policy, stagePrefix: e.target.value.toUpperCase() })
-                }
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase focus:bg-white focus:border-orange-500 focus:outline-none"
-              />
-              <span className="text-[11px] text-slate-500">
-                Format: <strong className="font-mono">{policy.stagePrefix || 'STG'}-{String(policy.stageStartSeq || 101).padStart(3, '0')}</strong>
-              </span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 space-y-2">
-              <label className="block text-xs font-bold text-slate-800">
-                Stage Starting Sequence
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={policy.stageStartSeq || 101}
-                onChange={(e) => {
-                  const seq = Number(e.target.value) || 101;
-                  setPolicy({
-                    ...policy,
-                    stageStartSeq: seq
-                  });
-                }}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:border-orange-500 focus:outline-none"
-              />
-              <span className="text-[11px] text-slate-500">
-                Incremental sequence starting from <strong className="font-mono">{String(policy.stageStartSeq || 101).padStart(3, '0')}</strong>
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ======================================================== */}
-      {/* APPROVAL & TIME POLICY SUB-TAB                           */}
-      {/* ======================================================== */}
-      {activeSubTab === 'approval' && (
-        <div className="space-y-6 max-w-5xl">
-          {/* Card 1: Work Order Approval User Assignment */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                  <UserCheck size={18} />
-                </div>
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900">
-                    Work Order Creation Approval Assignment
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {Array.isArray(policy.approverUserIds) && policy.approverUserIds.length > 0
-                      ? 'Approval Required: Newly created Work Orders remain in "Created" status and are hidden from downstream modules until approved by an assigned user below.'
-                      : 'Auto-Approved Mode: No approver user is assigned, so newly created Work Orders are automatically approved upon creation.'}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                onClick={handleSavePolicy}
-                disabled={isSavingPolicy}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Save size={15} />
-                <span>{isSavingPolicy ? 'Saving...' : 'Save Approval & Policy'}</span>
-              </button>
-            </div>
-
-            {/* Add Approver User Row */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-              <div className="flex-1">
-                <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                  Assign User to Approve Work Orders
-                </label>
-                <select
-                  value={selectedUserIdToAdd}
-                  onChange={(e) => setSelectedUserIdToAdd(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:border-orange-500 focus:outline-none"
-                >
-                  <option value="">-- Select User from Directory --</option>
-                  {allUsers
-                    .filter(
-                      (u: any) =>
-                        !(Array.isArray(policy.approverUserIds) ? policy.approverUserIds : []).includes(
-                          u.id || u._id
-                        )
-                    )
-                    .map((u: any) => (
-                      <option key={u.id || u._id} value={u.id || u._id}>
-                        {u.name} ({u.email}) — {u.roleName || u.department || 'Staff'}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              <button
-                type="button"
-                disabled={!selectedUserIdToAdd || isSavingPolicy}
-                onClick={() => {
-                  if (!selectedUserIdToAdd) return;
-                  const foundUser = allUsers.find(
-                    (u: any) => (u.id || u._id) === selectedUserIdToAdd
-                  );
-                  const currentIds = Array.isArray(policy.approverUserIds)
-                    ? policy.approverUserIds
-                    : [];
-                  const currentUsers = Array.isArray(policy.approverUsers)
-                    ? policy.approverUsers
-                    : [];
-                  if (!currentIds.includes(selectedUserIdToAdd)) {
-                    const updatedPolicy = {
-                      ...policy,
-                      approverUserIds: [...currentIds, selectedUserIdToAdd],
-                      approverUsers: foundUser
-                        ? [
-                            ...currentUsers.filter((cu: any) => cu.id !== selectedUserIdToAdd),
-                            {
-                              id: foundUser.id || foundUser._id,
-                              name: foundUser.name,
-                              email: foundUser.email,
-                              roleName: foundUser.roleName || '',
-                              department: foundUser.department || ''
-                            }
-                          ]
-                        : currentUsers
-                    };
-                    setPolicy(updatedPolicy);
-                    setSelectedUserIdToAdd('');
-                    handleSavePolicy(updatedPolicy);
-                  } else {
-                    setSelectedUserIdToAdd('');
-                  }
-                }}
-                className="px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-all disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                <Plus size={15} />
-                <span>Assign Approver</span>
-              </button>
-            </div>
-
-            {/* Assigned Approver Users List */}
-            {(!Array.isArray(policy.approverUserIds) || policy.approverUserIds.length === 0) ? (
-              <div className="p-6 rounded-xl border border-dashed border-emerald-300 bg-emerald-50/50 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <CheckCircle2 size={20} className="text-emerald-600 shrink-0" />
-                  <div>
-                    <p className="text-xs font-bold text-emerald-900">
-                      No Approver Assigned — Work Orders Auto-Approved on Creation
-                    </p>
-                    <p className="text-[11px] text-emerald-700 mt-0.5">
-                      Assign one or more users above if you want Work Orders to require approval before appearing in Design, Purchase, Quality, Store, Production, and Dispatch.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-700">
-                    Assigned Approvers ({policy.approverUserIds.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const updatedPolicy = {
-                        ...policy,
-                        approverUserIds: [],
-                        approverUsers: []
-                      };
-                      setPolicy(updatedPolicy);
-                      handleSavePolicy(updatedPolicy);
-                    }}
-                    className="text-[11px] font-bold text-red-600 hover:text-red-700 cursor-pointer"
-                  >
-                    Clear All (Switch to Auto-Approve)
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {policy.approverUserIds.map((uid: string) => {
-                    const cached =
-                      (Array.isArray(policy.approverUsers)
-                        ? policy.approverUsers.find((cu: any) => cu.id === uid)
-                        : null) ||
-                      allUsers.find((u: any) => (u.id || u._id) === uid);
-
-                    return (
-                      <div
-                        key={uid}
-                        className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white shadow-2xs"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-orange-50 text-orange-600 border border-orange-200 flex items-center justify-center font-bold text-xs shrink-0">
-                            {(cached?.name || 'U').charAt(0).toUpperCase()}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-slate-900 truncate">
-                              {cached?.name || uid}
-                            </p>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              {cached?.email || ''}{' '}
-                              {cached?.roleName ? `• ${cached.roleName}` : ''}
-                            </p>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const updatedPolicy = {
-                              ...policy,
-                              approverUserIds: policy.approverUserIds.filter(
-                                (id: string) => id !== uid
-                              ),
-                              approverUsers: Array.isArray(policy.approverUsers)
-                                ? policy.approverUsers.filter((cu: any) => cu.id !== uid)
-                                : []
-                            };
-                            setPolicy(updatedPolicy);
-                            handleSavePolicy(updatedPolicy);
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                          title="Remove Approver"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Card 2: Work Order Edit & Delete Time Policy (0 to Unlimited) */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                  <Clock size={18} />
-                </div>
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900">
-                    Work Order Edit &amp; Delete Time Window Policy (0 to Unlimited)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Controls how long after creation a Work Order remains editable or deletable (0 hours = locked immediately, or Unlimited time).
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleSavePolicy()}
-                disabled={isSavingPolicy}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Save size={15} />
-                <span>{isSavingPolicy ? 'Saving...' : 'Save Time Policy'}</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {/* Edit Time Policy */}
-              <div className="p-4 rounded-xl border border-slate-200 space-y-3 bg-slate-50/50">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-extrabold text-slate-900">
-                    Work Order Edit Time Policy
-                  </label>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
-                    {(policy.editTimeLimitMode || 'UNLIMITED') === 'UNLIMITED'
-                      ? 'Unlimited Time'
-                      : `${Number(policy.editTimeLimitHours || 0)} Hours`}
-                  </span>
-                </div>
-
-                {/* Pill Toggle: Unlimited vs Custom Hours */}
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-200/70 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPolicy({ ...policy, editTimeLimitMode: 'UNLIMITED' })
-                    }
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      (policy.editTimeLimitMode || 'UNLIMITED') === 'UNLIMITED'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-700 hover:text-slate-900'
-                    }`}
-                  >
-                    Unlimited Time
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPolicy({
-                        ...policy,
-                        editTimeLimitMode: 'LIMITED',
-                        editTimeLimitHours: Number(policy.editTimeLimitHours ?? 24)
-                      })
-                    }
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      policy.editTimeLimitMode === 'LIMITED'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-700 hover:text-slate-900'
-                    }`}
-                  >
-                    Time Limit (0 – ∞ Hrs)
-                  </button>
-                </div>
-
-                {policy.editTimeLimitMode === 'LIMITED' && (
-                  <div className="space-y-2 pt-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      Allowed Edit Window After Creation (Hours)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={policy.editTimeLimitHours ?? 0}
-                      onChange={(e) =>
-                        setPolicy({
-                          ...policy,
-                          editTimeLimitHours: Math.max(0, Number(e.target.value) || 0)
-                        })
-                      }
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:border-orange-500 focus:outline-none"
-                    />
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {[0, 1, 12, 24, 48, 72, 168].map((hrs) => (
-                        <button
-                          key={hrs}
-                          type="button"
-                          onClick={() =>
-                            setPolicy({ ...policy, editTimeLimitHours: hrs })
-                          }
-                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
-                            Number(policy.editTimeLimitHours) === hrs
-                              ? 'bg-orange-500 text-white border-orange-500'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {hrs === 0 ? '0h (Locked)' : hrs === 168 ? '168h (7d)' : `${hrs}h`}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Delete Time Policy */}
-              <div className="p-4 rounded-xl border border-slate-200 space-y-3 bg-slate-50/50">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-extrabold text-slate-900">
-                    Work Order Delete Time Policy
-                  </label>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
-                    {(policy.deleteTimeLimitMode || 'UNLIMITED') === 'UNLIMITED'
-                      ? 'Unlimited Time'
-                      : `${Number(policy.deleteTimeLimitHours || 0)} Hours`}
-                  </span>
-                </div>
-
-                {/* Pill Toggle: Unlimited vs Custom Hours */}
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-200/70 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPolicy({ ...policy, deleteTimeLimitMode: 'UNLIMITED' })
-                    }
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      (policy.deleteTimeLimitMode || 'UNLIMITED') === 'UNLIMITED'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-700 hover:text-slate-900'
-                    }`}
-                  >
-                    Unlimited Time
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPolicy({
-                        ...policy,
-                        deleteTimeLimitMode: 'LIMITED',
-                        deleteTimeLimitHours: Number(policy.deleteTimeLimitHours ?? 24)
-                      })
-                    }
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      policy.deleteTimeLimitMode === 'LIMITED'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-700 hover:text-slate-900'
-                    }`}
-                  >
-                    Time Limit (0 – ∞ Hrs)
-                  </button>
-                </div>
-
-                {policy.deleteTimeLimitMode === 'LIMITED' && (
-                  <div className="space-y-2 pt-1">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      Allowed Delete Window After Creation (Hours)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={policy.deleteTimeLimitHours ?? 0}
-                      onChange={(e) =>
-                        setPolicy({
-                          ...policy,
-                          deleteTimeLimitHours: Math.max(0, Number(e.target.value) || 0)
-                        })
-                      }
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:border-orange-500 focus:outline-none"
-                    />
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {[0, 1, 12, 24, 48, 72, 168].map((hrs) => (
-                        <button
-                          key={hrs}
-                          type="button"
-                          onClick={() =>
-                            setPolicy({ ...policy, deleteTimeLimitHours: hrs })
-                          }
-                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
-                            Number(policy.deleteTimeLimitHours) === hrs
-                              ? 'bg-orange-500 text-white border-orange-500'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {hrs === 0 ? '0h (Locked)' : hrs === 168 ? '168h (7d)' : `${hrs}h`}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* SETTINGS & GOVERNANCE SUB-TAB */}
+      {activeSubTab === 'settings' && (
+        <ModuleGovernanceSettings
+          moduleKey="project-setup"
+          moduleTitle="Project Setup"
+          basePath="/project-setup/masters/settings"
+          activeSubTab={resolvedSettingsSubTab}
+        />
       )}
 
       {/* ======================================================== */}
@@ -1337,7 +829,7 @@ export default function ProjectMastersTab({
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Department Module *
                   </label>
-                  <select
+                  <SmartSelect
                     value={departmentModule}
                     onChange={(e) => setDepartmentModule(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
@@ -1347,7 +839,7 @@ export default function ProjectMastersTab({
                         {m.label}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>

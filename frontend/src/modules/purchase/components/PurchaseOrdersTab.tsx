@@ -46,6 +46,7 @@ import {
 } from '../api/purchaseApi';
 import ExcelColumnFilter from '../../../components/ui/ExcelColumnFilter';
 import OutwardPurchaseOrderModal from './OutwardPurchaseOrderModal';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function PurchaseOrdersTab() {
   const dispatch = useAppDispatch();
@@ -230,13 +231,35 @@ export default function PurchaseOrdersTab() {
         const rate = item.unitPrice?.baseAmountINR ?? item.unitPrice?.amount ?? item.rate ?? 0;
         const total = item.lineTotal?.baseAmountINR ?? item.lineTotal?.amount ?? qty * rate;
         const itemTax = item.taxRatePercent ?? item.taxRate ?? item.gstRate ?? gstRate;
+        const codeStr = String(item.itemCode || '').trim();
+        const nameStr = String(item.itemName || item.name || codeStr || 'Item').trim();
+        let revStr = String(item.revision || item.revisionNumber || '').trim();
+        let cleanDesc = String(item.description || '').trim();
+
+        const revMatch = cleanDesc.match(/\[((?:Rev\.?\s*)?[\w.\-]+)\]/i);
+        if (revMatch) {
+          if (!revStr) revStr = revMatch[1].trim();
+          cleanDesc = cleanDesc.replace(revMatch[0], '').trim();
+        }
+        if (
+          cleanDesc.toLowerCase() === nameStr.toLowerCase() ||
+          cleanDesc.toLowerCase() === codeStr.toLowerCase()
+        ) {
+          cleanDesc = '';
+        }
+
+        const revBadgeHtml = revStr
+          ? ` <span style="font-family: monospace; font-size: 9.5px; font-weight: bold; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; padding: 1px 4px; border-radius: 4px; white-space: nowrap;">${revStr}</span>`
+          : '';
+
         return `
           <tr style="border-bottom: 1px solid #cbd5e1; vertical-align: top;">
             <td style="padding: 6px 7px; text-align: center; font-family: monospace; color: #475569; border-right: 1px solid #0f172a;">${idx + 1}</td>
-            <td style="padding: 6px 7px; font-family: monospace; font-weight: bold; border-right: 1px solid #0f172a;">${item.itemCode || '—'}</td>
-            <td style="padding: 6px 7px; border-right: 1px solid #0f172a;">
-              <div style="font-weight: bold; color: #0f172a;">${item.itemName || item.name || 'Item'}</div>
-              ${item.description ? `<div style="font-size: 10px; color: #475569; margin-top: 2px;">${item.description}</div>` : ''}
+            <td style="padding: 6px 7px; font-weight: bold; color: #0f172a; border-right: 1px solid #0f172a;">
+              <div>${nameStr}${revBadgeHtml}</div>
+            </td>
+            <td style="padding: 6px 7px; color: #334155; border-right: 1px solid #0f172a;">
+              ${cleanDesc || '—'}
             </td>
             <td style="padding: 6px 7px; text-align: center; font-family: monospace; border-right: 1px solid #0f172a;">${item.hsnCode || '—'}</td>
             <td style="padding: 6px 7px; text-align: center; font-weight: 600; border-right: 1px solid #0f172a;">${item.quantity?.baseUom || item.uom || 'Nos'}</td>
@@ -376,8 +399,8 @@ export default function PurchaseOrdersTab() {
                   <thead>
                     <tr style="background: #f1f5f9; border-bottom: 1px solid #0f172a; font-size: 10px; text-transform: uppercase; font-weight: bold;">
                       <th style="padding: 6px 4px; width: 28px; text-align: center; border-right: 1px solid #0f172a;">#</th>
-                      <th style="padding: 6px; width: 100px; border-right: 1px solid #0f172a;">Item Code</th>
-                      <th style="padding: 6px; border-right: 1px solid #0f172a;">Material Description</th>
+                      <th style="padding: 6px; width: 155px; border-right: 1px solid #0f172a;">Item Name</th>
+                      <th style="padding: 6px; border-right: 1px solid #0f172a;">Description</th>
                       <th style="padding: 6px; width: 75px; text-align: center; border-right: 1px solid #0f172a;">HSN/SAC</th>
                       <th style="padding: 6px; width: 50px; text-align: center; border-right: 1px solid #0f172a;">UOM</th>
                       <th style="padding: 6px; width: 55px; text-align: right; border-right: 1px solid #0f172a;">Qty</th>
@@ -1081,7 +1104,7 @@ export default function PurchaseOrdersTab() {
               }`}
             >
               <Calendar size={14} className={selectedYear !== 'ALL' ? 'text-orange-600' : 'text-slate-400'} />
-              <select
+              <SmartSelect
                 value={selectedYear}
                 onChange={(e) => setSelectedYear(e.target.value)}
                 className="bg-transparent text-xs font-semibold focus:outline-hidden cursor-pointer"
@@ -1093,7 +1116,7 @@ export default function PurchaseOrdersTab() {
                     {y.year} ({y.count})
                   </option>
                 ))}
-              </select>
+              </SmartSelect>
             </div>
 
             {/* Month Selector */}
@@ -1104,7 +1127,7 @@ export default function PurchaseOrdersTab() {
                   : 'border-slate-200 bg-slate-50 hover:bg-white text-slate-700'
               }`}
             >
-              <select
+              <SmartSelect
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
                 className="bg-transparent text-xs font-semibold focus:outline-hidden cursor-pointer"
@@ -1118,7 +1141,7 @@ export default function PurchaseOrdersTab() {
                     {m.label} ({m.count})
                   </option>
                 ))}
-              </select>
+              </SmartSelect>
             </div>
           </div>
         </div>
@@ -1360,7 +1383,7 @@ export default function PurchaseOrdersTab() {
                       {/* 4-Stage Status Dropdown (Change Manually or Auto-synced) */}
                       <td className="py-3 px-4 text-center">
                         <div className="relative inline-block">
-                          <select
+                          <SmartSelect
                             value={statusInfo.raw}
                             onChange={(e) => handleUpdateStatus(po, e.target.value)}
                             disabled={isUpdatingStatus}
@@ -1371,7 +1394,7 @@ export default function PurchaseOrdersTab() {
                             <option value="APPROVED" className="bg-white text-emerald-700 font-bold">APPROVED</option>
                             <option value="PARTIALLY_RECEIVED" className="bg-white text-sky-700 font-bold">PARTIALLY RECEIVED</option>
                             <option value="FULL_RECEIVED" className="bg-white text-purple-700 font-bold">FULL RECEIVED</option>
-                          </select>
+                          </SmartSelect>
                           <ChevronDown size={10} className="absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
                         </div>
                       </td>
@@ -1563,7 +1586,7 @@ export default function PurchaseOrdersTab() {
                       </h2>
                       {/* Manual / Automatic Status Dropdown */}
                       <div className="relative inline-block">
-                        <select
+                        <SmartSelect
                           value={previewStatus.raw}
                           onChange={(e) => {
                             const newStatus = e.target.value;
@@ -1578,7 +1601,7 @@ export default function PurchaseOrdersTab() {
                           <option value="APPROVED" className="bg-white text-emerald-700 font-bold">APPROVED</option>
                           <option value="PARTIALLY_RECEIVED" className="bg-white text-sky-700 font-bold">PARTIALLY RECEIVED</option>
                           <option value="FULL_RECEIVED" className="bg-white text-purple-700 font-bold">FULL RECEIVED</option>
-                        </select>
+                        </SmartSelect>
                         <ChevronDown size={12} className="absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
                       </div>
                     </div>
@@ -1678,8 +1701,8 @@ export default function PurchaseOrdersTab() {
                       <thead className="bg-slate-100/60 text-slate-600 font-semibold text-[11px] uppercase tracking-wider border-b border-slate-200">
                         <tr>
                           <th className="py-2.5 px-3 w-10">#</th>
-                          <th className="py-2.5 px-3">Item Code</th>
-                          <th className="py-2.5 px-3 min-w-[240px]">Name &amp; Specification</th>
+                          <th className="py-2.5 px-3 min-w-[200px]">Item Name</th>
+                          <th className="py-2.5 px-3 min-w-[220px]">Description</th>
                           <th className="py-2.5 px-3">HSN</th>
                           <th className="py-2.5 px-3 text-center">UOM</th>
                           <th className="py-2.5 px-3 text-right">Qty</th>
@@ -1693,15 +1716,38 @@ export default function PurchaseOrdersTab() {
                           const qty = item.quantity?.baseQty ?? item.quantity ?? 1;
                           const rate = item.unitPrice?.baseAmountINR ?? item.unitPrice?.amount ?? item.rate ?? 0;
                           const total = item.lineTotal?.baseAmountINR ?? item.lineTotal?.amount ?? (qty * rate);
+                          const codeStr = String(item.itemCode || '').trim();
+                          const nameStr = String(item.itemName || item.name || codeStr || '—').trim();
+                          let revStr = String(item.revision || item.revisionNumber || '').trim();
+                          let cleanDesc = String(item.description || '').trim();
+
+                          const revMatch = cleanDesc.match(/\[((?:Rev\.?\s*)?[\w.\-]+)\]/i);
+                          if (revMatch) {
+                            if (!revStr) revStr = revMatch[1].trim();
+                            cleanDesc = cleanDesc.replace(revMatch[0], '').trim();
+                          }
+                          if (
+                            cleanDesc.toLowerCase() === nameStr.toLowerCase() ||
+                            cleanDesc.toLowerCase() === codeStr.toLowerCase()
+                          ) {
+                            cleanDesc = '';
+                          }
+
                           return (
                             <tr key={idx} className="hover:bg-slate-50/60">
                               <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
-                              <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">{item.itemCode || '—'}</td>
                               <td className="py-2.5 px-3">
-                                <div className="font-semibold text-slate-900">{item.itemName || item.name}</div>
-                                {item.description && (
-                                  <div className="text-[11px] text-slate-500">{item.description}</div>
-                                )}
+                                <div className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                  <span>{nameStr}</span>
+                                  {revStr && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-mono text-[10px] font-bold">
+                                      {revStr}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-xs text-slate-600">
+                                {cleanDesc || '—'}
                               </td>
                               <td className="py-2.5 px-3 font-mono text-slate-500">{item.hsnCode || '—'}</td>
                               <td className="py-2.5 px-3 text-center font-semibold text-slate-700">

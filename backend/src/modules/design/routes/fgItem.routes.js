@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   getFgItems,
   getFgWhereUsed,
+  getFgRevisions,
   createFgItem,
   updateFgItem,
   createFgRevision,
@@ -17,6 +18,7 @@ router.use(authenticate, authorizeRouteAccess('/design'));
 
 router.get('/', getFgItems);
 router.get('/:id/where-used', getFgWhereUsed);
+router.get('/:id/revisions', getFgRevisions);
 router.post('/', createFgItem);
 router.post('/bulk-import', bulkImportFgItems);
 router.put('/:id', updateFgItem);

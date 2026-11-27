@@ -26,9 +26,13 @@ import {
   ShieldCheck,
   Ban,
   FileText,
-  PackageCheck
+  PackageCheck,
+  Kanban,
+  CalendarRange
 } from 'lucide-react';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
+import { useAppSelector } from '../../../store/hooks';
+import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
 import {
   useGetProjectsQuery,
   useGetMilestonesQuery,
@@ -52,6 +56,7 @@ import {
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function DesignProjectsTab() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -62,8 +67,55 @@ export default function DesignProjectsTab() {
   const [selectedProjectForSubStages, setSelectedProjectForSubStages] = useState<any | null>(null);
   const [selectedProjectForDrawing, setSelectedProjectForDrawing] = useState<any | null>(null);
   const [previewProject, setPreviewProject] = useState<any | null>(null);
+  const [returnToPreviewProject, setReturnToPreviewProject] = useState<any | null>(null);
   const [previewTab, setPreviewTab] = useState<'substages' | 'bom-boq' | 'machines'>('substages');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const getBarWidthClass = (pct: number): string => {
+    if (pct >= 98) return 'w-full';
+    if (pct >= 90) return 'w-11/12';
+    if (pct >= 80) return 'w-4/5';
+    if (pct >= 75) return 'w-3/4';
+    if (pct >= 66) return 'w-2/3';
+    if (pct >= 60) return 'w-3/5';
+    if (pct >= 50) return 'w-1/2';
+    if (pct >= 40) return 'w-2/5';
+    if (pct >= 33) return 'w-1/3';
+    if (pct >= 25) return 'w-1/4';
+    if (pct >= 20) return 'w-1/5';
+    if (pct >= 15) return 'w-1/6';
+    if (pct >= 8) return 'w-1/12';
+    if (pct > 0) return 'w-2';
+    return 'w-0';
+  };
+
+  const handleCloseDrawingModal = () => {
+    setSelectedProjectForDrawing(null);
+    if (returnToPreviewProject) {
+      setPreviewProject(returnToPreviewProject);
+      setReturnToPreviewProject(null);
+    }
+  };
+
+  const handleCloseSubStagesModal = () => {
+    setSelectedProjectForSubStages(null);
+    if (returnToPreviewProject) {
+      setPreviewProject(returnToPreviewProject);
+      setReturnToPreviewProject(null);
+    }
+  };
+
+  const openDrawingFromPreview = (p: any) => {
+    setReturnToPreviewProject(p);
+    setPreviewProject(null);
+    handleOpenDrawingModal(p);
+  };
+
+  const openSubStagesFromPreview = (p: any) => {
+    setReturnToPreviewProject(p);
+    setPreviewProject(null);
+    handleOpenSubStages(p);
+  };
 
   // Drawing attachment state inside modal
   const [drawingTierTab, setDrawingTierTab] = useState<'ALL' | 'ASSEMBLY' | 'SUB_ASSEMBLY' | 'COMPONENT'>('ALL');
@@ -87,6 +139,60 @@ export default function DesignProjectsTab() {
   const [deletingSubStageId, setDeletingSubStageId] = useState<string | null>(null);
 
   // Queries
+  const currentUser = useAppSelector((state: any) => state.auth?.user);
+  const currentUserId = currentUser?.id || currentUser?._id || '';
+  const { data: designGovData } = useGetModuleGovernanceQuery('design');
+
+  const designApprovalAuthority = useMemo(() => {
+    const policy = designGovData?.config?.approvalPolicy || designGovData?.approvalPolicy || {};
+    const bomReleaseRule = policy?.bomRelease || null;
+    const drawingStampRule = policy?.drawingStamp || null;
+
+    const approverIds = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(bomReleaseRule?.approverIds) ? bomReleaseRule.approverIds : []),
+          ...(Array.isArray(drawingStampRule?.approverIds) ? drawingStampRule.approverIds : [])
+        ].filter(Boolean)
+      )
+    );
+
+    const allowAll =
+      approverIds.length === 0 &&
+      ((bomReleaseRule && (bomReleaseRule.enabled === false || bomReleaseRule.mode === 'ALL_USERS')) ||
+        (drawingStampRule && (drawingStampRule.enabled === false || drawingStampRule.mode === 'ALL_USERS')));
+
+    if (allowAll) {
+      return { canApprove: true, reason: '' };
+    }
+    if (approverIds.length === 0) {
+      return {
+        canApprove: false,
+        reason: 'No approver configured. Assign approval authority in Design → Masters → Settings → Approval Workflow.'
+      };
+    }
+    const isAuthorized = Boolean(currentUserId && approverIds.includes(currentUserId));
+    return {
+      canApprove: isAuthorized,
+      reason: isAuthorized
+        ? ''
+        : 'Only users with approval authority in Design → Masters → Settings → Approval Workflow can approve drawings & BOM.'
+    };
+  }, [designGovData, currentUserId]);
+
+  const formatAuditTimestamp = (dateStr?: string | null): string => {
+    if (!dateStr) return '—';
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  };
+
   const { data: projectsData, isLoading: isLoadingProjects } = useGetProjectsQuery({
     departmentModule: 'design'
   });
@@ -548,11 +654,16 @@ export default function DesignProjectsTab() {
     }
   };
 
-  // Approve & Freeze BOM
-  const handleApproveBomAction = async () => {
-    if (!activeDrawingProject) return;
+  // Approve & Freeze BOM (usable from Drawing Manager OR Project Preview Dossier)
+  const handleApproveBomAction = async (explicitProjectId?: string) => {
+    const targetProjectId = explicitProjectId || activeDrawingProject?.projectId;
+    if (!targetProjectId) return;
+    if (!designApprovalAuthority.canApprove) {
+      showToast(designApprovalAuthority.reason);
+      return;
+    }
     try {
-      const res = await approveBom(activeDrawingProject.projectId).unwrap();
+      const res = await approveBom(targetProjectId).unwrap();
       showToast(res.message || 'All set! BOM approved and permanently locked.');
     } catch (err: any) {
       showToast(err?.data?.message || 'Could not approve BOM right now.');
@@ -829,12 +940,16 @@ export default function DesignProjectsTab() {
                     />
                   </th>
                   <th className="py-3 px-4 text-center">Sub-Stages Progress</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                  <th className="py-3 px-4 text-center">Boards</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredProjects.map((p, idx) => (
-                  <tr key={p.id || idx} className="hover:bg-slate-50/70 transition-colors">
+                  <tr
+                    key={p.id || idx}
+                    onClick={() => setPreviewProject(p)}
+                    className="hover:bg-orange-50/40 transition-colors cursor-pointer"
+                  >
                     <td className="py-3.5 px-4 font-mono font-bold text-slate-400">#{idx + 1}</td>
                     <td className="py-3.5 px-4 font-mono font-extrabold text-orange-600">
                       <div className="flex items-center gap-2">
@@ -941,36 +1056,30 @@ export default function DesignProjectsTab() {
                         </div>
                         <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
                           <div
-                            className="h-full bg-orange-500 rounded-full transition-all duration-300"
-                            style={{ width: `${p.progressPercent}%` }}
+                            className={`h-full bg-orange-500 rounded-full transition-all duration-300 ${getBarWidthClass(p.progressPercent || 0)}`}
                           />
                         </div>
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          onClick={() => handleOpenDrawingModal(p)}
-                          className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-orange-50 hover:text-orange-600 text-slate-700 font-bold text-xs border border-slate-200 transition-all flex items-center gap-1.5 shrink-0"
-                          title="Attach or Review Design Drawing & BOM"
+                    <td
+                      className="py-3.5 px-4 text-center"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        <Link
+                          href={`/design/kanban?project=${encodeURIComponent(p.projectId || p.workOrderNumber)}`}
+                          title={`Open Kanban Board (${p.workOrderNumber || p.projectId})`}
+                          className="p-1.5 rounded-xl text-orange-600 bg-orange-50/70 hover:bg-orange-500 hover:text-white border border-orange-200/80 transition-all"
                         >
-                          <FileCode2 size={13} className="text-orange-600" />
-                          <span>{p.hasBom ? `Drawings (${p.drawingsCount || 1})` : 'Attach Drawing'}</span>
-                        </button>
-                        <button
-                          onClick={() => handleOpenSubStages(p)}
-                          className="px-2.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-xs shadow-orange-500/20 transition-all flex items-center gap-1.5 shrink-0"
+                          <Kanban size={15} />
+                        </Link>
+                        <Link
+                          href={`/design/gantt?project=${encodeURIComponent(p.projectId || p.workOrderNumber)}`}
+                          title={`Open Gantt Chart (${p.workOrderNumber || p.projectId})`}
+                          className="p-1.5 rounded-xl text-sky-600 bg-sky-50/70 hover:bg-sky-600 hover:text-white border border-sky-200/80 transition-all"
                         >
-                          <Layers size={13} />
-                          <span>Sub-Stages</span>
-                        </button>
-                        <button
-                          onClick={() => setPreviewProject(p)}
-                          title="Preview Project Dossier"
-                          className="p-1.5 text-slate-400 hover:text-orange-600 hover:bg-orange-50 rounded-xl transition-colors"
-                        >
-                          <Eye size={15} />
-                        </button>
+                          <CalendarRange size={15} />
+                        </Link>
                       </div>
                     </td>
                   </tr>
@@ -1004,7 +1113,7 @@ export default function DesignProjectsTab() {
                 </div>
               </div>
               <button
-                onClick={() => setSelectedProjectForDrawing(null)}
+                onClick={handleCloseDrawingModal}
                 className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-2 rounded-xl transition-colors"
               >
                 <X size={18} />
@@ -1274,22 +1383,30 @@ export default function DesignProjectsTab() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setIsRejectOpen(!isRejectOpen)}
-                          className="px-3 py-1.5 rounded-xl border border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold transition-all"
-                        >
-                          Reject
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleApproveBomAction}
-                          disabled={isApprovingBom}
-                          className="px-4 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all flex items-center gap-1.5"
-                        >
-                          <ShieldCheck size={14} />
-                          <span>{isApprovingBom ? 'Approving...' : 'Approve & Freeze BOM'}</span>
-                        </button>
+                        {designApprovalAuthority.canApprove ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setIsRejectOpen(!isRejectOpen)}
+                              className="px-3 py-1.5 rounded-xl border border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold transition-all cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApproveBomAction()}
+                              disabled={isApprovingBom}
+                              className="px-4 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <ShieldCheck size={14} />
+                              <span>{isApprovingBom ? 'Approving...' : 'Approve & Freeze BOM'}</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] font-bold text-amber-800 bg-amber-100/80 border border-amber-300 px-3 py-1.5 rounded-xl">
+                            {designApprovalAuthority.reason}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1333,7 +1450,7 @@ export default function DesignProjectsTab() {
                       type="button"
                       onClick={() => {
                         const p = activeDrawingProject;
-                        setSelectedProjectForDrawing(null);
+                        handleCloseDrawingModal();
                         setPreviewProject(p);
                         setPreviewTab('bom-boq');
                       }}
@@ -1354,7 +1471,7 @@ export default function DesignProjectsTab() {
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedProjectForDrawing(null)}
+                onClick={handleCloseDrawingModal}
                 className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition-colors"
               >
                 Close
@@ -1387,7 +1504,7 @@ export default function DesignProjectsTab() {
                 </div>
               </div>
               <button
-                onClick={() => setSelectedProjectForSubStages(null)}
+                onClick={handleCloseSubStagesModal}
                 className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors"
               >
                 ✕
@@ -1490,7 +1607,7 @@ export default function DesignProjectsTab() {
                       <label className="block font-bold text-slate-700 mb-1">
                         Select from Master Sub-Stages
                       </label>
-                      <select
+                      <SmartSelect
                         value={selectedMasterSubStageId}
                         onChange={(e) => {
                           setSelectedMasterSubStageId(e.target.value);
@@ -1504,7 +1621,7 @@ export default function DesignProjectsTab() {
                             {sm.subStageName || sm.name} ({sm.subStageCode})
                           </option>
                         ))}
-                      </select>
+                      </SmartSelect>
                     </div>
 
                     {/* Custom Title (if not using master) */}
@@ -1529,7 +1646,7 @@ export default function DesignProjectsTab() {
                       <label className="block font-bold text-slate-700 mb-1">
                         Assigned Design Engineer
                       </label>
-                      <select
+                      <SmartSelect
                         value={assignedUserId}
                         onChange={(e) => setAssignedUserId(e.target.value)}
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-900 outline-none focus:border-orange-500"
@@ -1540,7 +1657,7 @@ export default function DesignProjectsTab() {
                             {u.firstName} {u.lastName} ({u.email})
                           </option>
                         ))}
-                      </select>
+                      </SmartSelect>
                     </div>
 
                     {/* Target End Date */}
@@ -1654,7 +1771,7 @@ export default function DesignProjectsTab() {
                         <div className="flex items-center gap-2.5 self-end sm:self-auto">
                           <div className="flex items-center gap-1.5">
                             <Users size={13} className="text-slate-400" />
-                            <select
+                            <SmartSelect
                               value={sub.assignedUserId || ''}
                               onChange={(e) => handleUpdateSubStageAssignee(sub.id, e.target.value)}
                               className="px-2 py-1 bg-slate-50 hover:bg-white rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-700 outline-none"
@@ -1665,7 +1782,7 @@ export default function DesignProjectsTab() {
                                   {u.firstName} {u.lastName}
                                 </option>
                               ))}
-                            </select>
+                            </SmartSelect>
                           </div>
 
                           <button
@@ -1688,7 +1805,7 @@ export default function DesignProjectsTab() {
             <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex justify-end">
               <button
                 type="button"
-                onClick={() => setSelectedProjectForSubStages(null)}
+                onClick={handleCloseSubStagesModal}
                 className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition-colors"
               >
                 Close
@@ -1738,22 +1855,41 @@ export default function DesignProjectsTab() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Link
+                  href={`/design/kanban?project=${encodeURIComponent(activePreviewProject.projectId || activePreviewProject.workOrderNumber)}`}
+                  title="Open Kanban Board"
+                  className="p-2 rounded-xl text-orange-600 bg-orange-50 hover:bg-orange-500 hover:text-white border border-orange-200 transition-all"
+                >
+                  <Kanban size={15} />
+                </Link>
+                <Link
+                  href={`/design/gantt?project=${encodeURIComponent(activePreviewProject.projectId || activePreviewProject.workOrderNumber)}`}
+                  title="Open Gantt Chart"
+                  className="p-2 rounded-xl text-sky-600 bg-sky-50 hover:bg-sky-600 hover:text-white border border-sky-200 transition-all"
+                >
+                  <CalendarRange size={15} />
+                </Link>
                 <button
                   type="button"
-                  onClick={() => {
-                    const p = activePreviewProject;
-                    setPreviewProject(null);
-                    handleOpenDrawingModal(p);
-                  }}
-                  className="px-3 py-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold transition-colors flex items-center gap-1.5"
+                  onClick={() => openSubStagesFromPreview(activePreviewProject)}
+                  className="px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
                 >
-                  <FileCode2 size={13} />
-                  <span>Attach / Edit Drawings</span>
+                  <Layers size={13} />
+                  <span>Add / Edit Sub-Stages</span>
                 </button>
                 <button
+                  type="button"
+                  onClick={() => openDrawingFromPreview(activePreviewProject)}
+                  className="px-3.5 py-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode2 size={13} />
+                  <span>Add / Edit Drawings</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setPreviewProject(null)}
-                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-2 rounded-xl transition-colors"
+                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-2 rounded-xl transition-colors cursor-pointer"
                 >
                   <X size={18} />
                 </button>
@@ -1839,8 +1975,7 @@ export default function DesignProjectsTab() {
                       </div>
                       <div className="w-full h-1.5 bg-slate-200 rounded-full mt-1.5 overflow-hidden">
                         <div
-                          className="h-full bg-orange-500 rounded-full transition-all duration-300"
-                          style={{ width: `${activePreviewProject.progressPercent || 0}%` }}
+                          className={`h-full bg-orange-500 rounded-full transition-all duration-300 ${getBarWidthClass(activePreviewProject.progressPercent || 0)}`}
                         />
                       </div>
                     </div>
@@ -1890,14 +2025,11 @@ export default function DesignProjectsTab() {
                       </h4>
                       <button
                         type="button"
-                        onClick={() => {
-                          const p = activePreviewProject;
-                          setPreviewProject(null);
-                          handleOpenSubStages(p);
-                        }}
-                        className="text-xs font-bold text-orange-600 hover:text-orange-700 hover:underline"
+                        onClick={() => openSubStagesFromPreview(activePreviewProject)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all cursor-pointer"
                       >
-                        Manage / Assign Sub-Stages →
+                        <Layers size={13} />
+                        <span>Add / Edit Sub-Stages</span>
                       </button>
                     </div>
 
@@ -2034,6 +2166,111 @@ export default function DesignProjectsTab() {
                     </div>
                   </div>
 
+                  {/* Drawing Attachment & Approval Audit Cards */}
+                  {(() => {
+                    const drawingsList: any[] = Array.isArray(activePreviewProject.attachedDrawings)
+                      ? activePreviewProject.attachedDrawings
+                      : [];
+                    const latestDrg = drawingsList[drawingsList.length - 1] || null;
+                    const attachedBy =
+                      latestDrg?.attachedByName ||
+                      activePreviewProject.bom?.updatedByName ||
+                      activePreviewProject.bom?.createdByName ||
+                      '—';
+                    const attachedAt = latestDrg?.attachedAt || activePreviewProject.bom?.createdAt || null;
+
+                    const isApprovedBom =
+                      Boolean(activePreviewProject.isBomLocked) ||
+                      activePreviewProject.drawingApprovalStatus === 'APPROVED' ||
+                      activePreviewProject.drawingApprovalStatus === 'LOCKED_FREEZE';
+                    const approvedBy =
+                      activePreviewProject.bom?.approvedByName ||
+                      activePreviewProject.rawProject?.bomApprovedByName ||
+                      '';
+                    const approvedAt =
+                      activePreviewProject.bom?.approvedAt ||
+                      activePreviewProject.rawProject?.bomApprovedAt ||
+                      null;
+
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="p-3.5 bg-white rounded-xl border border-slate-200 shadow-xs flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                              Drawing Attached By
+                            </div>
+                            <div className="font-bold text-slate-900 mt-0.5 truncate">
+                              {drawingsList.length > 0 ? attachedBy : 'Not Attached'}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                              {drawingsList.length > 0 ? formatAuditTimestamp(attachedAt) : '—'}
+                            </div>
+                          </div>
+                          <div className="w-8 h-8 rounded-lg bg-sky-50 text-sky-600 border border-sky-200 flex items-center justify-center shrink-0">
+                            <FileCode2 size={15} />
+                          </div>
+                        </div>
+
+                        <div
+                          className={`p-3.5 rounded-xl border shadow-xs flex items-center justify-between gap-3 ${
+                            isApprovedBom
+                              ? 'bg-emerald-50/50 border-emerald-200'
+                              : 'bg-amber-50/50 border-amber-200'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                              Drawing &amp; BOM Approval
+                            </div>
+                            {isApprovedBom ? (
+                              <>
+                                <div className="font-bold text-emerald-800 mt-0.5 truncate">
+                                  {approvedBy || 'Approved'}
+                                </div>
+                                <div className="text-[11px] font-mono text-emerald-700 mt-0.5">
+                                  {formatAuditTimestamp(approvedAt)}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="font-bold text-amber-800 mt-0.5">
+                                  {drawingsList.length > 0 ? 'Pending Master Approval' : 'Awaiting Drawing'}
+                                </div>
+                                {!designApprovalAuthority.canApprove && drawingsList.length > 0 && (
+                                  <div className="text-[10px] text-amber-700 mt-0.5">
+                                    {designApprovalAuthority.reason}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          {!isApprovedBom && drawingsList.length > 0 && designApprovalAuthority.canApprove ? (
+                            <button
+                              type="button"
+                              disabled={isApprovingBom}
+                              onClick={() => handleApproveBomAction(activePreviewProject.projectId)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              <ShieldCheck size={14} />
+                              <span>{isApprovingBom ? 'Approving...' : 'Approve & Lock'}</span>
+                            </button>
+                          ) : (
+                            <div
+                              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                                isApprovedBom
+                                  ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-100 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              <ShieldCheck size={15} />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Attached Master Drawings Section */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
@@ -2043,14 +2280,11 @@ export default function DesignProjectsTab() {
                       </h4>
                       <button
                         type="button"
-                        onClick={() => {
-                          const p = activePreviewProject;
-                          setPreviewProject(null);
-                          handleOpenDrawingModal(p);
-                        }}
-                        className="text-xs font-bold text-orange-600 hover:text-orange-700 hover:underline flex items-center gap-1"
+                        onClick={() => openDrawingFromPreview(activePreviewProject)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold transition-colors cursor-pointer"
                       >
-                        <span>Attach / Manage Drawings →</span>
+                        <FileCode2 size={13} />
+                        <span>Add / Edit Drawings</span>
                       </button>
                     </div>
 
@@ -2071,6 +2305,7 @@ export default function DesignProjectsTab() {
                               <th className="py-2.5 px-3 text-left">Classification</th>
                               <th className="py-2.5 px-3 text-left">Revision</th>
                               <th className="py-2.5 px-3 text-center">Multiplier</th>
+                              <th className="py-2.5 px-3 text-left">Attached By</th>
                               <th className="py-2.5 px-3 text-left">PDF Datasheet</th>
                             </tr>
                           </thead>
@@ -2092,6 +2327,12 @@ export default function DesignProjectsTab() {
                                 <td className="py-2.5 px-3 font-mono text-slate-600">{drg.revision || 'Rev 1.0'}</td>
                                 <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
                                   {drg.quantity || 1}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="font-bold text-slate-800">{drg.attachedByName || '—'}</div>
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    {formatAuditTimestamp(drg.attachedAt)}
+                                  </div>
                                 </td>
                                 <td className="py-2.5 px-3">
                                   {drg.pdfUrl ? (

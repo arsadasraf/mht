@@ -20,6 +20,8 @@ import {
   useUpdateSubStageMutation
 } from '../api/projectApi';
 import { setActiveProjectId, addToast } from '../../../store/uiSlice';
+import WorkOrderExcelButton from './WorkOrderExcelButton';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function MilestonesTab() {
   const dispatch = useAppDispatch();
@@ -143,7 +145,7 @@ export default function MilestonesTab() {
               Project
             </label>
             <div className="relative">
-              <select
+              <SmartSelect
                 value={selectedProjectId}
                 onChange={(e) => dispatch(setActiveProjectId(e.target.value))}
                 disabled={isLoadingProjects || projects.length === 0}
@@ -154,7 +156,7 @@ export default function MilestonesTab() {
                     {p.projectId} — {p.customerName} ({p.machineModel})
                   </option>
                 ))}
-              </select>
+              </SmartSelect>
               <ChevronDown
                 size={14}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
@@ -167,6 +169,12 @@ export default function MilestonesTab() {
           <span className="text-xs font-bold px-3 py-1 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
             {completedCount} / {milestones.length} Main Stages Completed
           </span>
+          <WorkOrderExcelButton
+            projectId={selectedProjectId || 'ALL'}
+            fileNameHint={selectedProjectId}
+            label="Download Excel"
+            title="Download Excel tracker with attached stages & sub-stages"
+          />
         </div>
       </div>
 
@@ -297,7 +305,7 @@ export default function MilestonesTab() {
                             {/* Assign User Dropdown */}
                             <div className="flex items-center gap-1">
                               <UserCheck size={12} className="text-slate-400" />
-                              <select
+                              <SmartSelect
                                 value={sub.assignedToUserId || ''}
                                 onChange={(e) => handleAssignSubStageUser(sub, e.target.value)}
                                 className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700"
@@ -308,11 +316,11 @@ export default function MilestonesTab() {
                                     {u.name} ({u.department || u.roleName})
                                   </option>
                                 ))}
-                              </select>
+                              </SmartSelect>
                             </div>
 
                             {/* Status Selector */}
-                            <select
+                            <SmartSelect
                               value={sub.status || 'NOT_STARTED'}
                               onChange={(e) => handleSubStageStatusChange(sub, e.target.value)}
                               className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
@@ -326,7 +334,7 @@ export default function MilestonesTab() {
                               <option value="NOT_STARTED">Not Started</option>
                               <option value="IN_PROGRESS">In Progress</option>
                               <option value="COMPLETED">Completed</option>
-                            </select>
+                            </SmartSelect>
                           </div>
                         </div>
                       ))}
@@ -375,7 +383,7 @@ export default function MilestonesTab() {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Assign to Department User</label>
-                <select
+                <SmartSelect
                   value={subAssignedUserId}
                   onChange={(e) => setSubAssignedUserId(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
@@ -386,7 +394,7 @@ export default function MilestonesTab() {
                       {u.name} — {u.department || u.roleName}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div>

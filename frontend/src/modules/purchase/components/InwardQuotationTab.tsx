@@ -29,6 +29,7 @@ import {
   useGetRfqsQuery
 } from '../api/purchaseApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface VendorQuote {
   id: string;
@@ -514,7 +515,7 @@ export default function InwardQuotationTab() {
         {/* Center: Month & Year Selector */}
         <div className="flex items-center gap-2">
           {/* Year Dropdown */}
-          <select
+          <SmartSelect
             value={selectedYear}
             onChange={(e) => setSelectedYear(e.target.value)}
             className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -525,10 +526,10 @@ export default function InwardQuotationTab() {
                 {yr}
               </option>
             ))}
-          </select>
+          </SmartSelect>
 
           {/* Month Dropdown */}
-          <select
+          <SmartSelect
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
             className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -539,7 +540,7 @@ export default function InwardQuotationTab() {
                 {m.label}
               </option>
             ))}
-          </select>
+          </SmartSelect>
         </div>
 
         {/* Right: Actions */}

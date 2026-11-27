@@ -94,7 +94,8 @@ export const apiSlice = createApi({
     'WipInventory',
     'DeliveryChallan',
     'StoreMaster',
-    'DesignDashboard'
+    'DesignDashboard',
+    'Governance'
   ],
   endpoints: () => ({})
 });

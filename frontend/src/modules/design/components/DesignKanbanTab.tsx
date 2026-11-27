@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Kanban,
   Search,
@@ -24,6 +25,7 @@ import {
 import { useGetDesignTeamUsersQuery } from '../api/designApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type KanbanColumnKey = 'NOT_STARTED' | 'IN_PROGRESS' | 'ON_HOLD' | 'COMPLETED';
 
@@ -56,8 +58,18 @@ interface DesignSubStageItem {
 }
 
 export default function DesignKanbanTab() {
+  const searchParams = useSearchParams();
+  const initialProjectParam = searchParams.get('project') || 'ALL';
+
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectParam);
+
+  useEffect(() => {
+    const param = searchParams.get('project');
+    if (param) {
+      setSelectedProjectId(param);
+    }
+  }, [searchParams]);
   const [selectedEngineerId, setSelectedEngineerId] = useState<string>('ALL');
   const [selectedPriority, setSelectedPriority] = useState<string>('ALL');
 
@@ -785,7 +797,7 @@ export default function DesignKanbanTab() {
 
           {/* Quick Status Dropdown (Touch & Direct Switch) */}
           <div className="relative">
-            <select
+            <SmartSelect
               value={currentColKey}
               disabled={isUpdatingSubStage}
               onChange={(e) => handleMoveSubStage(sub.id, e.target.value as KanbanColumnKey)}
@@ -795,7 +807,7 @@ export default function DesignKanbanTab() {
               <option value="IN_PROGRESS">In Progress</option>
               <option value="ON_HOLD">On Hold</option>
               <option value="COMPLETED">Completed</option>
-            </select>
+            </SmartSelect>
           </div>
         </div>
       </div>

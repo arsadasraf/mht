@@ -21,10 +21,15 @@ import {
   getWorkOrderWipSummary,
   completeWorkOrderWip,
   consumeMaterialRequest,
-  getDeliveryChallans,
-  createDeliveryChallan,
   getInventoryItems
 } from '../controllers/inventory.controller.js';
+import {
+  getDeliveryChallans,
+  getNextDcNumber,
+  createDeliveryChallan,
+  markDcReturned,
+  deleteDeliveryChallan
+} from '../controllers/deliveryChallan.controller.js';
 import { authenticate } from '../../../middleware/auth.middleware.js';
 
 const router = Router();
@@ -56,6 +61,9 @@ router.post('/wip/work-orders/:projectId/complete', authenticate, completeWorkOr
 router.get('/wip/inventory', authenticate, getInventoryItems);
 
 router.get('/dc', authenticate, getDeliveryChallans);
+router.get('/dc/next-number', authenticate, getNextDcNumber);
 router.post('/dc', authenticate, createDeliveryChallan);
+router.post('/dc/:id/return', authenticate, markDcReturned);
+router.delete('/dc/:id', authenticate, deleteDeliveryChallan);
 
 export default router;

@@ -3,7 +3,6 @@
 import React from 'react';
 import ProjectMastersTab from '../../../../../modules/project-setup/components/ProjectMastersTab';
 
-export default function ProjectSetupMastersPrefixPolicyPage() {
-  return <ProjectMastersTab initialSubTab="prefixPolicy" />;
+export default function ProjectPrefixPolicyPage() {
+  return <ProjectMastersTab initialSubTab="settings" settingsSubTab="prefix" />;
 }
-

@@ -55,15 +55,11 @@
 > * **Strictly Zero Clipped or Hidden Filter Popovers (`ExcelColumnFilter` Unclipped Overflow, Right-Edge Alignment & Re-Render Stability):** Across the ENTIRE application, opening any column filter popover MUST NEVER be clipped or hidden by parent table wrappers (`overflow-hidden` or `overflow-x-auto`), even when a table has only 0, 1, or 2 rows. The shared `ExcelColumnFilter` component (`frontend/src/components/ui/ExcelColumnFilter.tsx`) automatically unlocks parent `overflow-hidden` / `overflow-x-auto` containers (or adds bottom clearance when horizontal scrolling is active), auto-detects right-edge viewport proximity (`right-0` / `align="right"` for right-side columns), and locks its draft state initialization to `isOpen` transitions so live parent timers/re-renders never reset or close an open filter popover.
 > * **Shared Component Reference:** Always utilize or reference the shared component at `frontend/src/components/ui/ExcelColumnFilter.tsx`.
 > 
-> **Mandatory Universal Keyword-Searchable Filter Dropdown Standard (`SearchableSelect` Across Toolbars, Boards & Gantt Charts):**
-> Across the ENTIRE application, all entity-driven filter dropdowns (such as Work Orders, Projects, Customers, Vendors, Engineers, Items, and Categories) located in module toolbars, Kanban boards, Gantt charts, and analytics headers MUST strictly use universal keyword-searchable dropdown popovers (`SearchableSelect`):
-> * **Strictly Zero Plain Static `<select>` Filters for Business Entities:** Plain static HTML `<select>` elements are strictly prohibited for lists of dynamic business entities where records exceed a few static choices.
-> * **Trigger Pill Specification:** Standard rounded-xl trigger (`border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold rounded-xl px-3 py-2`) showing selected label, chevron rotation indicator, and active Safety Orange highlight (`bg-orange-50/80 border-orange-300 text-orange-950 shadow-xs`) with a quick-clear (`X`) button that instantly resets the filter to "All".
-> * **Floating Search Popover:** Clicking the trigger opens a floating popover (`w-72 sm:w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden`) containing:
->   1. **Live Keyword Search Bar:** Autofocused search input with search icon, instant multi-field matching (e.g. code + customer + machine model, or engineer name + email), and clear button.
->   2. **Dual-Line Option Item:** Bold primary identifier (e.g. `WO-2026-0001`) with crisp secondary metadata (e.g. `Tata Steel • Flyer Winder`), hover styling (`hover:bg-slate-100/80`), and active checkmark (`Check` in Safety Orange).
->   3. **Click-Outside & Escape Dismissal:** Automatically dismisses when clicking outside or pressing Escape without losing current state.
-> * **Shared Component Reference:** Always utilize or reference the shared component at `frontend/src/components/ui/SearchableSelect.tsx`.
+> **Mandatory Universal Smart Keyword-Searchable Dropdown Standard (Strictly Zero Native `<select>` Anywhere):**
+> Across the ENTIRE application, EVERY dropdown — in toolbars, Kanban boards, Gantt charts, modals, drawers, forms, and tables (including small static lists like Currency, Status, Priority, UOM, or Roles) — MUST strictly be keyword-searchable with **Smart Search**:
+> * **Strictly Zero Native HTML `<select>` Elements:** Plain HTML `<select>` tags are strictly prohibited anywhere in `frontend/src/`. Always use `SearchableSelect` (`frontend/src/components/ui/SearchableSelect.tsx`) for toolbar/filter dropdowns or `SmartSelect` (`frontend/src/components/ui/SmartSelect.tsx`) as a drop-in form dropdown.
+> * **Universal Smart Search (`smartMatch` in `frontend/src/utils/smartSearch.ts`):** Every dropdown search MUST be case-insensitive, space-removed (`"mht 2100"` === `"MHT2100"`), separator-tolerant (`"wo20261001"` matches `"WO-2026-1001"`), and multi-keyword AND matching.
+> * **Shared Component References:** `frontend/src/utils/smartSearch.ts`, `frontend/src/components/ui/SearchableSelect.tsx`, and `frontend/src/components/ui/SmartSelect.tsx`.
 > 
 > **Mandatory Clickable Row Preview & Complete Audit Trail Standard:**
 > Across the ENTIRE application, every data table MUST support an interactive **Clickable Row Preview**:
@@ -108,4 +104,10 @@
 > * **Mandatory Pre-Execution Planning:** The AI agent must ALWAYS create, present, and align on a clear, structured implementation plan BEFORE modifying code or executing feature implementations.
 > * **Strictly Zero Git Commits by Agent:** Under NO circumstances should any AI agent run `git commit`, stage-and-commit scripts, or create automated git commits. All git commits and repository pushes are reserved exclusively for the human developer.
 > * **Strictly Zero Agent Browser Access:** Under NO circumstances should any AI agent invoke browser subagents or automated browser interaction tools (`browser_subagent`). Visual inspections and web browsing by the agent are disabled; verification must be conducted via direct code inspection, terminal CLI tests, or by asking the user for review.
+> * **Frontend Build Only On Explicit User Request:** Do NOT run the frontend production build command (`npm run build` / `next build`) automatically after every task. Only run the frontend build command when the user explicitly asks for it.
+>
+> **Production Deployment, Docker & Safe Prisma Schema Evolution Standards:**
+> * **Auto-Sync on Container Boot:** `backend/docker-entrypoint.sh` automatically runs `npx prisma migrate deploy` (if `backend/prisma/migrations/` exists) or safe `npx prisma db push --skip-generate` (never `--accept-data-loss`) before `node server.js` starts, with `prisma` kept in `backend/package.json` `dependencies` and `/api/v1/health` healthcheck gating `frontend` startup in `docker-compose.yml`.
+> * **Safe Schema Changes (Expand & Contract):** Every new Prisma column MUST be optional (`?`) or have a `@default(...)` so existing production rows never fail on redeploy. Never drop or rename active columns in a single release. Always keep `backend/package-lock.json` in sync for Docker `npm ci`.
+> * **Backup & Versioned Releases:** Production server updates use `./deploy.sh` (auto `pg_dump` backup → `docker compose pull` → `docker compose up -d` with versioned `IMAGE_TAG` support).
 

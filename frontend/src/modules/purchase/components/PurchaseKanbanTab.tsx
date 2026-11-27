@@ -27,6 +27,7 @@ import {
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
 import Link from 'next/link';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type KanbanColumnKey = 'NOT_STARTED' | 'IN_PROGRESS' | 'ON_HOLD' | 'COMPLETED';
 
@@ -839,7 +840,7 @@ export default function PurchaseKanbanTab({ initialProjectId }: PurchaseKanbanTa
 
           {/* Quick Status Dropdown (Touch & Direct Switch) */}
           <div className="relative">
-            <select
+            <SmartSelect
               value={currentColKey}
               disabled={isUpdatingSubStage}
               onChange={(e) => handleMoveSubStage(sub.id, e.target.value as KanbanColumnKey)}
@@ -849,7 +850,7 @@ export default function PurchaseKanbanTab({ initialProjectId }: PurchaseKanbanTa
               <option value="IN_PROGRESS">In Progress</option>
               <option value="ON_HOLD">On Hold</option>
               <option value="COMPLETED">Completed</option>
-            </select>
+            </SmartSelect>
           </div>
         </div>
       </div>

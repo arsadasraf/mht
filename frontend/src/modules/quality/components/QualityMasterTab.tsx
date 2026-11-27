@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import { usePathname } from 'next/navigation';
 import {
   Settings,
@@ -16,6 +17,7 @@ import {
   Clock,
   Send
 } from 'lucide-react';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface ChecklistItem {
   id: string;
@@ -51,14 +53,29 @@ interface InstrumentItem {
 }
 
 export default function QualityMasterTab({
-  initialSubTab
+  initialSubTab,
+  settingsSubTab = 'prefix'
 }: {
-  initialSubTab?: 'checklists' | 'defects' | 'standards' | 'instruments';
+  initialSubTab?: 'checklists' | 'defects' | 'standards' | 'instruments' | 'settings';
+  settingsSubTab?: GovernanceSubTab;
 } = {}) {
   const pathname = usePathname();
-  const activeSubTab: 'checklists' | 'defects' | 'standards' | 'instruments' =
+
+  const isSettingsRoute = pathname?.includes('/quality/master/settings');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
+  const activeSubTab: 'checklists' | 'defects' | 'standards' | 'instruments' | 'settings' =
     initialSubTab ||
-    (pathname?.endsWith('/defects')
+    (isSettingsRoute
+      ? 'settings'
+      : pathname?.endsWith('/defects')
       ? 'defects'
       : pathname?.endsWith('/standards')
       ? 'standards'
@@ -275,6 +292,18 @@ export default function QualityMasterTab({
         >
           <Wrench size={13} />
           <span>Instruments</span>
+        </Link>
+
+        <Link
+          href="/quality/master/settings/prefix"
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all ${
+            activeSubTab === 'settings'
+              ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+          }`}
+        >
+          <Settings size={13} />
+          <span>Settings</span>
         </Link>
       </div>
 
@@ -560,7 +589,7 @@ export default function QualityMasterTab({
                       <label className="block text-xs font-bold text-slate-700 mb-1">
                         Stage
                       </label>
-                      <select
+                      <SmartSelect
                         value={checklistForm.stage}
                         onChange={(e) =>
                           setChecklistForm({
@@ -573,7 +602,7 @@ export default function QualityMasterTab({
                         <option value="INCOMING">Incoming</option>
                         <option value="IN_PROCESS">In-Process</option>
                         <option value="PDI">PDI</option>
-                      </select>
+                      </SmartSelect>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -645,7 +674,7 @@ export default function QualityMasterTab({
                       <label className="block text-xs font-bold text-slate-700 mb-1">
                         Severity
                       </label>
-                      <select
+                      <SmartSelect
                         value={defectForm.severity}
                         onChange={(e) =>
                           setDefectForm({
@@ -658,7 +687,7 @@ export default function QualityMasterTab({
                         <option value="CRITICAL">CRITICAL</option>
                         <option value="MAJOR">MAJOR</option>
                         <option value="MINOR">MINOR</option>
-                      </select>
+                      </SmartSelect>
                     </div>
                   </div>
                 </>

@@ -11,6 +11,8 @@ export const DEFAULT_COMPANY_BILLING_INFO = {
   tagline: 'House of Innovations.....',
   logoIconUrl: '/branding/mh_icon.png',
   logoPlateUrl: '/branding/mh_logo_plate.png',
+  pdfHeaderBannerUrl: '/branding/mh_logo_plate.png',
+  pdfPhotos: [],
   pdfBannerPhotos: [],
   worksAddress:
     '#3 Muniyappa Building, Hommadevanahalli, Kempegowda Road, Basavanapura, Gottigere Post, Bangalore – 560083',

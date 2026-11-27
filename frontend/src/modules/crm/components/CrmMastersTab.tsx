@@ -19,6 +19,7 @@ import {
   Clock
 } from 'lucide-react';
 import CustomerMasterSubTab from './CustomerMasterSubTab';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import {
   useGetCrmMastersQuery,
   useUpdateCrmMastersMutation,
@@ -26,19 +27,32 @@ import {
 } from '../api/crmApi';
 
 export default function CrmMastersTab({
-  initialSubTab
+  initialSubTab,
+  settingsSubTab = 'prefix'
 }: {
-  initialSubTab?: 'customers' | 'companyInfo' | 'prefixPolicy';
+  initialSubTab?: 'customers' | 'companyInfo' | 'prefixPolicy' | 'settings';
+  settingsSubTab?: GovernanceSubTab;
 } = {}) {
   const pathname = usePathname();
 
-  const resolvedSubTab: 'customers' | 'companyInfo' | 'prefixPolicy' =
-    initialSubTab ||
-    (pathname?.endsWith('/company-info')
+  const isSettingsRoute =
+    pathname?.includes('/crm/masters/settings') ||
+    pathname?.endsWith('/prefix-policy');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
+  const resolvedSubTab: 'customers' | 'companyInfo' | 'settings' =
+    initialSubTab === 'settings' || initialSubTab === 'prefixPolicy' || isSettingsRoute
+      ? 'settings'
+      : initialSubTab === 'companyInfo' || pathname?.endsWith('/company-info')
       ? 'companyInfo'
-      : pathname?.endsWith('/prefix-policy')
-      ? 'prefixPolicy'
-      : 'customers');
+      : 'customers';
 
   const activeSubTab = resolvedSubTab;
 
@@ -80,30 +94,32 @@ export default function CrmMastersTab({
       allowEditSentQuotationWithoutRevision: false
     },
     companyBillingInfo: {
-      companyName: 'Machine House - Winding Technologies',
-      tagline: 'House of Innovations.....',
-      worksAddress: 'No. 3, Muniyappa Building, Hommadevanahalli, Gottigere Post, Bengaluru - 560083, Karnataka, India',
-      phone: '+91 8047640100 / +91 9845012345',
-      email: 'sales@machinehousetechnologies.in',
-      website: 'www.machinehousetechnologies.in',
-      gstin: '29AAACM1234F1Z5',
-      pan: 'AAACM1234F',
-      bankName: 'State Bank of India',
-      bankBranch: 'Peenya Industrial Estate Branch, Bengaluru',
-      accountNumber: '39482019283',
-      ifscCode: 'SBIN0040182',
-      swiftCode: 'SBININBB482',
-      authorizedSignatory: 'For Machine House Technologies — Authorized Signatory',
-      standardTerms: '1. Prices are Ex-Works Bengaluru.\n2. Taxes: GST 18% extra as applicable.\n3. Payment: 30% advance with PO, 60% against proforma invoice before dispatch, 10% after commissioning.\n4. Delivery: 4-8 weeks from date of technically & commercially clear order.\n5. Warranty: 12 months from dispatch.',
+      companyName: '',
+      tagline: '',
+      worksAddress: '',
+      phone: '',
+      email: '',
+      website: '',
+      gstin: '',
+      pan: '',
+      bankName: '',
+      bankBranch: '',
+      accountNumber: '',
+      ifscCode: '',
+      swiftCode: '',
+      authorizedSignatory: '',
+      signatoryPhone: '',
+      standardTerms: '',
       logoIconUrl: '/branding/mh_icon.png',
       logoPlateUrl: '/branding/mh_logo_plate.png',
       pdfHeaderBannerUrl: '/branding/mh_logo_plate.png',
-      pdfPhotos: ['/branding/mh_logo_plate.png']
+      pdfPhotos: []
     }
   });
 
   useEffect(() => {
     if (data?.masters) {
+      const cbi: any = data.masters.companyBillingInfo || {};
       setMasters({
         prefixLockPolicy: {
           customerPrefix: data.masters.prefixLockPolicy?.customerPrefix || 'CUST',
@@ -122,25 +138,30 @@ export default function CrmMastersTab({
           allowEditSentQuotationWithoutRevision: data.masters.prefixLockPolicy?.allowEditSentQuotationWithoutRevision ?? false
         },
         companyBillingInfo: {
-          companyName: data.masters.companyBillingInfo?.companyName || 'Machine House - Winding Technologies',
-          tagline: data.masters.companyBillingInfo?.tagline || 'House of Innovations.....',
-          worksAddress: data.masters.companyBillingInfo?.worksAddress || 'No. 3, Muniyappa Building, Hommadevanahalli, Gottigere Post, Bengaluru - 560083, Karnataka, India',
-          phone: data.masters.companyBillingInfo?.phone || '+91 8047640100 / +91 9845012345',
-          email: data.masters.companyBillingInfo?.email || 'sales@machinehousetechnologies.in',
-          website: data.masters.companyBillingInfo?.website || 'www.machinehousetechnologies.in',
-          gstin: data.masters.companyBillingInfo?.gstin || '29AAACM1234F1Z5',
-          pan: data.masters.companyBillingInfo?.pan || 'AAACM1234F',
-          bankName: data.masters.companyBillingInfo?.bankName || 'State Bank of India',
-          bankBranch: data.masters.companyBillingInfo?.bankBranch || 'Peenya Industrial Estate Branch, Bengaluru',
-          accountNumber: data.masters.companyBillingInfo?.accountNumber || '39482019283',
-          ifscCode: data.masters.companyBillingInfo?.ifscCode || 'SBIN0040182',
-          swiftCode: data.masters.companyBillingInfo?.swiftCode || 'SBININBB482',
-          authorizedSignatory: data.masters.companyBillingInfo?.authorizedSignatory || 'For Machine House Technologies — Authorized Signatory',
-          standardTerms: data.masters.companyBillingInfo?.standardTerms || '1. Prices are Ex-Works Bengaluru.\n2. Taxes: GST 18% extra as applicable.\n3. Payment: 30% advance with PO, 60% against proforma invoice before dispatch, 10% after commissioning.\n4. Delivery: 4-8 weeks from date of technically & commercially clear order.\n5. Warranty: 12 months from dispatch.',
-          logoIconUrl: data.masters.companyBillingInfo?.logoIconUrl || '/branding/mh_icon.png',
-          logoPlateUrl: data.masters.companyBillingInfo?.logoPlateUrl || '/branding/mh_logo_plate.png',
-          pdfHeaderBannerUrl: data.masters.companyBillingInfo?.pdfHeaderBannerUrl || '/branding/mh_logo_plate.png',
-          pdfPhotos: data.masters.companyBillingInfo?.pdfPhotos?.length ? data.masters.companyBillingInfo.pdfPhotos : ['/branding/mh_logo_plate.png']
+          companyName: cbi.companyName ?? '',
+          tagline: cbi.tagline ?? '',
+          worksAddress: cbi.worksAddress ?? '',
+          phone: cbi.phone ?? '',
+          email: cbi.email ?? '',
+          website: cbi.website ?? '',
+          gstin: cbi.gstin ?? '',
+          pan: cbi.pan ?? '',
+          bankName: cbi.bankName ?? '',
+          bankBranch: cbi.bankBranch ?? '',
+          accountNumber: cbi.accountNumber ?? '',
+          ifscCode: cbi.ifscCode ?? '',
+          swiftCode: cbi.swiftCode ?? '',
+          authorizedSignatory: cbi.authorizedSignatory ?? '',
+          signatoryPhone: cbi.signatoryPhone ?? cbi.phone ?? '',
+          standardTerms: cbi.standardTerms ?? '',
+          logoIconUrl: cbi.logoIconUrl || '/branding/mh_icon.png',
+          logoPlateUrl: cbi.logoPlateUrl || '/branding/mh_logo_plate.png',
+          pdfHeaderBannerUrl: cbi.pdfHeaderBannerUrl || cbi.logoPlateUrl || '/branding/mh_logo_plate.png',
+          pdfPhotos: Array.isArray(cbi.pdfPhotos)
+            ? cbi.pdfPhotos
+            : Array.isArray(cbi.pdfBannerPhotos)
+            ? cbi.pdfBannerPhotos
+            : []
         }
       });
     }
@@ -333,22 +354,15 @@ export default function CrmMastersTab({
         </Link>
 
         <Link
-          href="/crm/masters/prefix-policy"
+          href="/crm/masters/settings/prefix"
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
-            activeSubTab === 'prefixPolicy'
+            activeSubTab === 'settings'
               ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
               : 'bg-slate-100/80 text-slate-600 hover:text-slate-900 hover:bg-slate-200/80'
           }`}
         >
-          <Sliders className={`w-4 h-4 ${activeSubTab === 'prefixPolicy' ? 'text-white' : 'text-slate-500'}`} />
-          <span>Prefix & Lock Policy</span>
-          <span
-            className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-              activeSubTab === 'prefixPolicy' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
-            }`}
-          >
-            Numbering & Locks
-          </span>
+          <Sliders className={`w-4 h-4 ${activeSubTab === 'settings' ? 'text-white' : 'text-slate-500'}`} />
+          <span>Settings</span>
         </Link>
 
         <Link
@@ -377,283 +391,15 @@ export default function CrmMastersTab({
       {activeSubTab === 'customers' && <CustomerMasterSubTab />}
 
       {/* ========================================================================= */}
-      {/* SUB-TAB 2: PREFIX & LOCK POLICY                                           */}
+      {/* SUB-TAB 2: SETTINGS & GOVERNANCE                                          */}
       {/* ========================================================================= */}
-      {activeSubTab === 'prefixPolicy' && (
-        <div className="space-y-5">
-          {/* Header Action Bar */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                <Sliders className="w-4 h-4" />
-              </div>
-              <span className="font-extrabold text-slate-900 text-sm">
-                CRM Document Prefix Settings &amp; Lock Policies
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleSaveCompanyInfo}
-              disabled={isSaving}
-              className="flex items-center justify-center space-x-1.5 px-4 py-2 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isSaving ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Saving Policy...</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Save Prefix &amp; Lock Policy</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Document Numbering Prefixes & Sequences */}
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                  Document Numbering Prefixes &amp; Sequences
-                </h3>
-                <span className="text-[11px] font-mono font-bold text-orange-600 bg-orange-50 border border-orange-200 px-2.5 py-0.5 rounded-lg">
-                  Auto-Incrementing
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                  <span className="text-xs font-bold text-slate-800 block">Customer Code Prefix</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Prefix</label>
-                      <input
-                        type="text"
-                        value={masters.prefixLockPolicy?.customerPrefix || 'CUST'}
-                        onChange={(e) => handlePrefixPolicyChange('customerPrefix', e.target.value.toUpperCase())}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Start Seq</label>
-                      <input
-                        type="number"
-                        value={masters.prefixLockPolicy?.customerStartSeq ?? 1001}
-                        onChange={(e) => handlePrefixPolicyChange('customerStartSeq', Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900"
-                      />
-                    </div>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    Sample: <strong className="text-slate-800">{masters.prefixLockPolicy?.customerPrefix || 'CUST'}-{masters.prefixLockPolicy?.customerStartSeq ?? 1001}</strong>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                  <span className="text-xs font-bold text-slate-800 block">Enquiry / Lead Prefix</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Prefix</label>
-                      <input
-                        type="text"
-                        value={masters.prefixLockPolicy?.enquiryPrefix || 'ENQ'}
-                        onChange={(e) => handlePrefixPolicyChange('enquiryPrefix', e.target.value.toUpperCase())}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Start Seq</label>
-                      <input
-                        type="number"
-                        value={masters.prefixLockPolicy?.enquiryStartSeq ?? 1001}
-                        onChange={(e) => handlePrefixPolicyChange('enquiryStartSeq', Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900"
-                      />
-                    </div>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    Sample: <strong className="text-slate-800">{masters.prefixLockPolicy?.enquiryPrefix || 'ENQ'}-{new Date().getFullYear()}-{masters.prefixLockPolicy?.enquiryStartSeq ?? 1001}</strong>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                  <span className="text-xs font-bold text-slate-800 block">Quotation &amp; Revision Prefix</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Prefix</label>
-                      <input
-                        type="text"
-                        value={masters.prefixLockPolicy?.quotationPrefix || 'QT'}
-                        onChange={(e) => handlePrefixPolicyChange('quotationPrefix', e.target.value.toUpperCase())}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Start Seq</label>
-                      <input
-                        type="number"
-                        value={masters.prefixLockPolicy?.quotationStartSeq ?? 1001}
-                        onChange={(e) => handlePrefixPolicyChange('quotationStartSeq', Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900"
-                      />
-                    </div>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    Sample: <strong className="text-slate-800">{masters.prefixLockPolicy?.quotationPrefix || 'QT'}-{new Date().getFullYear()}-{masters.prefixLockPolicy?.quotationStartSeq ?? 1001}-R0</strong>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                  <span className="text-xs font-bold text-slate-800 block">Order Acceptance (OA) Prefix</span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Prefix</label>
-                      <input
-                        type="text"
-                        value={masters.prefixLockPolicy?.orderAcceptancePrefix || 'OA'}
-                        onChange={(e) => handlePrefixPolicyChange('orderAcceptancePrefix', e.target.value.toUpperCase())}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Start Seq</label>
-                      <input
-                        type="number"
-                        value={masters.prefixLockPolicy?.orderAcceptanceStartSeq ?? 1001}
-                        onChange={(e) => handlePrefixPolicyChange('orderAcceptanceStartSeq', Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900"
-                      />
-                    </div>
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    Sample: <strong className="text-slate-800">{masters.prefixLockPolicy?.orderAcceptancePrefix || 'OA'}-{new Date().getFullYear()}-{masters.prefixLockPolicy?.orderAcceptanceStartSeq ?? 1001}</strong>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Stage Transition & Document Lock Policies */}
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                  CRM Stage &amp; Record Lock Policies
-                </h3>
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              </div>
-
-              <div className="space-y-3">
-                {[
-                  {
-                    key: 'requireNoteOnStageChange',
-                    title: 'Require Transition Note on Kanban Stage Move',
-                    desc: 'Users must record a handover/transition note whenever moving an enquiry between stages.'
-                  },
-                  {
-                    key: 'lockEnquiryOnPoReceived',
-                    title: 'Lock Enquiry Core Fields on Customer PO Receipt',
-                    desc: 'Locks enquiry items and customer details once a Customer PO is logged against it.'
-                  },
-                  {
-                    key: 'lockQuotationOnPoReceived',
-                    title: 'Lock Quotation on Customer PO Receipt',
-                    desc: 'Prevents editing or superseding a quotation once accepted by Customer PO.'
-                  },
-                  {
-                    key: 'lockCustomerPoOnProjectConverted',
-                    title: 'Lock Customer PO After Project Handover',
-                    desc: 'Locks the Customer PO & Order Acceptance once converted into a Master Work Order (WO-XXXX).'
-                  }
-                ].map((policy) => {
-                  const checked = Boolean(masters.prefixLockPolicy?.[policy.key]);
-                  return (
-                    <label
-                      key={policy.key}
-                      className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer hover:bg-slate-100/70 transition-colors"
-                    >
-                      <div>
-                        <span className="text-xs font-bold text-slate-900 block">{policy.title}</span>
-                        <span className="text-[11px] text-slate-500">{policy.desc}</span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => handlePrefixPolicyChange(policy.key, e.target.checked)}
-                        className="mt-0.5 w-4 h-4 accent-orange-500 rounded cursor-pointer shrink-0"
-                      />
-                    </label>
-                  );
-                })}
-              </div>
-
-              {/* Customer PO Edit & Delete Time Window Policy */}
-              <div className="mt-4 p-4 rounded-xl bg-orange-50/50 border border-orange-200/70">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-orange-600" />
-                    <span className="text-xs font-bold text-slate-900">
-                      Customer PO Edit &amp; Delete Time Window (Minutes)
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono font-bold text-orange-700 bg-white px-2 py-0.5 rounded border border-orange-300">
-                    {masters.prefixLockPolicy?.poEditDeleteTimeLimitMinutes ?? 120} Minutes (
-                    {(
-                      (Number(masters.prefixLockPolicy?.poEditDeleteTimeLimitMinutes) || 120) / 60
-                    ).toFixed(1)}{' '}
-                    hrs)
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 mb-3">
-                  Defines the maximum time window after creation during which a Customer PO can be edited or deleted. Once this timer expires, the PO is permanently locked against changes and deletion.
-                </p>
-
-                <div className="flex items-center gap-3">
-                  <input
-                    type="number"
-                    min="5"
-                    max="10080"
-                    step="5"
-                    value={masters.prefixLockPolicy?.poEditDeleteTimeLimitMinutes ?? 120}
-                    onChange={(e) =>
-                      handlePrefixPolicyChange(
-                        'poEditDeleteTimeLimitMinutes',
-                        Math.max(5, parseInt(e.target.value) || 0)
-                      )
-                    }
-                    className="w-32 px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-hidden focus:border-orange-500 shadow-2xs"
-                  />
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {[
-                      { label: '30m', val: 30 },
-                      { label: '1 hour', val: 60 },
-                      { label: '2 hours', val: 120 },
-                      { label: '4 hours', val: 240 },
-                      { label: '12 hours', val: 720 },
-                      { label: '24 hours', val: 1440 }
-                    ].map((preset) => (
-                      <button
-                        key={preset.val}
-                        type="button"
-                        onClick={() =>
-                          handlePrefixPolicyChange('poEditDeleteTimeLimitMinutes', preset.val)
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                          (masters.prefixLockPolicy?.poEditDeleteTimeLimitMinutes ?? 120) === preset.val
-                            ? 'bg-orange-500 text-white shadow-2xs'
-                            : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      {activeSubTab === 'settings' && (
+        <ModuleGovernanceSettings
+          moduleKey="crm"
+          moduleTitle="CRM & Sales"
+          basePath="/crm/masters/settings"
+          activeSubTab={resolvedSettingsSubTab}
+        />
       )}
 
       {/* ========================================================================= */}
@@ -698,344 +444,322 @@ export default function CrmMastersTab({
             </div>
           </div>
 
-          <div className="space-y-5">
-            {/* Official Company Details for Quotations & Order Acceptance */}
-            <div className="space-y-5">
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                    Official Corporate & Billing Information
-                  </h3>
-                  <div className="w-8 h-8 rounded-xl bg-orange-50 border border-orange-200 flex items-center justify-center text-orange-600">
+          {/* ROW 1: Company Identity (8 cols) + Compact Photo-Only Logos (4 cols) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* CARD 1: Company Identity & Contact */}
+            <div className="lg:col-span-8 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-orange-50 border border-orange-200 flex items-center justify-center text-orange-600 shrink-0">
                     <Building2 className="w-4 h-4" />
                   </div>
+                  <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                    Company Identity &amp; Tax
+                  </h3>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Company Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={masters.companyBillingInfo?.companyName || ''}
+                    onChange={(e) => handleCompanyBillingChange('companyName', e.target.value)}
+                    placeholder="Company name"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tagline
+                  </label>
+                  <input
+                    type="text"
+                    value={masters.companyBillingInfo?.tagline || ''}
+                    onChange={(e) => handleCompanyBillingChange('tagline', e.target.value)}
+                    placeholder="Tagline"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-orange-600 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Works &amp; Factory Address *
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={masters.companyBillingInfo?.worksAddress || ''}
+                    onChange={(e) => handleCompanyBillingChange('worksAddress', e.target.value)}
+                    placeholder="Factory / registered address"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Email *
+                  </label>
+                  <input
+                    type="email"
+                    value={masters.companyBillingInfo?.email || ''}
+                    onChange={(e) => handleCompanyBillingChange('email', e.target.value)}
+                    placeholder="sales@company.com"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Phone *
+                  </label>
+                  <input
+                    type="text"
+                    value={masters.companyBillingInfo?.phone || ''}
+                    onChange={(e) => handleCompanyBillingChange('phone', e.target.value)}
+                    placeholder="+91 ..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-medium text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Website
+                  </label>
+                  <input
+                    type="text"
+                    value={masters.companyBillingInfo?.website || ''}
+                    onChange={(e) => handleCompanyBillingChange('website', e.target.value)}
+                    placeholder="www.company.com"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Company Name *
-                    </label>
-                    <input
-                      type="text"
-                      value={masters.companyBillingInfo?.companyName || ''}
-                      onChange={(e) => handleCompanyBillingChange('companyName', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-900"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Tagline / Subtitle
-                    </label>
-                    <input
-                      type="text"
-                      value={masters.companyBillingInfo?.tagline || ''}
-                      onChange={(e) => handleCompanyBillingChange('tagline', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-orange-600"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Works & Factory Address *
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={masters.companyBillingInfo?.worksAddress || ''}
-                      onChange={(e) => handleCompanyBillingChange('worksAddress', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Sales Email *
-                    </label>
-                    <input
-                      type="email"
-                      value={masters.companyBillingInfo?.email || ''}
-                      onChange={(e) => handleCompanyBillingChange('email', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Contact Phone Numbers *
-                    </label>
-                    <input
-                      type="text"
-                      value={masters.companyBillingInfo?.phone || ''}
-                      onChange={(e) => handleCompanyBillingChange('phone', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Official Website URL
-                    </label>
-                    <input
-                      type="text"
-                      value={masters.companyBillingInfo?.website || ''}
-                      onChange={(e) => handleCompanyBillingChange('website', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      GSTIN Number *
+                      GSTIN *
                     </label>
                     <input
                       type="text"
                       value={masters.companyBillingInfo?.gstin || ''}
-                      onChange={(e) => handleCompanyBillingChange('gstin', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 uppercase"
+                      onChange={(e) => handleCompanyBillingChange('gstin', e.target.value.toUpperCase())}
+                      placeholder="GSTIN"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 uppercase focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      PAN
+                    </label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.pan || ''}
+                      onChange={(e) => handleCompanyBillingChange('pan', e.target.value.toUpperCase())}
+                      placeholder="PAN"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 uppercase focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* CARD 2: Compact Photo-Only Logos & Branding (Zero S3 URLs, Zero Text Bloat) */}
+            <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between gap-4">
+              <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0">
+                  <ImageIcon className="w-4 h-4" />
+                </div>
+                <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                  Logos &amp; Branding
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3.5 flex-1">
+                {/* Tile 1: Nameplate Logo */}
+                <div className="group relative rounded-2xl bg-slate-50 border border-slate-200 p-3 flex flex-col justify-between gap-2 hover:border-orange-300 transition-colors">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700">Nameplate</span>
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold cursor-pointer transition-all shadow-2xs">
+                      {isUploadingLogoS3 === 'logoPlateUrl' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Upload className="w-3 h-3" />
+                      )}
+                      <span>{isUploadingLogoS3 === 'logoPlateUrl' ? 'Uploading...' : 'Change'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                        disabled={isUploadingLogoS3 !== null}
+                        onChange={(e) => handleUploadCompanyLogo(e, 'logoPlateUrl')}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <div className="h-24 rounded-xl bg-white border border-slate-200/80 p-2 flex items-center justify-center overflow-hidden">
+                    <img
+                      src={masters.companyBillingInfo?.logoPlateUrl || '/branding/mh_logo_plate.png'}
+                      alt="Nameplate Logo"
+                      className="max-h-full max-w-full object-contain"
                     />
                   </div>
                 </div>
 
-                {/* Bank Details for PO Advances */}
-                <div className="pt-3 border-t border-slate-100 space-y-3">
-                  <div className="flex items-center space-x-2">
-                    <ShieldCheck className="w-4 h-4 text-orange-500" />
-                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                      Bank Account Details (Printed on Quotation PDFs for Client Advance)
-                    </h4>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">Bank Name</label>
-                      <input
-                        type="text"
-                        value={masters.companyBillingInfo?.bankName || ''}
-                        onChange={(e) => handleCompanyBillingChange('bankName', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
-                      <input
-                        type="text"
-                        value={masters.companyBillingInfo?.bankBranch || ''}
-                        onChange={(e) => handleCompanyBillingChange('bankBranch', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">Account Number</label>
-                      <input
-                        type="text"
-                        value={masters.companyBillingInfo?.accountNumber || ''}
-                        onChange={(e) => handleCompanyBillingChange('accountNumber', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">IFSC Code</label>
-                      <input
-                        type="text"
-                        value={masters.companyBillingInfo?.ifscCode || ''}
-                        onChange={(e) => handleCompanyBillingChange('ifscCode', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">SWIFT / BIC Code (Export)</label>
-                      <input
-                        type="text"
-                        value={masters.companyBillingInfo?.swiftCode || ''}
-                        onChange={(e) => handleCompanyBillingChange('swiftCode', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">Authorized Signatory Title</label>
-                      <input
-                        type="text"
-                        value={masters.companyBillingInfo?.authorizedSignatory || ''}
-                        onChange={(e) => handleCompanyBillingChange('authorizedSignatory', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Standard Terms & Conditions for Quotations */}
-                <div className="pt-3 border-t border-slate-100">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Default Quotation Terms &amp; Conditions Template (Feeds all quotation PDFs)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={masters.companyBillingInfo?.standardTerms || ''}
-                    onChange={(e) => handleCompanyBillingChange('standardTerms', e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono text-slate-700 leading-relaxed"
-                  />
-                </div>
-
-                {/* PDF Branding: Logos & Header/Footer Photos (Direct S3 Bucket Upload) */}
-                <div className="pt-4 border-t border-slate-100 space-y-4">
+                {/* Tile 2: Emblem / Icon */}
+                <div className="group relative rounded-2xl bg-slate-50 border border-slate-200 p-3 flex flex-col justify-between gap-2 hover:border-orange-300 transition-colors">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-2">
-                      <ImageIcon className="w-4 h-4 text-orange-500" />
-                      <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                        Company Logos &amp; PDF Branding Assets (Stored in AWS S3 Bucket)
-                      </h4>
-                    </div>
-                    <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-lg border border-slate-200">
-                      Direct S3 Bucket Sync
-                    </span>
+                    <span className="text-[11px] font-bold text-slate-700">Emblem</span>
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold cursor-pointer transition-all shadow-2xs">
+                      {isUploadingLogoS3 === 'logoIconUrl' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Upload className="w-3 h-3" />
+                      )}
+                      <span>{isUploadingLogoS3 === 'logoIconUrl' ? 'Uploading...' : 'Change'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                        disabled={isUploadingLogoS3 !== null}
+                        onChange={(e) => handleUploadCompanyLogo(e, 'logoIconUrl')}
+                        className="hidden"
+                      />
+                    </label>
                   </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {/* Card 1: Corporate Nameplate Logo */}
-                    <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <span className="text-xs font-bold text-slate-900 block">Corporate Nameplate Logo</span>
-                          <span className="text-[11px] text-slate-500">Header logo on Quotations &amp; Order Acceptance PDFs</span>
-                        </div>
-                        {masters.companyBillingInfo?.logoPlateUrl?.includes('.amazonaws.com') ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                            <span>Saved in S3</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
-                            <span>Active Logo</span>
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Logo Preview Canvas */}
-                      <div className="h-24 rounded-xl bg-white border border-slate-200 p-2.5 flex items-center justify-center relative overflow-hidden shadow-2xs">
-                        <img
-                          src={masters.companyBillingInfo?.logoPlateUrl || '/branding/mh_logo_plate.png'}
-                          alt="Corporate Nameplate Logo"
-                          className="max-h-full max-w-full object-contain"
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-semibold rounded-xl shadow-xs cursor-pointer transition-colors">
-                          {isUploadingLogoS3 === 'logoPlateUrl' ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Uploading to S3...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>Upload Logo to S3</span>
-                            </>
-                          )}
-                          <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/svg+xml,image/webp"
-                            disabled={isUploadingLogoS3 !== null}
-                            onChange={(e) => handleUploadCompanyLogo(e, 'logoPlateUrl')}
-                            className="hidden"
-                          />
-                        </label>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                          S3 / Storage URL (or paste custom link)
-                        </label>
-                        <input
-                          type="text"
-                          value={masters.companyBillingInfo?.logoPlateUrl || ''}
-                          onChange={(e) => handleCompanyBillingChange('logoPlateUrl', e.target.value)}
-                          placeholder="/branding/mh_logo_plate.png or https://s3..."
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-800 placeholder-slate-400"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Card 2: Circular Emblem / Icon Logo */}
-                    <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <span className="text-xs font-bold text-slate-900 block">Circular Emblem / Icon</span>
-                          <span className="text-[11px] text-slate-500">Emblem stamped on watermark &amp; circular badges</span>
-                        </div>
-                        {masters.companyBillingInfo?.logoIconUrl?.includes('.amazonaws.com') ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                            <span>Saved in S3</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
-                            <span>Active Emblem</span>
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Emblem Preview Canvas */}
-                      <div className="h-24 rounded-xl bg-white border border-slate-200 p-2.5 flex items-center justify-center relative overflow-hidden shadow-2xs">
-                        <div className="w-16 h-16 rounded-full bg-slate-50 border border-slate-200 p-1 flex items-center justify-center">
-                          <img
-                            src={masters.companyBillingInfo?.logoIconUrl || '/branding/mh_icon.png'}
-                            alt="Circular Emblem"
-                            className="w-full h-full object-contain rounded-full"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-semibold rounded-xl shadow-xs cursor-pointer transition-colors">
-                          {isUploadingLogoS3 === 'logoIconUrl' ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Uploading to S3...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>Upload Emblem to S3</span>
-                            </>
-                          )}
-                          <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/svg+xml,image/webp"
-                            disabled={isUploadingLogoS3 !== null}
-                            onChange={(e) => handleUploadCompanyLogo(e, 'logoIconUrl')}
-                            className="hidden"
-                          />
-                        </label>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                          S3 / Storage URL (or paste custom link)
-                        </label>
-                        <input
-                          type="text"
-                          value={masters.companyBillingInfo?.logoIconUrl || ''}
-                          onChange={(e) => handleCompanyBillingChange('logoIconUrl', e.target.value)}
-                          placeholder="/branding/mh_icon.png or https://s3..."
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-800 placeholder-slate-400"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* PDF Stamp Guidance Card */}
-                  <div className="flex items-center gap-3.5 p-3.5 rounded-xl bg-orange-50/60 border border-orange-200/80">
-                    <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-700 border border-orange-300/40 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-4 h-4" />
-                    </div>
-                    <div className="text-[11px] text-slate-600 leading-normal">
-                      <strong className="text-slate-900 block font-bold">Dynamic PDF Document Branding</strong>
-                      These S3-backed logos are dynamically rendered in full resolution on all customer quotations, multi-version revisions (R0, R1, R2...), and 2-page Order Acceptance (OA) sheets.
+                  <div className="h-24 rounded-xl bg-white border border-slate-200/80 p-2 flex items-center justify-center overflow-hidden">
+                    <div className="w-16 h-16 rounded-full bg-slate-50 border border-slate-200 p-1 flex items-center justify-center">
+                      <img
+                        src={masters.companyBillingInfo?.logoIconUrl || '/branding/mh_icon.png'}
+                        alt="Emblem"
+                        className="w-full h-full object-contain rounded-full"
+                      />
                     </div>
                   </div>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* ROW 2: Bank & Signatory (5 cols) + Prominent Terms & Conditions (7 cols) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* CARD 3: Bank & Signatory */}
+            <div className="lg:col-span-5 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 flex flex-col justify-between">
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                    Bank &amp; Signatory
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Bank Name</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.bankName || ''}
+                      onChange={(e) => handleCompanyBillingChange('bankName', e.target.value)}
+                      placeholder="Bank name"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.bankBranch || ''}
+                      onChange={(e) => handleCompanyBillingChange('bankBranch', e.target.value)}
+                      placeholder="Branch"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Account Number</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.accountNumber || ''}
+                      onChange={(e) => handleCompanyBillingChange('accountNumber', e.target.value)}
+                      placeholder="Account number"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">IFSC Code</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.ifscCode || ''}
+                      onChange={(e) => handleCompanyBillingChange('ifscCode', e.target.value.toUpperCase())}
+                      placeholder="IFSC"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 uppercase focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">SWIFT / BIC Code</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.swiftCode || ''}
+                      onChange={(e) => handleCompanyBillingChange('swiftCode', e.target.value.toUpperCase())}
+                      placeholder="SWIFT code"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-900 uppercase focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Authorized Signatory</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.authorizedSignatory || ''}
+                      onChange={(e) => handleCompanyBillingChange('authorizedSignatory', e.target.value)}
+                      placeholder="Signatory name"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Signatory Phone</label>
+                    <input
+                      type="text"
+                      value={masters.companyBillingInfo?.signatoryPhone || ''}
+                      onChange={(e) => handleCompanyBillingChange('signatoryPhone', e.target.value)}
+                      placeholder="+91 ..."
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-medium text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* CARD 4: High-Visibility Terms & Conditions Card */}
+            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 border-t-4 border-t-amber-400 shadow-xs flex flex-col overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                    Terms &amp; Conditions
+                  </h3>
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-orange-50 text-orange-700 border border-orange-200">
+                  {
+                    String(masters.companyBillingInfo?.standardTerms || '')
+                      .split('\n')
+                      .filter((line) => line.trim() !== '').length
+                  }{' '}
+                  Clauses
+                </span>
+              </div>
+
+              <div className="p-5 flex-1 flex flex-col">
+                <textarea
+                  rows={12}
+                  value={masters.companyBillingInfo?.standardTerms || ''}
+                  onChange={(e) => handleCompanyBillingChange('standardTerms', e.target.value)}
+                  placeholder="Enter standard Quotation & Order Acceptance terms (one clause per line)..."
+                  className="w-full flex-1 min-h-[280px] p-4 bg-slate-50/70 border border-slate-200 rounded-xl text-[13px] font-medium text-slate-800 leading-7 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 focus:outline-none transition-all resize-y"
+                />
               </div>
             </div>
           </div>
@@ -1060,14 +784,9 @@ export default function CrmMastersTab({
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <FileText className="w-4 h-4" />
                 </div>
-                <div>
-                  <h2 className="text-slate-900 text-base font-extrabold tracking-tight">
-                    Quotation Header &amp; PDF Branding Preview
-                  </h2>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    Rendered live from your saved Company Info, bank accounts, and active S3 logos
-                  </p>
-                </div>
+                <h2 className="text-slate-900 text-base font-extrabold tracking-tight">
+                  PDF Branding Preview
+                </h2>
               </div>
 
               <div className="flex items-center gap-2">
@@ -1084,29 +803,48 @@ export default function CrmMastersTab({
             {/* Printable Quotation Sheet Body */}
             <div className="p-8 space-y-6 bg-white font-sans text-slate-900 max-h-[80vh] overflow-y-auto">
               {/* Quotation Letterhead Header */}
-              <div className="flex items-start justify-between pb-6 border-b-2 border-slate-900">
-                <div className="flex items-center gap-3.5">
-                  <div className="w-14 h-14 rounded-2xl bg-orange-50 border border-orange-200 flex items-center justify-center p-2">
-                    <img src={masters.companyBillingInfo?.logoIconUrl || '/branding/mh_icon.png'} alt="Machine House Logo" className="object-contain" />
-                  </div>
+              <div className="flex items-start justify-between pb-6 border-b-2 border-slate-900 gap-4">
+                <div className="flex items-start gap-4">
+                  <img
+                    src={
+                      masters.companyBillingInfo?.logoPlateUrl ||
+                      masters.companyBillingInfo?.logoIconUrl ||
+                      '/branding/mh_logo_plate.png'
+                    }
+                    alt={masters.companyBillingInfo?.companyName || 'Company Logo'}
+                    className="h-14 max-w-[200px] object-contain shrink-0"
+                  />
                   <div>
                     <h1 className="text-lg font-black text-slate-900 tracking-tight leading-none uppercase">
                       {masters.companyBillingInfo?.companyName || 'Machine House - Winding Technologies'}
                     </h1>
-                    <div className="text-xs font-bold text-orange-600 uppercase tracking-widest mt-1">
-                      {masters.companyBillingInfo?.tagline || 'House of Innovations.....'}
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-1 max-w-md leading-snug">
+                    {masters.companyBillingInfo?.tagline && (
+                      <div className="text-xs font-bold text-orange-600 uppercase tracking-widest mt-1">
+                        {masters.companyBillingInfo.tagline}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500 mt-1 max-w-md leading-snug whitespace-pre-line">
                       {masters.companyBillingInfo?.worksAddress}
                     </p>
                   </div>
                 </div>
 
-                <div className="text-right text-[11px] text-slate-600 space-y-0.5 font-mono">
-                  <div><strong>Phone:</strong> {masters.companyBillingInfo?.phone}</div>
-                  <div><strong>Email:</strong> {masters.companyBillingInfo?.email}</div>
-                  <div><strong>GSTIN:</strong> {masters.companyBillingInfo?.gstin}</div>
-                  <div><strong>PAN:</strong> {masters.companyBillingInfo?.pan}</div>
+                <div className="text-right text-[11px] text-slate-600 space-y-0.5 font-mono shrink-0">
+                  {masters.companyBillingInfo?.phone && (
+                    <div><strong>Phone:</strong> {masters.companyBillingInfo.phone}</div>
+                  )}
+                  {masters.companyBillingInfo?.email && (
+                    <div><strong>Email:</strong> {masters.companyBillingInfo.email}</div>
+                  )}
+                  {masters.companyBillingInfo?.website && (
+                    <div><strong>Web:</strong> {masters.companyBillingInfo.website}</div>
+                  )}
+                  {masters.companyBillingInfo?.gstin && (
+                    <div><strong>GSTIN:</strong> {masters.companyBillingInfo.gstin}</div>
+                  )}
+                  {masters.companyBillingInfo?.pan && (
+                    <div><strong>PAN:</strong> {masters.companyBillingInfo.pan}</div>
+                  )}
                 </div>
               </div>
 

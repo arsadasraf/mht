@@ -3,7 +3,6 @@
 import React from 'react';
 import ProjectMastersTab from '../../../../../modules/project-setup/components/ProjectMastersTab';
 
-export default function ProjectSetupMastersApprovalPage() {
-  return <ProjectMastersTab initialSubTab="approval" />;
+export default function ProjectApprovalPage() {
+  return <ProjectMastersTab initialSubTab="settings" settingsSubTab="approval" />;
 }
-

@@ -14,6 +14,7 @@ import {
   Send
 } from 'lucide-react';
 import { useGetProcessInspectionsQuery } from '../api/qualityApi';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface ProcessInspection {
   id: string;
@@ -306,7 +307,7 @@ export default function ProcessInspectionTab() {
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Assembly Stage
                   </label>
-                  <select
+                  <SmartSelect
                     value={formData.assemblyStage}
                     onChange={(e) =>
                       setFormData({ ...formData, assemblyStage: e.target.value })
@@ -318,7 +319,7 @@ export default function ProcessInspectionTab() {
                     <option value="PNEUMATIC_PLUMBING">Pneumatic Plumbing</option>
                     <option value="PLC_SENSORS">PLC & Sensor Alignment</option>
                     <option value="SUB_ASSEMBLY_TRIAL">Sub-Assembly Testing</option>
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div className="sm:col-span-2">
@@ -371,7 +372,7 @@ export default function ProcessInspectionTab() {
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Verdict
                   </label>
-                  <select
+                  <SmartSelect
                     value={formData.verdict}
                     onChange={(e) =>
                       setFormData({
@@ -384,7 +385,7 @@ export default function ProcessInspectionTab() {
                     <option value="PASS">PASS</option>
                     <option value="FAIL">FAIL</option>
                     <option value="REWORK">REWORK</option>
-                  </select>
+                  </SmartSelect>
                 </div>
               </div>
 

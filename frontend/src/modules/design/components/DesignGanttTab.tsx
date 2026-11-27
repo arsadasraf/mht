@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   CalendarCheck,
   FolderGit2,
@@ -22,6 +23,7 @@ import {
 import { useGetDesignTeamUsersQuery } from '../api/designApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type ViewMode = 'PROJECT' | 'ENGINEER';
 type TimeScale = 'DAY' | 'WEEK' | 'MONTH';
@@ -65,11 +67,21 @@ interface GanttGroup {
 }
 
 export default function DesignGanttTab() {
+  const searchParams = useSearchParams();
+  const initialProjectParam = searchParams.get('project') || 'ALL';
+
   const [viewMode, setViewMode] = useState<ViewMode>('PROJECT');
   const [timeScale, setTimeScale] = useState<TimeScale>('DAY');
   const [currentDateOffset, setCurrentDateOffset] = useState<number>(0);
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectParam);
+
+  useEffect(() => {
+    const param = searchParams.get('project');
+    if (param) {
+      setSelectedProjectId(param);
+    }
+  }, [searchParams]);
   const [selectedEngineerId, setSelectedEngineerId] = useState<string>('ALL');
 
   // Accordion collapsed state for groups
@@ -856,7 +868,7 @@ export default function DesignGanttTab() {
                   <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                     Status
                   </label>
-                  <select
+                  <SmartSelect
                     value={editForm.status}
                     onChange={(e) => {
                       const st = e.target.value as SubStageStatus;
@@ -872,7 +884,7 @@ export default function DesignGanttTab() {
                     <option value="IN_PROGRESS">In Progress</option>
                     <option value="ON_HOLD">On Hold</option>
                     <option value="COMPLETED">Completed</option>
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>
@@ -901,7 +913,7 @@ export default function DesignGanttTab() {
                 <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                   Assigned Design Engineer
                 </label>
-                <select
+                <SmartSelect
                   value={editForm.assignedToUserId}
                   onChange={(e) => setEditForm((prev) => ({ ...prev, assignedToUserId: e.target.value }))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-hidden"
@@ -912,7 +924,7 @@ export default function DesignGanttTab() {
                       {eng.name || `${eng.firstName || ''} ${eng.lastName || ''}`.trim()} ({eng.roleName || 'Design Engineer'})
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
                 {activeTeamMembers.length === 0 && (
                   <p className="mt-1 text-[11px] text-amber-600 font-medium">
                     No active members in Design Team. Add engineers in Design &gt; Masters &gt; Design Team.
@@ -939,7 +951,7 @@ export default function DesignGanttTab() {
                   <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                     Priority
                   </label>
-                  <select
+                  <SmartSelect
                     value={editForm.priority}
                     onChange={(e) => setEditForm((prev) => ({ ...prev, priority: e.target.value }))}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-hidden"
@@ -948,7 +960,7 @@ export default function DesignGanttTab() {
                     <option value="MEDIUM">Medium</option>
                     <option value="HIGH">High</option>
                     <option value="CRITICAL">Critical</option>
-                  </select>
+                  </SmartSelect>
                 </div>
               </div>
 

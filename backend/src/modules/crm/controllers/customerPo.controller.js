@@ -8,6 +8,52 @@ import {
   DEFAULT_PROJECT_SETUP_POLICY
 } from '../../project-setup/controllers/stageMaster.controller.js';
 import { generateNextWorkOrderNumber } from '../../project-setup/controllers/project.controller.js';
+import { ensureCrmMasterConfig, DEFAULT_COMPANY_BILLING_INFO } from './crmMaster.controller.js';
+import {
+  buildCustomerPoExcelBuffer,
+  resolvePoStageDates
+} from '../services/customerPoExcel.service.js';
+
+const stampStatusHistory = (existingHistory, statusKey, dateVal = new Date()) => {
+  const base =
+    existingHistory && typeof existingHistory === 'object' && !Array.isArray(existingHistory)
+      ? { ...existingHistory }
+      : {};
+  const normalizedKey = statusKey === 'PROJECT_CONVERTED' ? 'WORK_ORDER_CREATED' : statusKey;
+  if (normalizedKey) {
+    base[normalizedKey] = new Date(dateVal).toISOString();
+  }
+  return base;
+};
+
+const buildCompanyDefaultsFromMaster = (info = {}) => {
+  const merged = { ...DEFAULT_COMPANY_BILLING_INFO, ...(info && typeof info === 'object' ? info : {}) };
+  return {
+    bankDetails: {
+      accountName: merged.companyName || DEFAULT_MH_BANK_DETAILS.accountName,
+      bankName: merged.bankName || DEFAULT_MH_BANK_DETAILS.bankName,
+      branch: merged.bankBranch || DEFAULT_MH_BANK_DETAILS.branch,
+      accountNo: merged.accountNumber || DEFAULT_MH_BANK_DETAILS.accountNo,
+      ifscCode: merged.ifscCode || DEFAULT_MH_BANK_DETAILS.ifscCode,
+      swiftCode: merged.swiftCode || '',
+      gstNo: merged.gstin || DEFAULT_MH_BANK_DETAILS.gstNo,
+      pan: merged.pan || ''
+    },
+    signatory: {
+      forCompany: merged.companyName || DEFAULT_MH_SIGNATORY.forCompany,
+      tagline: merged.tagline || '',
+      signatoryName: merged.authorizedSignatory || DEFAULT_MH_SIGNATORY.signatoryName,
+      signatoryPhone: merged.signatoryPhone || merged.phone || DEFAULT_MH_SIGNATORY.signatoryPhone,
+      companyAddress: merged.worksAddress || DEFAULT_MH_SIGNATORY.companyAddress,
+      companyPhone: merged.phone || DEFAULT_MH_SIGNATORY.companyPhone,
+      companyEmail: merged.email || DEFAULT_MH_SIGNATORY.companyEmail,
+      companyWebsite: merged.website || DEFAULT_MH_SIGNATORY.companyWebsite,
+      logoIconUrl: merged.logoIconUrl || '/branding/mh_icon.png',
+      logoPlateUrl: merged.logoPlateUrl || '/branding/mh_logo_plate.png',
+      pdfHeaderBannerUrl: merged.pdfHeaderBannerUrl || merged.logoPlateUrl || '/branding/mh_logo_plate.png'
+    }
+  };
+};
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -122,7 +168,7 @@ async function generateNextOrderAcceptanceNumber(poNumber = '') {
 /**
  * Formats a Prisma CustomerPo record for 1:1 frontend compatibility
  */
-const formatCustomerPo = async (po) => {
+const formatCustomerPo = async (po, { resolveS3 = true } = {}) => {
   if (!po) return null;
 
   const createdByName = po.createdBy
@@ -133,7 +179,7 @@ const formatCustomerPo = async (po) => {
     : po.updatedByName || createdByName;
 
   let presignedDownloadUrl = po.pdfUrl && !po.pdfUrl.startsWith('blob:') ? po.pdfUrl : '';
-  if (po.s3DocumentKey) {
+  if (resolveS3 && po.s3DocumentKey) {
     try {
       const client = getS3Client();
       if (client) {
@@ -370,7 +416,56 @@ export const getCustomerPos = async (req, res, next) => {
       })
     ]);
 
-    const customerPos = await Promise.all(rawPos.map(formatCustomerPo));
+    const poIds = rawPos.map((p) => p.id);
+    const convertedIds = rawPos.map((p) => p.convertedProjectId).filter(Boolean);
+    const linkedProjects =
+      poIds.length > 0
+        ? await prisma.project.findMany({
+            where: {
+              OR: [
+                { customerPoId: { in: poIds } },
+                ...(convertedIds.length > 0
+                  ? [{ projectId: { in: convertedIds } }, { workOrderNumber: { in: convertedIds } }]
+                  : [])
+              ]
+            },
+            select: {
+              id: true,
+              projectId: true,
+              workOrderNumber: true,
+              customerPoId: true,
+              status: true,
+              progressPercent: true,
+              startDate: true,
+              targetDispatchDate: true,
+              actualDispatchDate: true,
+              createdAt: true
+            }
+          })
+        : [];
+
+    const projectMap = new Map();
+    for (const proj of linkedProjects) {
+      if (proj.customerPoId) projectMap.set(proj.customerPoId, proj);
+      if (proj.projectId) projectMap.set(proj.projectId, proj);
+      if (proj.workOrderNumber) projectMap.set(proj.workOrderNumber, proj);
+    }
+
+    const customerPos = await Promise.all(
+      rawPos.map(async (po) => {
+        const formatted = await formatCustomerPo(po, { resolveS3: false });
+        const linked =
+          projectMap.get(po.id) ||
+          (po.convertedProjectId ? projectMap.get(po.convertedProjectId) : null) ||
+          null;
+        return {
+          ...formatted,
+          statusHistory: po.statusHistory && typeof po.statusHistory === 'object' ? po.statusHistory : {},
+          stageDates: resolvePoStageDates(po, linked),
+          linkedProject: linked
+        };
+      })
+    );
 
     res.status(200).json({
       success: true,
@@ -473,17 +568,28 @@ export const createCustomerPo = async (req, res, next) => {
       termsAndConditions.paymentTerms = body.paymentTerms;
     }
 
+    const masterCfg = await ensureCrmMasterConfig(req.user);
+    const masterDefaults = buildCompanyDefaultsFromMaster(masterCfg?.companyBillingInfo);
+
     const bankDetails = {
-      ...DEFAULT_MH_BANK_DETAILS,
+      ...masterDefaults.bankDetails,
       ...(body.bankDetails || {})
     };
 
     const signatory = {
-      ...DEFAULT_MH_SIGNATORY,
+      ...masterDefaults.signatory,
       ...(body.signatory || {})
     };
 
     const actorName = getActorName(req.user);
+
+    const initialStatus = body.status || (orderAcceptanceNumber ? 'OA_ISSUED' : 'RECEIVED');
+    const nowIso = new Date().toISOString();
+    const initialStatusHistory = {
+      RECEIVED: nowIso,
+      ...(orderAcceptanceNumber ? { OA_ISSUED: (orderAcceptanceDate || new Date()).toISOString() } : {}),
+      ...(initialStatus !== 'RECEIVED' && initialStatus !== 'OA_ISSUED' ? { [initialStatus]: nowIso } : {})
+    };
 
     const newPo = await prisma.customerPo.create({
       data: {
@@ -492,7 +598,8 @@ export const createCustomerPo = async (req, res, next) => {
         orderAcceptanceNumber,
         orderAcceptanceDate,
         deliveryCommitmentDate: body.deliveryCommitmentDate ? new Date(body.deliveryCommitmentDate) : null,
-        status: body.status || (orderAcceptanceNumber ? 'OA_ISSUED' : 'RECEIVED'),
+        status: initialStatus,
+        statusHistory: initialStatusHistory,
         customerId: body.customerId && UUID_REGEX.test(body.customerId) ? body.customerId : null,
         quotationId: body.quotationId || null,
         leadId: body.leadId || null,
@@ -718,6 +825,10 @@ export const updateCustomerPo = async (req, res, next) => {
               : null
             : existingPo.orderAcceptanceNumber,
         status: body.status ?? existingPo.status,
+        statusHistory:
+          body.status && body.status !== existingPo.status
+            ? stampStatusHistory(existingPo.statusHistory, body.status)
+            : existingPo.statusHistory || {},
         oaStatus: body.oaStatus ?? existingPo.oaStatus,
         updatedById: req.user?.id || null,
         updatedByName: actorName,
@@ -886,6 +997,11 @@ export const generateOrderAcceptance = async (req, res, next) => {
           : existingPo.deliveryCommitmentDate,
         notes: typeof notes === 'string' ? notes : existingPo.notes,
         status: existingPo.convertedProjectId ? existingPo.status : 'OA_ISSUED',
+        statusHistory: stampStatusHistory(
+          existingPo.statusHistory,
+          'OA_ISSUED',
+          orderAcceptanceDate ? new Date(orderAcceptanceDate) : new Date()
+        ),
         updatedById: req.user?.id || null,
         updatedByName: getActorName(req.user)
       },
@@ -1131,6 +1247,7 @@ export const convertCustomerPoToProject = async (req, res, next) => {
       where: { id },
       data: {
         status: 'WORK_ORDER_CREATED',
+        statusHistory: stampStatusHistory(customerPo.statusHistory, 'WORK_ORDER_CREATED'),
         convertedProjectId: projectId,
         convertedAt: new Date(),
         updatedById: req.user?.id || null,
@@ -1157,6 +1274,72 @@ export const convertCustomerPoToProject = async (req, res, next) => {
       project: createdProject,
       customerPo: await formatCustomerPo(updatedPo)
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/crm/customer-pos/export-excel
+ * Exports filtered Customer POs to a single-sheet styled Excel (.xlsx) workbook
+ * with all 6 PO lifecycle stage dates.
+ */
+export const exportCustomerPosExcel = async (req, res, next) => {
+  try {
+    const { poIds, filterSummary = '' } = req.body || {};
+
+    const where = {};
+    if (Array.isArray(poIds)) {
+      const validIds = poIds.filter((id) => typeof id === 'string' && UUID_REGEX.test(id));
+      where.id = { in: validIds };
+    }
+
+    const pos = await prisma.customerPo.findMany({
+      where,
+      include: customerPoInclude,
+      orderBy: [{ poDate: 'desc' }, { createdAt: 'desc' }]
+    });
+
+    const ids = pos.map((p) => p.id);
+    const convertedIds = pos.map((p) => p.convertedProjectId).filter(Boolean);
+    const linkedProjects =
+      ids.length > 0
+        ? await prisma.project.findMany({
+            where: {
+              OR: [
+                { customerPoId: { in: ids } },
+                ...(convertedIds.length > 0
+                  ? [{ projectId: { in: convertedIds } }, { workOrderNumber: { in: convertedIds } }]
+                  : [])
+              ]
+            },
+            select: {
+              id: true,
+              projectId: true,
+              workOrderNumber: true,
+              customerPoId: true,
+              status: true,
+              startDate: true,
+              actualDispatchDate: true,
+              createdAt: true
+            }
+          })
+        : [];
+
+    const projectMap = new Map();
+    for (const proj of linkedProjects) {
+      if (proj.customerPoId) projectMap.set(proj.customerPoId, proj);
+      if (proj.projectId) projectMap.set(proj.projectId, proj);
+      if (proj.workOrderNumber) projectMap.set(proj.workOrderNumber, proj);
+    }
+
+    const buffer = await buildCustomerPoExcelBuffer(pos, projectMap, String(filterSummary || ''));
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const fileName = `Customer_PO_Register_${dateStamp}.xlsx`;
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);
   }

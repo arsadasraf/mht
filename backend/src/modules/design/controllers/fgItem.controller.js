@@ -1,5 +1,6 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
+import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
 import {
   checkItemBOMAttachments,
   checkItemPastTransactions,
@@ -9,6 +10,44 @@ import {
 const getActorName = (user) => {
   if (!user) return 'System';
   return `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.name || user.email || 'System';
+};
+
+const computeBomDiff = (oldBom = [], newBom = []) => {
+  const oldArr = Array.isArray(oldBom) ? oldBom : [];
+  const newArr = Array.isArray(newBom) ? newBom : [];
+  const oldMap = new Map();
+  const newMap = new Map();
+
+  oldArr.forEach((it) => {
+    const k = String(it?.itemName || it?.itemCode || '').trim().toLowerCase();
+    if (k) oldMap.set(k, { name: it.itemName || it.itemCode, qty: Number(it.quantity || 0), uom: it.uom || 'Nos' });
+  });
+  newArr.forEach((it) => {
+    const k = String(it?.itemName || it?.itemCode || '').trim().toLowerCase();
+    if (k) newMap.set(k, { name: it.itemName || it.itemCode, qty: Number(it.quantity || 0), uom: it.uom || 'Nos' });
+  });
+
+  const added = [];
+  const removed = [];
+  const qtyChanged = [];
+
+  newMap.forEach((val, k) => {
+    if (!oldMap.has(k)) {
+      added.push(`${val.name} (${val.qty} ${val.uom})`);
+    } else {
+      const prev = oldMap.get(k);
+      if (Math.abs(prev.qty - val.qty) > 0.0001) {
+        qtyChanged.push(`${val.name}: ${prev.qty} → ${val.qty} ${val.uom}`);
+      }
+    }
+  });
+  oldMap.forEach((val, k) => {
+    if (!newMap.has(k)) {
+      removed.push(`${val.name} (${val.qty} ${val.uom})`);
+    }
+  });
+
+  return { added, removed, qtyChanged };
 };
 
 export const getFgItems = async (req, res, next) => {
@@ -75,7 +114,11 @@ export const createFgItem = async (req, res, next) => {
       photoUrl,
       pdfUrl,
       pdfName,
-      bomItems
+      bomItems,
+      changeCategory,
+      revisionChangeNotes,
+      changeNotes,
+      impactScope
     } = req.body;
     const actorName = getActorName(req.user);
 
@@ -183,7 +226,11 @@ export const updateFgItem = async (req, res, next) => {
       photoUrl,
       pdfUrl,
       pdfName,
-      bomItems
+      bomItems,
+      changeCategory,
+      revisionChangeNotes,
+      changeNotes,
+      impactScope
     } = req.body;
     const actorName = getActorName(req.user);
 
@@ -242,6 +289,53 @@ export const updateFgItem = async (req, res, next) => {
       updatedPhotoUrl = updatedPhotos[0];
     }
 
+    const revisionChanged =
+      cleanRevision.toLowerCase() !== String(existing.revision || '').trim().toLowerCase();
+    const resolvedChangeNotes = String(revisionChangeNotes ?? changeNotes ?? '').trim();
+
+    if (revisionChanged && !resolvedChangeNotes) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter Revision Change Notes / ECN details when changing the revision.'
+      });
+    }
+
+    let nextEcnNumber = existing.ecnNumber || '';
+    let nextPrevRev = existing.previousRevision || '';
+    let nextChangeCat = existing.changeCategory || '';
+    let nextChangeNotes = existing.revisionChangeNotes || '';
+    let nextImpactScope = existing.impactScope || '';
+    let nextRevHistory = Array.isArray(existing.revisionHistory) ? [...existing.revisionHistory] : [];
+
+    const nextBomItems =
+      bomItems !== undefined ? (Array.isArray(bomItems) ? bomItems : []) : existing.bomItems;
+
+    if (revisionChanged) {
+      nextEcnNumber = await generateUniqueSequenceCode({
+        model: 'fgItemMaster',
+        field: 'ecnNumber',
+        prefix: `ECN-${new Date().getFullYear()}-`,
+        startSeq: 1,
+        padLength: 4
+      });
+      nextPrevRev = existing.revision;
+      nextChangeCat = String(changeCategory || 'BOM_UPDATE').trim();
+      nextChangeNotes = resolvedChangeNotes;
+      nextImpactScope = String(impactScope || 'INTERCHANGEABLE').trim();
+      const bomDiff = computeBomDiff(existing.bomItems, nextBomItems);
+      nextRevHistory.unshift({
+        ecnNumber: nextEcnNumber,
+        fromRev: existing.revision,
+        toRev: cleanRevision,
+        changeCategory: nextChangeCat,
+        impactScope: nextImpactScope,
+        changeNotes: resolvedChangeNotes,
+        bomDiff,
+        changedByName: actorName,
+        changedAt: new Date().toISOString()
+      });
+    }
+
     const updated = await prisma.fgItemMaster.update({
       where: { id },
       data: {
@@ -259,7 +353,13 @@ export const updateFgItem = async (req, res, next) => {
         photoUrl: updatedPhotoUrl,
         pdfUrl: pdfUrl !== undefined ? (pdfUrl ? String(pdfUrl).trim() : null) : existing.pdfUrl,
         pdfName: pdfName !== undefined ? (pdfName ? String(pdfName).trim() : null) : existing.pdfName,
-        bomItems: bomItems !== undefined ? (Array.isArray(bomItems) ? bomItems : []) : existing.bomItems,
+        bomItems: nextBomItems,
+        ecnNumber: nextEcnNumber,
+        previousRevision: nextPrevRev,
+        changeCategory: nextChangeCat,
+        revisionChangeNotes: nextChangeNotes,
+        impactScope: nextImpactScope,
+        revisionHistory: nextRevHistory,
         updatedById: req.user?.id || null,
         updatedByName: actorName
       }
@@ -292,13 +392,39 @@ export const updateFgItem = async (req, res, next) => {
 export const createFgRevision = async (req, res, next) => {
   try {
     const id = req.params.id || req.body.id;
-    const { revision, changeNotes } = req.body;
+    const {
+      revision,
+      changeNotes,
+      revisionChangeNotes,
+      changeCategory = 'BOM_UPDATE',
+      impactScope = 'INTERCHANGEABLE',
+      classification,
+      categoryCode,
+      categoryName,
+      description,
+      make,
+      uom,
+      hsnCode,
+      photos,
+      photoUrl,
+      pdfUrl,
+      pdfName,
+      bomItems
+    } = req.body;
     const actorName = getActorName(req.user);
+    const resolvedNotes = String(revisionChangeNotes ?? changeNotes ?? '').trim();
 
     if (!id) {
       return res.status(400).json({
         success: false,
         message: 'Base item ID is required to create a new revision.'
+      });
+    }
+
+    if (!resolvedNotes) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter Revision Change Notes / ECN details before creating a new revision.'
       });
     }
 
@@ -316,7 +442,6 @@ export const createFgRevision = async (req, res, next) => {
     // Determine new revision code
     let newRevision = (revision || '').trim();
     if (!newRevision) {
-      // Auto increment e.g. Rev 1.0 -> Rev 2.0 or Rev A -> Rev B
       const match = baseItem.revision.match(/Rev\s*(\d+(\.\d+)?)/i);
       if (match) {
         const nextNum = (parseFloat(match[1]) + 1).toFixed(1);
@@ -341,25 +466,73 @@ export const createFgRevision = async (req, res, next) => {
       });
     }
 
-    // Clone base item specs and BOM into new revision
+    const ecnNumber = await generateUniqueSequenceCode({
+      model: 'fgItemMaster',
+      field: 'ecnNumber',
+      prefix: `ECN-${new Date().getFullYear()}-`,
+      startSeq: 1,
+      padLength: 4
+    });
+
+    const nextBomItems =
+      bomItems !== undefined ? (Array.isArray(bomItems) ? bomItems : []) : baseItem.bomItems;
+    const bomDiff = computeBomDiff(baseItem.bomItems, nextBomItems);
+
+    const priorHistory = Array.isArray(baseItem.revisionHistory) ? [...baseItem.revisionHistory] : [];
+    const newHistoryEntry = {
+      ecnNumber,
+      fromRev: baseItem.revision,
+      toRev: newRevision,
+      changeCategory: String(changeCategory || 'BOM_UPDATE').trim(),
+      impactScope: String(impactScope || 'INTERCHANGEABLE').trim(),
+      changeNotes: resolvedNotes,
+      bomDiff,
+      changedByName: actorName,
+      changedAt: new Date().toISOString()
+    };
+
+    const nextPhotos =
+      photos !== undefined ? (Array.isArray(photos) ? photos.filter(Boolean) : [photos]) : baseItem.photos;
+    const nextPhotoUrl =
+      photoUrl !== undefined ? photoUrl : nextPhotos.length > 0 ? nextPhotos[0] : baseItem.photoUrl;
+
+    // Create new revision carrying updated specs, BOM, media, ECN & cumulative history
     const newItem = await prisma.fgItemMaster.create({
       data: {
         name: baseItem.name,
-        classification: baseItem.classification,
-        categoryCode: baseItem.categoryCode,
-        categoryName: baseItem.categoryName,
+        classification: classification ? String(classification).toUpperCase().replace(/[-\s]/g, '_') : baseItem.classification,
+        categoryCode: categoryCode !== undefined ? String(categoryCode).trim() : baseItem.categoryCode,
+        categoryName: categoryName !== undefined ? String(categoryName).trim() : baseItem.categoryName,
         revision: newRevision,
-        description: baseItem.description,
-        uom: baseItem.uom,
-        hsnCode: baseItem.hsnCode,
-        photos: baseItem.photos,
-        photoUrl: baseItem.photoUrl,
-        pdfUrl: baseItem.pdfUrl,
-        pdfName: baseItem.pdfName,
-        bomItems: baseItem.bomItems,
+        description: description !== undefined ? String(description).trim() : baseItem.description,
+        make: make !== undefined ? String(make).trim() : baseItem.make,
+        uom: uom !== undefined ? String(uom).trim() : baseItem.uom,
+        hsnCode: hsnCode !== undefined ? String(hsnCode).trim() : baseItem.hsnCode,
+        photos: nextPhotos,
+        photoUrl: nextPhotoUrl,
+        pdfUrl: pdfUrl !== undefined ? (pdfUrl ? String(pdfUrl).trim() : null) : baseItem.pdfUrl,
+        pdfName: pdfName !== undefined ? (pdfName ? String(pdfName).trim() : null) : baseItem.pdfName,
+        bomItems: nextBomItems,
+        ecnNumber,
+        previousRevision: baseItem.revision,
+        parentRevisionId: baseItem.id,
+        changeCategory: newHistoryEntry.changeCategory,
+        revisionChangeNotes: resolvedNotes,
+        impactScope: newHistoryEntry.impactScope,
+        revisionHistory: [newHistoryEntry, ...priorHistory],
         isActive: true,
         createdById: req.user?.id || null,
         createdByName: actorName,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    // Supersede previous revision (can be reactivated anytime via Active toggle if required)
+    await prisma.fgItemMaster.update({
+      where: { id: baseItem.id },
+      data: {
+        isActive: false,
         updatedById: req.user?.id || null,
         updatedByName: actorName
       }
@@ -376,14 +549,38 @@ export const createFgRevision = async (req, res, next) => {
         name: newItem.name,
         oldRevision: baseItem.revision,
         newRevision: newItem.revision,
-        changeNotes: changeNotes || ''
+        ecnNumber,
+        changeCategory: newHistoryEntry.changeCategory,
+        impactScope: newHistoryEntry.impactScope,
+        changeNotes: resolvedNotes
       }
     });
 
     res.status(201).json({
       success: true,
-      message: `Great! New revision "${newItem.revision}" created for "${newItem.name}".`,
+      message: `All set! ${newItem.revision} (${ecnNumber}) created for "${newItem.name}". Previous ${baseItem.revision} superseded.`,
       item: { ...newItem, _id: newItem.id }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getFgRevisions = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const item = await prisma.fgItemMaster.findUnique({ where: { id } });
+    if (!item) {
+      return res.status(404).json({ success: false, message: 'FG item not found.' });
+    }
+    const revisions = await prisma.fgItemMaster.findMany({
+      where: { name: { equals: item.name, mode: 'insensitive' } },
+      orderBy: { createdAt: 'desc' }
+    });
+    res.status(200).json({
+      success: true,
+      count: revisions.length,
+      revisions: revisions.map((r) => ({ ...r, _id: r.id }))
     });
   } catch (error) {
     next(error);

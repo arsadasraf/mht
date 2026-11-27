@@ -28,6 +28,8 @@ import {
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
+import { Settings } from 'lucide-react';
 import {
   useGetDispatchTeamQuery,
   useCreateDispatchTeamMemberMutation,
@@ -38,11 +40,13 @@ import {
   useUpdateDispatchSubStageMutation,
   useDeleteDispatchSubStageMutation
 } from '../api/dispatchApi';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
-export type DispatchMasterSubTab = 'team' | 'sub-stages';
+export type DispatchMasterSubTab = 'team' | 'sub-stages' | 'settings';
 
 interface DispatchMastersTabProps {
   initialSubTab?: DispatchMasterSubTab;
+  settingsSubTab?: GovernanceSubTab;
 }
 
 const DEPARTMENTS = [
@@ -64,12 +68,27 @@ const SKILL_SPECIALTIES = [
   'Commercial Clearance & Invoicing Verification'
 ];
 
-export default function DispatchMastersTab({ initialSubTab }: DispatchMastersTabProps) {
+export default function DispatchMastersTab({ initialSubTab, settingsSubTab = 'prefix' }: DispatchMastersTabProps) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
 
+  const isSettingsRoute = pathname?.includes('/dispatch/masters/settings');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
   const currentSubTab: DispatchMasterSubTab =
-    initialSubTab || (pathname?.includes('/dispatch/masters/sub-stages') ? 'sub-stages' : 'team');
+    initialSubTab ||
+    (isSettingsRoute
+      ? 'settings'
+      : pathname?.includes('/dispatch/masters/sub-stages')
+      ? 'sub-stages'
+      : 'team');
 
   // Search States
   const [teamSearch, setTeamSearch] = useState('');
@@ -467,6 +486,18 @@ export default function DispatchMastersTab({ initialSubTab }: DispatchMastersTab
           >
             <Workflow size={14} />
             <span>Inspection Sub-Stages ({subStages.length})</span>
+          </Link>
+
+          <Link
+            href="/dispatch/masters/settings/prefix"
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+              currentSubTab === 'settings'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <Settings size={14} />
+            <span>Settings</span>
           </Link>
         </div>
 
@@ -1092,7 +1123,7 @@ export default function DispatchMastersTab({ initialSubTab }: DispatchMastersTab
                   <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Department
                   </label>
-                  <select
+                  <SmartSelect
                     value={teamForm.department}
                     onChange={(e) => setTeamForm((p) => ({ ...p, department: e.target.value }))}
                     className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-orange-500"
@@ -1102,14 +1133,14 @@ export default function DispatchMastersTab({ initialSubTab }: DispatchMastersTab
                         {dept.label}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Skill Specialty
                   </label>
-                  <select
+                  <SmartSelect
                     value={teamForm.skillSpecialty}
                     onChange={(e) => setTeamForm((p) => ({ ...p, skillSpecialty: e.target.value }))}
                     className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-orange-500"
@@ -1119,7 +1150,7 @@ export default function DispatchMastersTab({ initialSubTab }: DispatchMastersTab
                         {spec}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>

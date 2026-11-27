@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, RotateCcw, CheckCircle2 } from 'lucide-react';
 import { useAppDispatch } from '../../../../store/hooks';
 import { addToast } from '../../../../store/uiSlice';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface ReturnWipModalProps {
   isOpen: boolean;
@@ -134,7 +135,7 @@ export default function ReturnWipModal({
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Return Reason</label>
-            <select
+            <SmartSelect
               value={returnReason}
               onChange={(e) => setReturnReason(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -143,19 +144,19 @@ export default function ReturnWipModal({
               <option value="ENGINEERING_CHANGE">Engineering Change Order (ECO) Redesign</option>
               <option value="DAMAGED_REWORK">Defective / Requires Rework Inspection</option>
               <option value="WRONG_SPECIFICATION">Wrong Part Issued from Store</option>
-            </select>
+            </SmartSelect>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Store Destination Bucket</label>
-            <select
+            <SmartSelect
               value={destinationBucket}
               onChange={(e) => setDestinationBucket(e.target.value as any)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 font-semibold"
             >
               <option value="ACCEPTED_STORE">Bucket 3: Cleared in Store (Re-usable Inventory)</option>
               <option value="QUARANTINE_REWORK">Bucket 2: In-QC Quarantine (Requires Inspection)</option>
-            </select>
+            </SmartSelect>
           </div>
 
           <div>

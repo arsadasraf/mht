@@ -25,6 +25,7 @@ import {
 import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import { useGetProductionSubStagesQuery, useGetProductionTeamQuery } from '../api/productionTrialApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function ProductionDashboardTab() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -239,7 +240,7 @@ export default function ProductionDashboardTab() {
             <span>{new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
           </div>
 
-          <select
+          <SmartSelect
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none cursor-pointer"
@@ -249,7 +250,7 @@ export default function ProductionDashboardTab() {
             <option value="On Hold">On Hold ({onHoldCount})</option>
             <option value="Completed">Completed ({completedCount})</option>
             <option value="Delayed">Delayed ({delayedCount})</option>
-          </select>
+          </SmartSelect>
         </div>
       </div>
 

@@ -716,3 +716,170 @@ export const updatePurchaseConfig = async (req, res, next) => {
     next(error);
   }
 };
+
+/**
+ * PATCH /api/v1/purchase/vendors/item-make
+ * Allows Purchase team to update Make / Brand of any RM-BO or FG item directly from
+ * Price List or BOM & Material Planning, syncing both the Master record and active Project BOM(s).
+ */
+export const updatePurchaseItemMake = async (req, res, next) => {
+  try {
+    const { itemType, itemId, itemCode, itemName, make, projectId } = req.body || {};
+    const cleanMake = typeof make === 'string' ? make.trim() : '';
+    const cleanCode = typeof itemCode === 'string' ? itemCode.trim() : '';
+    const cleanName = typeof itemName === 'string' ? itemName.trim() : '';
+    const lookupName = cleanName || cleanCode;
+
+    if (!lookupName && !itemId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide an item code or item ID to update Make / Brand.'
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isValidUuid = Boolean(itemId && uuidRegex.test(String(itemId)));
+    const normalizedType = String(itemType || '').toUpperCase();
+    const isFgType =
+      normalizedType === 'FG' ||
+      normalizedType === 'ASSEMBLY' ||
+      normalizedType === 'SUB_ASSEMBLY' ||
+      normalizedType === 'COMPONENT';
+
+    let updatedMaster = null;
+    let resolvedType = isFgType ? 'FG' : 'RM_BO';
+
+    // 1. Update Master Item record (RmItemMaster or FgItemMaster)
+    const tryUpdateRm = async () => {
+      let existing = isValidUuid
+        ? await prisma.rmItemMaster.findUnique({ where: { id: String(itemId) } }).catch(() => null)
+        : null;
+      if (!existing && lookupName) {
+        existing = await prisma.rmItemMaster.findFirst({
+          where: { name: { equals: lookupName, mode: 'insensitive' } }
+        }).catch(() => null);
+      }
+      if (!existing && cleanCode && cleanCode !== lookupName) {
+        existing = await prisma.rmItemMaster.findFirst({
+          where: { name: { equals: cleanCode, mode: 'insensitive' } }
+        }).catch(() => null);
+      }
+      if (!existing) return null;
+      return prisma.rmItemMaster.update({
+        where: { id: existing.id },
+        data: {
+          make: cleanMake,
+          updatedById: req.user?.id || null,
+          updatedByName: actorName
+        }
+      });
+    };
+
+    const tryUpdateFg = async () => {
+      let existing = isValidUuid
+        ? await prisma.fgItemMaster.findUnique({ where: { id: String(itemId) } }).catch(() => null)
+        : null;
+      if (!existing && lookupName) {
+        existing = await prisma.fgItemMaster.findFirst({
+          where: { name: { equals: lookupName, mode: 'insensitive' } }
+        }).catch(() => null);
+      }
+      if (!existing && cleanCode && cleanCode !== lookupName) {
+        existing = await prisma.fgItemMaster.findFirst({
+          where: { name: { equals: cleanCode, mode: 'insensitive' } }
+        }).catch(() => null);
+      }
+      if (!existing) return null;
+      return prisma.fgItemMaster.update({
+        where: { id: existing.id },
+        data: {
+          make: cleanMake,
+          updatedById: req.user?.id || null,
+          updatedByName: actorName
+        }
+      });
+    };
+
+    if (isFgType) {
+      updatedMaster = await tryUpdateFg();
+      if (!updatedMaster) {
+        updatedMaster = await tryUpdateRm();
+        if (updatedMaster) resolvedType = 'RM_BO';
+      }
+    } else {
+      updatedMaster = await tryUpdateRm();
+      if (!updatedMaster) {
+        updatedMaster = await tryUpdateFg();
+        if (updatedMaster) resolvedType = 'FG';
+      }
+    }
+
+    // 2. Sync Make inside Project BOM items (for current projectId if provided)
+    let syncedBomsCount = 0;
+    const matchKeys = new Set(
+      [lookupName, cleanCode, updatedMaster?.name]
+        .filter(Boolean)
+        .map((s) => String(s).trim().toLowerCase())
+    );
+
+    if (projectId && String(projectId).trim()) {
+      const cleanPrj = String(projectId).trim().toUpperCase();
+      const bom = await prisma.bom.findFirst({
+        where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+      }).catch(() => null);
+
+      if (bom && Array.isArray(bom.items)) {
+        let changed = false;
+        const nextItems = bom.items.map((it) => {
+          const itCode = String(it?.itemCode || '').trim().toLowerCase();
+          const itName = String(it?.itemName || '').trim().toLowerCase();
+          if (matchKeys.has(itCode) || matchKeys.has(itName)) {
+            changed = true;
+            return { ...it, make: cleanMake };
+          }
+          return it;
+        });
+
+        if (changed) {
+          await prisma.bom.update({
+            where: { id: bom.id },
+            data: {
+              items: nextItems,
+              updatedById: req.user?.id || null,
+              updatedByName: actorName
+            }
+          });
+          syncedBomsCount++;
+        }
+      }
+    }
+
+    if (!updatedMaster && syncedBomsCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `We couldn't find item "${lookupName}" in RM-BO/FG Masters or the active BOM.`
+      });
+    }
+
+    await logAuditEvent({
+      req,
+      action: 'ITEM_MAKE_UPDATED_BY_PURCHASE',
+      module: 'purchase',
+      entityId: updatedMaster?.id || projectId || lookupName,
+      entityType: resolvedType === 'FG' ? 'FgItemMaster' : 'RmItemMaster',
+      notes: `Purchase updated Make/Brand for ${updatedMaster?.name || lookupName} to "${cleanMake || 'Standard'}"${projectId ? ` (Project: ${projectId})` : ''}.`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `All set! Make updated to "${cleanMake || 'Standard'}" for ${updatedMaster?.name || lookupName}.`,
+      itemType: resolvedType,
+      itemCode: updatedMaster?.name || lookupName,
+      make: cleanMake,
+      syncedBomsCount
+    });
+  } catch (error) {
+    next(error);
+  }
+};

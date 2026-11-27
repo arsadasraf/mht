@@ -31,6 +31,7 @@ import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import CustomerMasterSubTab from '../../crm/components/CustomerMasterSubTab';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import {
   useGetAfterSalesTeamQuery,
   useCreateAfterSalesTeamMemberMutation,
@@ -41,11 +42,13 @@ import {
   useUpdateAfterSalesSubStageMutation,
   useDeleteAfterSalesSubStageMutation
 } from '../api/afterSalesApi';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
-export type AfterSalesMasterSubTab = 'customers' | 'team' | 'sub-stages';
+export type AfterSalesMasterSubTab = 'customers' | 'team' | 'sub-stages' | 'settings';
 
 interface AfterSalesMastersTabProps {
   initialSubTab?: AfterSalesMasterSubTab;
+  settingsSubTab?: GovernanceSubTab;
 }
 
 const DEPARTMENTS = [
@@ -67,13 +70,25 @@ const SKILL_SPECIALTIES = [
   'Spare Parts Replacement & Retrofits'
 ];
 
-export default function AfterSalesMastersTab({ initialSubTab }: AfterSalesMastersTabProps) {
+export default function AfterSalesMastersTab({ initialSubTab, settingsSubTab = 'prefix' }: AfterSalesMastersTabProps) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
 
+  const isSettingsRoute = pathname?.includes('/after-sales/masters/settings');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
   const currentSubTab: AfterSalesMasterSubTab =
     initialSubTab ||
-    (pathname?.includes('/after-sales/masters/team')
+    (isSettingsRoute
+      ? 'settings'
+      : pathname?.includes('/after-sales/masters/team')
       ? 'team'
       : pathname?.includes('/after-sales/masters/sub-stages')
       ? 'sub-stages'
@@ -440,6 +455,18 @@ export default function AfterSalesMastersTab({ initialSubTab }: AfterSalesMaster
             <Workflow size={14} />
             <span>Service Sub-Stages ({subStages.length})</span>
           </Link>
+
+          <Link
+            href="/after-sales/masters/settings/prefix"
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+              currentSubTab === 'settings'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <Sliders size={14} />
+            <span>Settings</span>
+          </Link>
         </div>
 
         {/* Primary Action Button */}
@@ -466,6 +493,16 @@ export default function AfterSalesMastersTab({ initialSubTab }: AfterSalesMaster
           )}
         </div>
       </div>
+
+      {/* SUB-TAB 0: SETTINGS & GOVERNANCE */}
+      {currentSubTab === 'settings' && (
+        <ModuleGovernanceSettings
+          moduleKey="after-sales"
+          moduleTitle="After Sales & Service"
+          basePath="/after-sales/masters/settings"
+          activeSubTab={resolvedSettingsSubTab}
+        />
+      )}
 
       {/* SUB-TAB 1: CUSTOMERS (Shared Live with CRM Master) */}
       {currentSubTab === 'customers' && (
@@ -977,7 +1014,7 @@ export default function AfterSalesMastersTab({ initialSubTab }: AfterSalesMaster
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Department</label>
-                  <select
+                  <SmartSelect
                     value={teamForm.department}
                     onChange={(e) => setTeamForm({ ...teamForm, department: e.target.value })}
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-orange-500"
@@ -987,12 +1024,12 @@ export default function AfterSalesMastersTab({ initialSubTab }: AfterSalesMaster
                         {dept.label}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Skill Specialty</label>
-                  <select
+                  <SmartSelect
                     value={teamForm.skillSpecialty}
                     onChange={(e) => setTeamForm({ ...teamForm, skillSpecialty: e.target.value })}
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-orange-500"
@@ -1002,7 +1039,7 @@ export default function AfterSalesMastersTab({ initialSubTab }: AfterSalesMaster
                         {spec}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>

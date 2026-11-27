@@ -15,6 +15,7 @@ import {
   Layers
 } from 'lucide-react';
 import { useBulkImportRmItemsMutation } from '../api/designApi';
+import { downloadRmBoTemplateExcel } from '../utils/designExcelTemplates';
 
 interface RmBoBulkImportModalProps {
   isOpen: boolean;
@@ -162,68 +163,9 @@ export default function RmBoBulkImportModal({
     return { validRows, duplicateRows };
   }, [parsedRows, existingKeySet]);
 
-  // Download official sample Excel template (.xlsx)
+  // Download official sample Excel template (.xlsx) — shared single source of truth
   const handleDownloadTemplate = () => {
-    const headers = [
-      'Part Number / Item Name *',
-      'Revision',
-      'Description',
-      'Make / Brand',
-      'Category',
-      'UOM',
-      'HSN Code',
-      'Standard Rate (INR)'
-    ];
-
-    const sampleRows = [
-      headers,
-      [
-        'EN8 Bright Round Bar 40mm',
-        'Rev 1.0',
-        'High carbon steel shafting material for winding arbor',
-        'Tata Steel',
-        'Raw Material - Steel',
-        'Kg',
-        '7228',
-        85
-      ],
-      [
-        'Deep Groove Ball Bearing 6205-2RS',
-        'Rev 1.0',
-        'Sealed radial bearing for high-speed flyer guide',
-        'SKF',
-        'Bought Out - Bearings',
-        'Nos',
-        '8482',
-        340
-      ],
-      [
-        'Pneumatic Cylinder DNC-40-100-PPV-A',
-        'Rev 1.0',
-        'Standard double acting pneumatic wire clamp actuator',
-        'Festo',
-        'Bought Out - Pneumatics',
-        'Nos',
-        '8412',
-        4250
-      ]
-    ];
-
-    const ws = XLSX.utils.aoa_to_sheet(sampleRows);
-    ws['!cols'] = [
-      { wch: 35 },
-      { wch: 12 },
-      { wch: 45 },
-      { wch: 20 },
-      { wch: 26 },
-      { wch: 10 },
-      { wch: 12 },
-      { wch: 20 }
-    ];
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'RM_BO_Items_Template');
-    XLSX.writeFile(wb, 'MH_RM_BO_Items_Template.xlsx');
+    downloadRmBoTemplateExcel();
   };
 
   // Handle file change

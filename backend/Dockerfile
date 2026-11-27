@@ -25,12 +25,16 @@ RUN npx prisma generate
 # 4. Prune devDependencies to keep the final image minimal
 RUN npm prune --production && npm cache clean --force
 
-# 5. Copy server and application source code
+# 5. Copy server, entrypoint script, and application source code
 COPY server.js ./
+COPY docker-entrypoint.sh ./
 COPY src/ ./src/
 
-# 6. Ensure uploads directory exists with non-root node ownership
-RUN mkdir -p uploads && chown -R node:node /app
+# 6. Normalize entrypoint line endings (CRLF -> LF), make executable, and set node ownership
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
+  && chmod +x /app/docker-entrypoint.sh \
+  && mkdir -p uploads \
+  && chown -R node:node /app
 
 USER node
 
@@ -38,4 +42,4 @@ EXPOSE 5000
 
 # Dumb-init handles PID 1 forwarding & graceful shutdowns
 ENTRYPOINT ["dumb-init", "--"]
-CMD ["node", "server.js"]
+CMD ["./docker-entrypoint.sh"]

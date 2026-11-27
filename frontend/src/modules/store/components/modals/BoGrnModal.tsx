@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, Cpu, CheckCircle2 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../../store/hooks';
 import { addToast } from '../../../../store/uiSlice';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface BoGrnModalProps {
   isOpen: boolean;
@@ -212,7 +213,7 @@ export default function BoGrnModal({ isOpen, onClose, onSubmitSuccess }: BoGrnMo
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Unit of Measure (UOM)</label>
-              <select
+              <SmartSelect
                 value={formData.uom}
                 onChange={(e) => setFormData({ ...formData, uom: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -222,7 +223,7 @@ export default function BoGrnModal({ isOpen, onClose, onSubmitSuccess }: BoGrnMo
                 <option value="SET">SET (Assembly Set)</option>
                 <option value="MTR">MTR (Meters)</option>
                 <option value="PAIR">PAIR</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>

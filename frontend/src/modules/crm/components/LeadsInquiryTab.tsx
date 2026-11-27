@@ -65,6 +65,11 @@ import {
   OrderAcceptanceSignatory,
   MachineCatalogProduct
 } from '../types';
+import {
+  resolveCompanyPdfInfo,
+  PdfCompanyInfoMode
+} from '../utils/resolveCompanyPdfInfo';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface LeadsInquiryTabProps {
   initialViewMode?: 'table' | 'kanban' | 'quotations';
@@ -258,6 +263,20 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   const { data: mastersData } = useGetCrmMastersQuery();
   const machinePresets = (mastersData?.masters?.machines || []) as any[];
   const companyBilling = mastersData?.masters?.companyBillingInfo;
+
+  // Toggle between Live CRM > Masters > Company Info (default) and saved historical snapshot
+  const [quotePdfCompanyMode, setQuotePdfCompanyMode] = useState<PdfCompanyInfoMode>('LATEST');
+  const resolvedQuoteCompany = useMemo(
+    () =>
+      resolveCompanyPdfInfo({
+        mode: quotePdfCompanyMode,
+        master: companyBilling,
+        snapshot: previewQuote?.companySnapshot,
+        bankDetails: previewQuote?.bankDetails,
+        signatory: previewQuote?.signatory
+      }),
+    [quotePdfCompanyMode, companyBilling, previewQuote]
+  );
 
   const [createLead, { isLoading: isCreatingLead }] = useCreateLeadMutation();
   const [createQuotation, { isLoading: isCreatingQuote }] = useCreateQuotationMutation();
@@ -986,7 +1005,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         {/* Right Action Controls: Filters, View Toggle, Import & Add Lead */}
         <div className="flex flex-wrap items-center gap-2">
           {/* Stage Filter */}
-          <select
+          <SmartSelect
             value={selectedStage}
             onChange={(e) => setSelectedStage(e.target.value)}
             className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 focus:outline-hidden focus:border-orange-500 transition-all cursor-pointer"
@@ -995,10 +1014,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             {KANBAN_STAGES.map((s) => (
               <option key={s.id} value={s.id}>{s.title}</option>
             ))}
-          </select>
+          </SmartSelect>
 
           {/* Source Filter */}
-          <select
+          <SmartSelect
             value={selectedSource}
             onChange={(e) => setSelectedSource(e.target.value)}
             className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 focus:outline-hidden focus:border-orange-500 transition-all cursor-pointer"
@@ -1009,7 +1028,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             <option value="TRADEINDIA">TradeIndia</option>
             <option value="EXHIBITION">Exhibition</option>
             <option value="WEBSITE">Website Portal</option>
-          </select>
+          </SmartSelect>
 
           {/* View Switcher: Table vs Kanban vs Quotations & Revisions (Button Pills) */}
           <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
@@ -1496,7 +1515,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Inquiry Source &amp; Priority</label>
                   <div className="grid grid-cols-2 gap-2">
-                    <select
+                    <SmartSelect
                       value={newLead.source}
                       onChange={(e) => setNewLead({ ...newLead, source: e.target.value })}
                       className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
@@ -1506,9 +1525,9 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       <option value="TRADEINDIA">TradeIndia</option>
                       <option value="EXHIBITION">Exhibition</option>
                       <option value="WEBSITE">Website Portal</option>
-                    </select>
+                    </SmartSelect>
 
-                    <select
+                    <SmartSelect
                       value={newLead.priority}
                       onChange={(e) => setNewLead({ ...newLead, priority: e.target.value })}
                       className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
@@ -1517,7 +1536,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       <option value="MEDIUM">Medium Priority</option>
                       <option value="HIGH">High Priority</option>
                       <option value="CRITICAL">Critical Priority</option>
-                    </select>
+                    </SmartSelect>
                   </div>
                 </div>
               </div>
@@ -1550,7 +1569,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       {/* Product Selector */}
                       <div className="sm:col-span-5">
                         <label className="block text-[10px] font-bold text-slate-500 uppercase">Select SPM / Machine</label>
-                        <select
+                        <SmartSelect
                           value={prod.modelCode}
                           onChange={(e) => handleProductChange(idx, 'modelCode', e.target.value)}
                           className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold"
@@ -1561,7 +1580,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                             </option>
                           ))}
                           <option value="CUSTOM_SPM">Custom Engineered Automation SPM</option>
-                        </select>
+                        </SmartSelect>
                       </div>
 
                       {/* Quantity */}
@@ -1874,7 +1893,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                               {idx + 1}
                             </td>
                             <td className="py-2 px-3">
-                              <select
+                              <SmartSelect
                                 value={item.modelCode || ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -1896,7 +1915,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                                     {m.modelCode}
                                   </option>
                                 ))}
-                              </select>
+                              </SmartSelect>
                             </td>
                             <td className="py-2 px-3">
                               <textarea
@@ -1917,7 +1936,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                               />
                             </td>
                             <td className="py-2 px-3">
-                              <select
+                              <SmartSelect
                                 value={item.qtyType || 'NUMERIC'}
                                 onChange={(e) => handleLineItemChange(item.id, 'qtyType', e.target.value)}
                                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
@@ -1925,7 +1944,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                                 <option value="NUMERIC">Standard (Numbered)</option>
                                 <option value="INCLUDED">Included in Base</option>
                                 <option value="EXTRA">Optional Extra (Tooling)</option>
-                              </select>
+                              </SmartSelect>
                             </td>
                             <td className="py-2 px-3">
                               <input
@@ -1999,7 +2018,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                           {quotePackingType}
                         </span>
                       </div>
-                      <select
+                      <SmartSelect
                         value={quotePackingType}
                         onChange={(e) => setQuotePackingType(e.target.value as any)}
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
@@ -2007,7 +2026,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         <option value="INCLUDED">Inclusive in Machine Price</option>
                         <option value="PERCENT">Percentage (%) of Machine Base</option>
                         <option value="FIXED">Fixed Lump-Sum Amount (₹)</option>
-                      </select>
+                      </SmartSelect>
 
                       {quotePackingType !== 'INCLUDED' && (
                         <div>
@@ -2048,7 +2067,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                           {quoteTransportationType}
                         </span>
                       </div>
-                      <select
+                      <SmartSelect
                         value={quoteTransportationType}
                         onChange={(e) => setQuoteTransportationType(e.target.value as any)}
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium"
@@ -2056,7 +2075,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         <option value="BUYER_ACTUALS">To Buyer's Account (Pay at Delivery / Actuals)</option>
                         <option value="INCLUDED">Inclusive (Free Delivery by MH)</option>
                         <option value="FIXED">Fixed Freight Added on Invoice (₹)</option>
-                      </select>
+                      </SmartSelect>
 
                       {quoteTransportationType === 'FIXED' && (
                         <div>
@@ -2127,7 +2146,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-1">GST Rate (%)</label>
-                          <select
+                          <SmartSelect
                             value={quoteTaxRate}
                             onChange={(e) => setQuoteTaxRate(Number(e.target.value))}
                             className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold"
@@ -2136,7 +2155,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                             <option value={12}>12% (Concession)</option>
                             <option value={5}>5%</option>
                             <option value={0}>0% (Export/SEZ)</option>
-                          </select>
+                          </SmartSelect>
                         </div>
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-1">GST Mode</label>
@@ -2392,7 +2411,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             <form onSubmit={handleConfirmStageTransition} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">Target Pipeline Stage *</label>
-                <select
+                <SmartSelect
                   value={targetStage}
                   onChange={(e) => setTargetStage(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-hidden focus:border-orange-500"
@@ -2402,7 +2421,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       {s.title} ({s.id})
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               {targetStage === 'LOST' && (
@@ -2636,6 +2655,32 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   <Copy size={13} />
                   <span>Revise (R{(previewQuote.revisionNumber ?? 0) + 1})</span>
                 </button>
+                {/* Company Info Source Toggle: Latest Master vs Original Snapshot */}
+                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setQuotePdfCompanyMode('LATEST')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      quotePdfCompanyMode === 'LATEST'
+                        ? 'bg-orange-500 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Latest Company Info
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuotePdfCompanyMode('SNAPSHOT')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      quotePdfCompanyMode === 'SNAPSHOT'
+                        ? 'bg-orange-500 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Original Snapshot
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => handlePrintQuotation(previewQuote)}
@@ -2704,26 +2749,36 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   
                   {/* Letterhead */}
                   <div className="flex items-start justify-between pb-5 border-b-2 border-slate-900 gap-4">
-                    <div className="flex items-center gap-4">
-                      <div className="w-16 h-16 rounded-2xl bg-orange-50 border border-orange-200 flex items-center justify-center p-2 shrink-0">
+                    <div className="flex items-start gap-4">
+                      <div className="shrink-0 flex flex-col items-start gap-1.5">
                         <img
-                          src={previewQuote.companySnapshot?.logoIconUrl || companyBilling?.logoIconUrl || '/branding/mh_icon.png'}
-                          alt="MH Logo"
-                          className="object-contain w-full h-full"
+                          src={resolvedQuoteCompany.headerLogoUrl}
+                          alt={resolvedQuoteCompany.companyName}
+                          className="h-14 max-w-[200px] object-contain"
                         />
                       </div>
                       <div>
                         <h2 className="text-lg font-black text-slate-900 tracking-tight uppercase">
-                          {previewQuote.companySnapshot?.companyName || companyBilling?.companyName || 'Machine House - Winding Technologies'}
+                          {resolvedQuoteCompany.companyName}
                         </h2>
-                        <div className="text-xs font-bold text-orange-600 uppercase tracking-widest">
-                          {previewQuote.companySnapshot?.tagline || companyBilling?.tagline || 'House of Innovations.....'}
+                        {resolvedQuoteCompany.tagline && (
+                          <div className="text-xs font-bold text-orange-600 uppercase tracking-widest">
+                            {resolvedQuoteCompany.tagline}
+                          </div>
+                        )}
+                        {resolvedQuoteCompany.worksAddress && (
+                          <p className="text-[11px] text-slate-600 max-w-lg mt-1 leading-snug whitespace-pre-line">
+                            {resolvedQuoteCompany.worksAddress}
+                          </p>
+                        )}
+                        <div className="text-[11px] font-mono text-slate-600 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          {resolvedQuoteCompany.phone && <span>Ph: {resolvedQuoteCompany.phone}</span>}
+                          {resolvedQuoteCompany.email && <span>• Email: {resolvedQuoteCompany.email}</span>}
+                          {resolvedQuoteCompany.website && <span>• Web: {resolvedQuoteCompany.website}</span>}
                         </div>
-                        <p className="text-[11px] text-slate-500 max-w-lg mt-1 leading-snug">
-                          {previewQuote.companySnapshot?.worksAddress || companyBilling?.worksAddress || 'Basavanapura, Gottigere Post, Bangalore – 560083'}
-                        </p>
-                        <div className="text-[11px] font-mono text-slate-600 mt-0.5">
-                          GSTIN: {previewQuote.companySnapshot?.gstin || companyBilling?.gstin || '29AENPR8339C1ZZ'} • Email: marketing@machinehousetechnologies.com
+                        <div className="text-[11px] font-mono font-semibold text-slate-700 mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          {resolvedQuoteCompany.gstin && <span>GSTIN: {resolvedQuoteCompany.gstin}</span>}
+                          {resolvedQuoteCompany.pan && <span>• PAN: {resolvedQuoteCompany.pan}</span>}
                         </div>
                       </div>
                     </div>
@@ -2892,7 +2947,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
                   {/* Page 1 Footer Ribbon */}
                   <div className="pt-4 border-t-2 border-orange-400 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                    <span>Machine House - Winding Technologies • Quotation Ref: {previewQuote.quoteNumber}</span>
+                    <span>{resolvedQuoteCompany.companyName} • Quotation Ref: {previewQuote.quoteNumber}</span>
                     <span className="font-bold text-slate-700">Page 1 of 2</span>
                   </div>
 
@@ -2908,7 +2963,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         Terms &amp; Conditions of Commercial Sale
                       </h3>
                       <p className="text-[11px] text-slate-500 font-medium">
-                        Machine House - Winding Technologies • Ref: {previewQuote.quoteNumber} ({previewQuote.revisionCode || 'R0'})
+                        {resolvedQuoteCompany.companyName} • Ref: {previewQuote.quoteNumber} ({previewQuote.revisionCode || 'R0'})
                       </p>
                     </div>
                     <div className="text-right font-mono text-xs text-slate-500">
@@ -2997,34 +3052,56 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
                       <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 block flex items-center gap-1.5">
                         <CreditCard size={13} className="text-orange-500" />
-                        <span>Machine House Bank Details</span>
+                        <span>Bank &amp; Tax Details</span>
                       </span>
                       <table className="w-full text-[11px]">
                         <tbody className="divide-y divide-slate-200/60">
                           <tr>
                             <td className="py-1 text-slate-500">Account Name:</td>
-                            <td className="py-1 font-bold text-slate-900">{previewQuote.bankDetails?.accountName || companyBilling?.companyName || DEFAULT_OA_BANK.accountName}</td>
+                            <td className="py-1 font-bold text-slate-900">{resolvedQuoteCompany.companyName}</td>
                           </tr>
-                          <tr>
-                            <td className="py-1 text-slate-500">Bank Name:</td>
-                            <td className="py-1 font-bold text-slate-900">{previewQuote.bankDetails?.bankName || companyBilling?.bankName || DEFAULT_OA_BANK.bankName}</td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 text-slate-500">Branch:</td>
-                            <td className="py-1 text-slate-800">{previewQuote.bankDetails?.branch || companyBilling?.bankBranch || DEFAULT_OA_BANK.branch}</td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 text-slate-500">Account No:</td>
-                            <td className="py-1 font-mono font-bold text-slate-900">{previewQuote.bankDetails?.accountNo || companyBilling?.accountNumber || DEFAULT_OA_BANK.accountNo}</td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 text-slate-500">IFSC Code:</td>
-                            <td className="py-1 font-mono font-bold text-orange-600">{previewQuote.bankDetails?.ifscCode || companyBilling?.ifscCode || DEFAULT_OA_BANK.ifscCode}</td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 text-slate-500">GSTIN:</td>
-                            <td className="py-1 font-mono text-slate-800">{previewQuote.bankDetails?.gstNo || companyBilling?.gstin || DEFAULT_OA_BANK.gstNo}</td>
-                          </tr>
+                          {resolvedQuoteCompany.bankName && (
+                            <tr>
+                              <td className="py-1 text-slate-500">Bank Name:</td>
+                              <td className="py-1 font-bold text-slate-900">{resolvedQuoteCompany.bankName}</td>
+                            </tr>
+                          )}
+                          {resolvedQuoteCompany.bankBranch && (
+                            <tr>
+                              <td className="py-1 text-slate-500">Branch:</td>
+                              <td className="py-1 text-slate-800">{resolvedQuoteCompany.bankBranch}</td>
+                            </tr>
+                          )}
+                          {resolvedQuoteCompany.accountNumber && (
+                            <tr>
+                              <td className="py-1 text-slate-500">Account No:</td>
+                              <td className="py-1 font-mono font-bold text-slate-900">{resolvedQuoteCompany.accountNumber}</td>
+                            </tr>
+                          )}
+                          {resolvedQuoteCompany.ifscCode && (
+                            <tr>
+                              <td className="py-1 text-slate-500">IFSC Code:</td>
+                              <td className="py-1 font-mono font-bold text-orange-600">{resolvedQuoteCompany.ifscCode}</td>
+                            </tr>
+                          )}
+                          {resolvedQuoteCompany.swiftCode && (
+                            <tr>
+                              <td className="py-1 text-slate-500">SWIFT Code:</td>
+                              <td className="py-1 font-mono font-semibold text-slate-800">{resolvedQuoteCompany.swiftCode}</td>
+                            </tr>
+                          )}
+                          {resolvedQuoteCompany.gstin && (
+                            <tr>
+                              <td className="py-1 text-slate-500">GSTIN:</td>
+                              <td className="py-1 font-mono text-slate-800">{resolvedQuoteCompany.gstin}</td>
+                            </tr>
+                          )}
+                          {resolvedQuoteCompany.pan && (
+                            <tr>
+                              <td className="py-1 text-slate-500">PAN:</td>
+                              <td className="py-1 font-mono text-slate-800">{resolvedQuoteCompany.pan}</td>
+                            </tr>
+                          )}
                         </tbody>
                       </table>
                     </div>
@@ -3033,7 +3110,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between text-xs">
                       <div>
                         <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 block">
-                          For {previewQuote.signatory?.forCompany || companyBilling?.companyName || 'Machine House - Winding Technologies'}
+                          For {resolvedQuoteCompany.companyName}
                         </span>
                         <div className="h-16 mt-2 border border-dashed border-slate-300 rounded-lg flex items-center justify-center text-[11px] text-slate-400 bg-white">
                           [Authorized Stamp &amp; Signature]
@@ -3041,17 +3118,22 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       </div>
                       <div className="pt-2 text-[11px] text-slate-700">
                         <div className="font-extrabold text-slate-900">
-                          {previewQuote.signatory?.signatoryName || companyBilling?.authorizedSignatory || 'Roshan M P'}
+                          {resolvedQuoteCompany.authorizedSignatory || 'Authorized Signatory'}
                         </div>
                         <div className="text-slate-500">Authorized Signatory</div>
-                        <div className="font-mono text-slate-500">{previewQuote.signatory?.signatoryPhone || '+91 98454 44962'}</div>
+                        {resolvedQuoteCompany.signatoryPhone && (
+                          <div className="font-mono text-slate-500">{resolvedQuoteCompany.signatoryPhone}</div>
+                        )}
                       </div>
                     </div>
                   </div>
 
                   {/* Page 2 Footer Ribbon */}
                   <div className="pt-4 border-t-2 border-orange-400 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                    <span>Machine House - Winding Technologies • House of Innovations.....</span>
+                    <span>
+                      {resolvedQuoteCompany.companyName}
+                      {resolvedQuoteCompany.tagline ? ` • ${resolvedQuoteCompany.tagline}` : ''}
+                    </span>
                     <span className="font-bold text-slate-700">Page 2 of 2</span>
                   </div>
 

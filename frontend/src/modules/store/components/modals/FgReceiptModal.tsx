@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, Award, CheckCircle2 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../../store/hooks';
 import { addToast } from '../../../../store/uiSlice';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface FgReceiptModalProps {
   isOpen: boolean;
@@ -162,7 +163,7 @@ export default function FgReceiptModal({ isOpen, onClose, onSubmitSuccess }: FgR
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Assembly Cell Sign-Off Ref</label>
-              <select
+              <SmartSelect
                 value={formData.assemblyCellRef}
                 onChange={(e) => setFormData({ ...formData, assemblyCellRef: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -171,7 +172,7 @@ export default function FgReceiptModal({ isOpen, onClose, onSubmitSuccess }: FgR
                 <option value="CELL-02">Electrical Panel & Wiring Bay</option>
                 <option value="CELL-03">Pneumatic & Piping Cell</option>
                 <option value="CELL-TRIAL">Trial & Commissioning Bay</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>
@@ -189,7 +190,7 @@ export default function FgReceiptModal({ isOpen, onClose, onSubmitSuccess }: FgR
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Trial Verdict Status</label>
-              <select
+              <SmartSelect
                 value={formData.trialVerdict}
                 onChange={(e) => setFormData({ ...formData, trialVerdict: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 font-semibold text-emerald-700"
@@ -198,7 +199,7 @@ export default function FgReceiptModal({ isOpen, onClose, onSubmitSuccess }: FgR
                 <option value="DRY_RUN_PASS">Dry Run Trial Passed</option>
                 <option value="WET_RUN_PASS">Wet Run Production Simulation Passed</option>
                 <option value="PENDING_PDI_SIGN">Pending Final Client Inspector Sign-off</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>

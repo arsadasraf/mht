@@ -10,6 +10,7 @@ import {
   X,
   RotateCcw
 } from 'lucide-react';
+import { smartMatch } from '../../utils/smartSearch';
 
 export interface DistinctValueItem {
   value: string;
@@ -146,13 +147,10 @@ export default function ExcelColumnFilter({
     return safeSelectedValues.length < safeDistinctValues.length;
   }, [safeSelectedValues, safeDistinctValues]);
 
-  // Filtered distinct values based on popover search
+  // Filtered distinct values using Universal Smart Search (case-insensitive, space-removed, separator-tolerant)
   const visibleValues = useMemo(() => {
     if (!searchValue.trim()) return safeDistinctValues;
-    const q = searchValue.toLowerCase().trim();
-    return safeDistinctValues.filter((item) =>
-      item.value.toLowerCase().includes(q)
-    );
+    return safeDistinctValues.filter((item) => smartMatch(searchValue, item.value));
   }, [safeDistinctValues, searchValue]);
 
   // Are all visible values checked?

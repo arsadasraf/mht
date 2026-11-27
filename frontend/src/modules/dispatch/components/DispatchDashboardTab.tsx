@@ -28,6 +28,7 @@ import {
 import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import { useGetDispatchSubStagesQuery, useGetDispatchTeamQuery } from '../api/dispatchApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function DispatchDashboardTab() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -272,7 +273,7 @@ export default function DispatchDashboardTab() {
             <span>{new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
           </div>
 
-          <select
+          <SmartSelect
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="px-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -282,7 +283,7 @@ export default function DispatchDashboardTab() {
             <option value="On Hold">On Hold</option>
             <option value="Cleared">Cleared</option>
             <option value="Delayed">Delayed</option>
-          </select>
+          </SmartSelect>
         </div>
       </div>
 

@@ -23,6 +23,7 @@ import {
   useUpdateMaterialRequestMutation,
   useGetInventoryQuery
 } from '../../api/storeApi';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface RequestLineItem {
   id: string;
@@ -375,7 +376,7 @@ export default function MaterialRequestModal({
                 </div>
               ) : (
                 <div className="relative">
-                  <select
+                  <SmartSelect
                     value={selectedWorkOrder}
                     onChange={(e) => setSelectedWorkOrder(e.target.value)}
                     className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 transition-all cursor-pointer"
@@ -390,7 +391,7 @@ export default function MaterialRequestModal({
                         </option>
                       );
                     })}
-                  </select>
+                  </SmartSelect>
                 </div>
               )}
               {currentProject && (
@@ -405,7 +406,7 @@ export default function MaterialRequestModal({
               <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
                 Workstation / Bay <span className="text-red-500">*</span>
               </label>
-              <select
+              <SmartSelect
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
                 className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 transition-all cursor-pointer"
@@ -415,7 +416,7 @@ export default function MaterialRequestModal({
                     {ws.label}
                   </option>
                 ))}
-              </select>
+              </SmartSelect>
             </div>
 
             {/* Priority */}
@@ -423,7 +424,7 @@ export default function MaterialRequestModal({
               <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
                 Priority
               </label>
-              <select
+              <SmartSelect
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as any)}
                 className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 transition-all cursor-pointer"
@@ -433,7 +434,7 @@ export default function MaterialRequestModal({
                     {pr.label}
                   </option>
                 ))}
-              </select>
+              </SmartSelect>
             </div>
           </div>
 

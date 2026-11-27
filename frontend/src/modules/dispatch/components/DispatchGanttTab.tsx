@@ -27,6 +27,7 @@ import { useGetDispatchTeamQuery } from '../api/dispatchApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type ViewMode = 'PROJECT' | 'INSPECTOR';
 type TimeScale = 'DAY' | 'WEEK' | 'MONTH';
@@ -551,7 +552,7 @@ export default function DispatchGanttTab() {
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Status
                 </label>
-                <select
+                <SmartSelect
                   value={modalForm.status}
                   onChange={(e) => setModalForm({ ...modalForm, status: e.target.value as SubStageStatus })}
                   className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:border-orange-500"
@@ -560,7 +561,7 @@ export default function DispatchGanttTab() {
                   <option value="IN_PROGRESS">In Inspection & Trials</option>
                   <option value="ON_HOLD">Snag Hold</option>
                   <option value="COMPLETED">Inspection Cleared</option>
-                </select>
+                </SmartSelect>
               </div>
 
               <div>

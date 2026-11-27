@@ -38,9 +38,13 @@ import {
   RotateCcw,
   ExternalLink,
   Filter,
-  Lock
+  Lock,
+  FileSpreadsheet,
+  Calendar,
+  BarChart3
 } from 'lucide-react';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import {
   useGetCustomerPosQuery,
   useCreateCustomerPoMutation,
@@ -67,6 +71,11 @@ import {
   CUSTOMER_PO_LIFECYCLE_STAGES
 } from '../types';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
+import {
+  resolveCompanyPdfInfo,
+  PdfCompanyInfoMode
+} from '../utils/resolveCompanyPdfInfo';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 const formatINR = (amt: any) => {
   const num = Number(amt || 0);
@@ -182,14 +191,43 @@ export default function CustomerPoTab() {
     setTimeout(() => setToastMessage(''), 4500);
   };
 
-  // Queries & Mutations
+  // Dedicated Generate OA Modal State (declared before lazy queries so skip flags can reference it)
+  const [generateOaTargetPo, setGenerateOaTargetPo] = useState<CustomerPo | null>(null);
+  const [genOaCommitDate, setGenOaCommitDate] = useState('');
+  const [genOaDate, setGenOaDate] = useState(new Date().toISOString().split('T')[0]);
+  const [genOaNumber, setGenOaNumber] = useState('');
+  const [genOaNotes, setGenOaNotes] = useState('');
+  const [genOaError, setGenOaError] = useState('');
+
+  // Smart Lazy Queries & Mutations (only fetch Customer Master & CRM Masters when a modal actually needs them)
   const { data, isLoading, refetch } = useGetCustomerPosQuery({});
 
-  const { data: customerData } = useGetCustomersQuery();
+  const { data: customerData } = useGetCustomersQuery(undefined, {
+    skip: !isFormModalOpen
+  });
   const customerMasterList: Customer[] = customerData?.customers || [];
 
-  const { data: mastersData } = useGetCrmMastersQuery();
+  const needsCrmMasters = Boolean(
+    isFormModalOpen || selectedPoForOa || generateOaTargetPo || previewingCustomerPo
+  );
+  const { data: mastersData } = useGetCrmMastersQuery(undefined, {
+    skip: !needsCrmMasters
+  });
   const machineCatalog: MachineCatalogProduct[] = mastersData?.masters?.machines || [];
+  const companyBilling = mastersData?.masters?.companyBillingInfo;
+
+  // Toggle between Live CRM > Masters > Company Info (default) and saved historical snapshot on OA PDF
+  const [oaPdfCompanyMode, setOaPdfCompanyMode] = useState<PdfCompanyInfoMode>('LATEST');
+  const resolvedOaCompany = useMemo(
+    () =>
+      resolveCompanyPdfInfo({
+        mode: oaPdfCompanyMode,
+        master: companyBilling,
+        bankDetails: selectedPoForOa?.bankDetails,
+        signatory: selectedPoForOa?.signatory
+      }),
+    [oaPdfCompanyMode, companyBilling, selectedPoForOa]
+  );
 
   const [createCustomerPo, { isLoading: isCreatingPo }] = useCreateCustomerPoMutation();
   const [updateCustomerPo, { isLoading: isUpdatingPo }] = useUpdateCustomerPoMutation();
@@ -200,21 +238,13 @@ export default function CustomerPoTab() {
   const [triggerGetUploadUrl] = useLazyGetS3PresignedUploadQuery();
   const [uploadDirectToS3] = useUploadDirectToS3Mutation();
 
-  // Dedicated Generate OA Modal State
-  const [generateOaTargetPo, setGenerateOaTargetPo] = useState<CustomerPo | null>(null);
-  const [genOaCommitDate, setGenOaCommitDate] = useState('');
-  const [genOaDate, setGenOaDate] = useState(new Date().toISOString().split('T')[0]);
-  const [genOaNumber, setGenOaNumber] = useState('');
-  const [genOaNotes, setGenOaNotes] = useState('');
-  const [genOaError, setGenOaError] = useState('');
-
   const [convertSuccess, setConvertSuccess] = useState<any>(null);
   const customerPos: CustomerPo[] = (data?.customerPos || []) as CustomerPo[];
 
-  // Live Timer Ticker for Time-Lock Countdown
+  // Lightweight Timer Ticker (30s interval instead of 1s to avoid unnecessary full-table re-renders)
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(Date.now()), 1000);
+    const timer = setInterval(() => setCurrentTime(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
 
@@ -801,9 +831,18 @@ export default function CustomerPoTab() {
       .sort((a, b) => a.value.localeCompare(b.value));
   }, [customerPos]);
 
+  const [showKpis, setShowKpis] = useState<boolean>(false);
+  const [statusPillFilter, setStatusPillFilter] = useState<string>('ALL');
+  const [poFromDate, setPoFromDate] = useState<string>('');
+  const [poToDate, setPoToDate] = useState<string>('');
+  const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+
   const isFilterActive = useMemo(() => {
     return (
       Boolean(searchTerm.trim()) ||
+      statusPillFilter !== 'ALL' ||
+      Boolean(poFromDate) ||
+      Boolean(poToDate) ||
       excelFilters.poNumber !== null ||
       excelFilters.orderAcceptanceNumber !== null ||
       excelFilters.companyName !== null ||
@@ -811,10 +850,13 @@ export default function CustomerPoTab() {
       excelFilters.totalAmount !== null ||
       excelFilters.status !== null
     );
-  }, [searchTerm, excelFilters]);
+  }, [searchTerm, statusPillFilter, poFromDate, poToDate, excelFilters]);
 
   const handleResetAllFilters = () => {
     setSearchTerm('');
+    setStatusPillFilter('ALL');
+    setPoFromDate('');
+    setPoToDate('');
     setExcelFilters({
       poNumber: null,
       orderAcceptanceNumber: null,
@@ -879,10 +921,32 @@ export default function CustomerPoTab() {
           if (!excelFilters.totalAmount.includes(val)) return false;
         }
 
-        // Status Filter
+        // Status Filter (Excel Header)
         if (excelFilters.status !== null) {
           const val = getStatusBadge(po.status).label;
           if (!excelFilters.status.includes(val)) return false;
+        }
+
+        // Quick 6-Stage Status Pill Filter
+        if (statusPillFilter !== 'ALL') {
+          if (statusPillFilter === 'WORK_ORDER_CREATED') {
+            if (po.status !== 'WORK_ORDER_CREATED' && po.status !== 'PROJECT_CONVERTED') return false;
+          } else if (po.status !== statusPillFilter) {
+            return false;
+          }
+        }
+
+        // PO Date Range Filter
+        if (poFromDate || poToDate) {
+          const poTime = new Date(po.poDate || po.createdAt || 0).getTime();
+          if (poFromDate) {
+            const fromTime = new Date(`${poFromDate}T00:00:00`).getTime();
+            if (poTime < fromTime) return false;
+          }
+          if (poToDate) {
+            const toTime = new Date(`${poToDate}T23:59:59`).getTime();
+            if (poTime > toTime) return false;
+          }
         }
 
         return true;
@@ -915,7 +979,121 @@ export default function CustomerPoTab() {
         }
         return sortDirection === 'asc' ? cmp : -cmp;
       });
-  }, [customerPos, searchTerm, excelFilters, sortField, sortDirection]);
+  }, [customerPos, searchTerm, statusPillFilter, poFromDate, poToDate, excelFilters, sortField, sortDirection]);
+
+  // Live KPI metrics for the currently filtered Customer POs
+  const poKpis = useMemo(() => {
+    const totalCount = filteredAndSortedCustomerPos.length;
+    const totalValue = filteredAndSortedCustomerPos.reduce(
+      (sum, po) => sum + Number(po.totalAmount?.baseAmountINR ?? po.totalAmount?.amount ?? po.totalAmountINR ?? 0),
+      0
+    );
+    const completedCount = filteredAndSortedCustomerPos.filter(
+      (po) => po.status === 'DISPATCHED' || po.status === 'COMMISSIONED'
+    ).length;
+    const activeCount = totalCount - completedCount;
+    return { totalCount, totalValue, completedCount, activeCount };
+  }, [filteredAndSortedCustomerPos]);
+
+  // 6-Stage + Cancelled Status Counts across all loaded POs
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      ALL: customerPos.length,
+      RECEIVED: 0,
+      OA_ISSUED: 0,
+      WORK_ORDER_CREATED: 0,
+      IN_PROGRESS: 0,
+      DISPATCHED: 0,
+      COMMISSIONED: 0,
+      CANCELLED: 0
+    };
+    for (const po of customerPos) {
+      const key = po.status === 'PROJECT_CONVERTED' ? 'WORK_ORDER_CREATED' : po.status;
+      if (key && counts[key] !== undefined) counts[key] += 1;
+    }
+    return counts;
+  }, [customerPos]);
+
+  // Status Filter Options for SearchableSelect Dropdown
+  const statusFilterOptions: SearchableSelectOption[] = useMemo(
+    () => [
+      { value: 'RECEIVED', label: `Received (${statusCounts.RECEIVED})`, subLabel: 'PO logged in CRM' },
+      { value: 'OA_ISSUED', label: `OA Issued (${statusCounts.OA_ISSUED})`, subLabel: 'Order Acceptance issued' },
+      { value: 'WORK_ORDER_CREATED', label: `Work Order Created (${statusCounts.WORK_ORDER_CREATED})`, subLabel: 'Converted to Project Setup' },
+      { value: 'IN_PROGRESS', label: `In Progress (${statusCounts.IN_PROGRESS})`, subLabel: 'Active manufacturing' },
+      { value: 'DISPATCHED', label: `Dispatched (${statusCounts.DISPATCHED})`, subLabel: 'Shipped to customer' },
+      { value: 'COMMISSIONED', label: `Commissioned (${statusCounts.COMMISSIONED})`, subLabel: 'Installed & handed over' },
+      { value: 'CANCELLED', label: `Cancelled (${statusCounts.CANCELLED})`, subLabel: 'Cancelled PO' }
+    ],
+    [statusCounts]
+  );
+
+  // Filter-Based Styled Excel Export (Single Sheet with 6 PO Stage Dates)
+  const handleExportFilteredExcel = async () => {
+    if (isExportingExcel) return;
+    if (filteredAndSortedCustomerPos.length === 0) {
+      showToast('No Customer POs match your current filters to export.', 'error');
+      return;
+    }
+    setIsExportingExcel(true);
+    try {
+      const poIds = filteredAndSortedCustomerPos.map((po) => po.id || po._id).filter(Boolean);
+      const filterParts: string[] = [];
+      if (statusPillFilter !== 'ALL') filterParts.push(`Status: ${statusPillFilter.replace(/_/g, ' ')}`);
+      if (poFromDate || poToDate) filterParts.push(`PO Date: ${poFromDate || '...'} to ${poToDate || '...'}`);
+      if (searchTerm.trim()) filterParts.push(`Search: "${searchTerm.trim()}"`);
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
+      if (typeof window !== 'undefined') {
+        const token = localStorage.getItem('mht_access_token');
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+
+      const res = await fetch('/api/v1/crm/customer-pos/export-excel', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          poIds,
+          filterSummary: filterParts.join(' | ')
+        })
+      });
+
+      if (!res.ok) {
+        let errMsg = 'We could not export the Excel sheet right now. Please try again.';
+        try {
+          const j = await res.json();
+          if (j?.message) errMsg = j.message;
+        } catch {
+          // ignore
+        }
+        throw new Error(errMsg);
+      }
+
+      const blob = await res.blob();
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="?([^";]+)"?/i);
+      const fileName = match?.[1] || `Customer_PO_Register_${new Date().toISOString().slice(0, 10)}.xlsx`;
+
+      const blobUrl = window.URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = blobUrl;
+      anchor.download = fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.URL.revokeObjectURL(blobUrl);
+
+      showToast(`All set! Exported ${poIds.length} Customer PO${poIds.length === 1 ? '' : 's'} to Excel.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not export Customer PO Excel right now.', 'error');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
 
   // Open Modal for New PO & Order Acceptance
   const handleOpenAddModal = () => {
@@ -1132,13 +1310,13 @@ export default function CustomerPoTab() {
       setContactPhone(cust.primaryContact?.mobile || cust.primaryContact?.phone || '');
       const formattedBilling = cust.billingAddress
         ? [
-            cust.billingAddress.addressLine1,
-            cust.billingAddress.addressLine2,
-            cust.billingAddress.city,
-            cust.billingAddress.state ? `${cust.billingAddress.state} - ${cust.billingAddress.pincode || ''}` : ''
-          ]
-            .filter(Boolean)
-            .join(', ')
+          cust.billingAddress.addressLine1,
+          cust.billingAddress.addressLine2,
+          cust.billingAddress.city,
+          cust.billingAddress.state ? `${cust.billingAddress.state} - ${cust.billingAddress.pincode || ''}` : ''
+        ]
+          .filter(Boolean)
+          .join(', ')
         : '';
       setBillingAddress(formattedBilling);
       setShippingAddress(formattedBilling);
@@ -1441,8 +1619,8 @@ export default function CustomerPoTab() {
           ? `GST - ${taxRate}% (CGST ${(taxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%) (Inclusive)`
           : `IGST - ${taxRate}% (Inclusive)`
         : gstCategory === 'INTRA_STATE'
-        ? `GST - ${taxRate}% (CGST ${(taxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%) Extra`
-        : `IGST - ${taxRate}% Extra`;
+          ? `GST - ${taxRate}% (CGST ${(taxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%) Extra`
+          : `IGST - ${taxRate}% Extra`;
 
       const mappedTermsAndConditions: OrderAcceptanceTerms = {
         ...DEFAULT_OA_TERMS,
@@ -1452,14 +1630,14 @@ export default function CustomerPoTab() {
           packingType === 'INCLUDED'
             ? 'Inclusive'
             : packingType === 'PERCENT'
-            ? `${packingValue}% Extra`
-            : `₹ ${packingValue} Extra`,
+              ? `${packingValue}% Extra`
+              : `₹ ${packingValue} Extra`,
         freight:
           transportationType === 'BUYER_ACTUALS'
             ? 'To buyer / At Actuals'
             : transportationType === 'INCLUDED'
-            ? 'Inclusive'
-            : `₹ ${transportationValue} (Prepaid & Added)`,
+              ? 'Inclusive'
+              : `₹ ${transportationValue} (Prepaid & Added)`,
         paymentTerms: termsAndConditions.paymentTerms || DEFAULT_OA_TERMS.paymentTerms
       };
 
@@ -1598,48 +1776,175 @@ export default function CustomerPoTab() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Action Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        {/* Search Bar */}
-        <div className="relative flex-1 min-w-[260px] max-w-md">
-          <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search by PO No., OA No., Company, Address, GSTIN..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:bg-white focus:border-orange-500 transition-all font-medium"
-          />
-          {searchTerm && (
-            <button
-              type="button"
-              onClick={() => setSearchTerm('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-            >
-              <X size={13} />
-            </button>
-          )}
+      {/* 0. Collapsible 4-Card KPI Summary Strip (Hidden by Default) */}
+      {showKpis && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 animate-in fade-in slide-in-from-top-2 duration-150">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                Customer POs
+              </span>
+              <span className="text-xl font-black text-slate-900 font-mono mt-0.5 block">
+                {poKpis.totalCount}
+              </span>
+            </div>
+            <div className="w-9 h-9 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+              <FileText size={16} />
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                Total Order Value
+              </span>
+              <span className="text-lg font-black text-slate-900 font-mono mt-0.5 block">
+                {formatINR(poKpis.totalValue)}
+              </span>
+            </div>
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+              <IndianRupee size={16} />
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                Dispatched / Commissioned
+              </span>
+              <span className="text-xl font-black text-emerald-700 font-mono mt-0.5 block">
+                {poKpis.completedCount}
+              </span>
+            </div>
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+              <CheckCircle2 size={16} />
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                Active / Pending
+              </span>
+              <span className="text-xl font-black text-amber-700 font-mono mt-0.5 block">
+                {poKpis.activeCount}
+              </span>
+            </div>
+            <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
+              <Clock size={16} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1. Sleek Single-Row Filter & Action Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
+        {/* Left: Search + Status Dropdown + PO Date Range */}
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+          {/* Search Bar */}
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search PO, OA, Customer, Machine..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-orange-500 transition-all font-medium"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          {/* All-Statuses Searchable Dropdown */}
+          <div className="w-52 shrink-0">
+            <SearchableSelect
+              label="Status"
+              value={statusPillFilter}
+              onChange={(val) => setStatusPillFilter(val || 'ALL')}
+              options={statusFilterOptions}
+              allOptionLabel={`All Statuses (${statusCounts.ALL})`}
+              placeholder="Search status..."
+            />
+          </div>
+
+          {/* Compact PO Date Range Filter */}
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+            <Calendar size={13} className="text-slate-400 shrink-0" />
+            <input
+              type="date"
+              value={poFromDate}
+              onChange={(e) => setPoFromDate(e.target.value)}
+              title="PO From Date"
+              className="bg-transparent text-xs font-mono font-semibold text-slate-700 focus:outline-none cursor-pointer"
+            />
+            <span className="text-slate-400 text-xs">→</span>
+            <input
+              type="date"
+              value={poToDate}
+              onChange={(e) => setPoToDate(e.target.value)}
+              title="PO To Date"
+              className="bg-transparent text-xs font-mono font-semibold text-slate-700 focus:outline-none cursor-pointer"
+            />
+          </div>
         </div>
 
-        {/* Global Toolbar Actions */}
+        {/* Right: KPIs Toggle + Reset + Export Excel + New PO */}
         <div className="flex items-center flex-wrap gap-2">
-          {/* Safety Orange Reset Filters Button */}
+          <button
+            type="button"
+            onClick={() => setShowKpis((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${showKpis
+              ? 'bg-orange-500 text-white border-orange-500 shadow-xs shadow-orange-500/20'
+              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+            title={showKpis ? 'Hide KPI Dashboard' : 'Show KPI Dashboard'}
+          >
+            <BarChart3 size={14} />
+            <span>KPIs</span>
+          </button>
+
           {isFilterActive && (
             <button
               type="button"
               onClick={handleResetAllFilters}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold transition-colors cursor-pointer"
-              title="Reset all active filters and search"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+              title="Reset all active filters"
             >
               <RotateCcw size={13} />
-              <span>Reset Filters</span>
+              <span>Reset</span>
             </button>
           )}
 
           <button
             type="button"
+            onClick={handleExportFilteredExcel}
+            disabled={isExportingExcel || filteredAndSortedCustomerPos.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50 shrink-0"
+            title="Export filtered Customer POs to Excel with all 6 stage dates"
+          >
+            {isExportingExcel ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <FileSpreadsheet size={14} />
+            )}
+            <span>
+              {isExportingExcel
+                ? 'Exporting...'
+                : `Export Excel (${filteredAndSortedCustomerPos.length})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleOpenAddModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-colors cursor-pointer shrink-0"
           >
             <Plus size={15} />
             <span>New Customer PO</span>
@@ -1880,7 +2185,7 @@ export default function CustomerPoTab() {
                       {/* PO Status Dropdown */}
                       <td className="py-3 px-3">
                         <div className="relative inline-block text-left">
-                          <select
+                          <SmartSelect
                             value={po.status === 'PROJECT_CONVERTED' ? 'WORK_ORDER_CREATED' : (po.status || 'RECEIVED')}
                             onChange={(e) => handleUpdateStatus(po, e.target.value as CustomerPoStatus)}
                             className={`appearance-none text-[11px] font-bold px-2.5 py-1.5 pr-6 rounded-xl border cursor-pointer focus:outline-hidden transition-all shadow-2xs ${currentBadge.badgeClass}`}
@@ -1894,7 +2199,7 @@ export default function CustomerPoTab() {
                                 {st.label}
                               </option>
                             ))}
-                          </select>
+                          </SmartSelect>
                           <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-1.5 text-slate-500">
                             <ChevronDown size={11} />
                           </div>
@@ -1902,6 +2207,16 @@ export default function CustomerPoTab() {
                         {po.convertedProjectId && (
                           <div className="text-[10px] font-mono text-emerald-700 font-bold mt-1">
                             {po.convertedProjectId}
+                          </div>
+                        )}
+                        {(po as any).stageDates?.dispatchDate && (
+                          <div className="text-[10px] font-mono text-sky-700 font-semibold mt-0.5">
+                            Dispatched: {formatDateDDMMYYYY((po as any).stageDates.dispatchDate)}
+                          </div>
+                        )}
+                        {(po as any).stageDates?.commissionDate && (
+                          <div className="text-[10px] font-mono text-emerald-700 font-bold mt-0.5">
+                            Commissioned: {formatDateDDMMYYYY((po as any).stageDates.commissionDate)}
                           </div>
                         )}
                       </td>
@@ -1923,11 +2238,10 @@ export default function CustomerPoTab() {
                           <button
                             type="button"
                             onClick={() => handleOpenGenerateOa(po)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-[11px] transition-all cursor-pointer ${
-                              !po.orderAcceptanceNumber || po.status === 'RECEIVED'
-                                ? 'bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white shadow-xs'
-                                : 'bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200'
-                            }`}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-[11px] transition-all cursor-pointer ${!po.orderAcceptanceNumber || po.status === 'RECEIVED'
+                              ? 'bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white shadow-xs'
+                              : 'bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200'
+                              }`}
                             title={!po.orderAcceptanceNumber ? 'Open OA Form to commit delivery date' : 'Open OA Form'}
                           >
                             <FileText size={12} />
@@ -2015,9 +2329,8 @@ export default function CustomerPoTab() {
                       {previewingCustomerPo.poNumber}
                     </span>
                     <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border ${
-                        getStatusBadge(previewingCustomerPo.status).badgeClass
-                      }`}
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border ${getStatusBadge(previewingCustomerPo.status).badgeClass
+                        }`}
                     >
                       {getStatusBadge(previewingCustomerPo.status).label}
                     </span>
@@ -2205,8 +2518,8 @@ export default function CustomerPoTab() {
                   <span className="text-sm font-mono font-extrabold text-slate-900 block mt-1">
                     {formatINR(
                       previewingCustomerPo.totalAmount?.baseAmountINR ??
-                        previewingCustomerPo.totalAmount?.amount ??
-                        0
+                      previewingCustomerPo.totalAmount?.amount ??
+                      0
                     )}
                   </span>
                 </div>
@@ -2300,8 +2613,8 @@ export default function CustomerPoTab() {
                     <span className="font-mono font-extrabold text-orange-600 text-sm">
                       {formatINR(
                         previewingCustomerPo.totalAmount?.baseAmountINR ??
-                          previewingCustomerPo.totalAmount?.amount ??
-                          0
+                        previewingCustomerPo.totalAmount?.amount ??
+                        0
                       )}
                     </span>
                   </div>
@@ -2313,141 +2626,141 @@ export default function CustomerPoTab() {
                 previewingCustomerPo.presignedDownloadUrl ||
                 (previewingCustomerPo.photos && previewingCustomerPo.photos.length > 0) ||
                 previewingCustomerPo.notes) && (
-                <div className="space-y-4 text-xs">
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {/* Official PO Document (PDF) Card */}
-                    {(() => {
-                      const docUrl = (previewingCustomerPo.presignedDownloadUrl || previewingCustomerPo.pdfUrl || '').trim();
-                      if (!docUrl || docUrl.startsWith('blob:')) return null;
-                      return (
-                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
-                          <div>
-                            <div className="flex items-center gap-2 mb-2">
-                              <span className="w-6 h-6 rounded-lg bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
-                                <FileText size={14} />
-                              </span>
-                              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                                Official PO Document (PDF)
-                              </span>
+                  <div className="space-y-4 text-xs">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Official PO Document (PDF) Card */}
+                      {(() => {
+                        const docUrl = (previewingCustomerPo.presignedDownloadUrl || previewingCustomerPo.pdfUrl || '').trim();
+                        if (!docUrl || docUrl.startsWith('blob:')) return null;
+                        return (
+                          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
+                            <div>
+                              <div className="flex items-center gap-2 mb-2">
+                                <span className="w-6 h-6 rounded-lg bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                                  <FileText size={14} />
+                                </span>
+                                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                                  Official PO Document (PDF)
+                                </span>
+                              </div>
+                              <p className="text-slate-600 text-xs mb-3 font-medium">
+                                Customer purchase order contract copy archived for engineering and billing records.
+                              </p>
                             </div>
-                            <p className="text-slate-600 text-xs mb-3 font-medium">
-                              Customer purchase order contract copy archived for engineering and billing records.
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-200">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setMediaViewerModal({
-                                  isOpen: true,
-                                  type: 'pdf',
-                                  url: docUrl,
-                                  title: `Purchase Order - ${previewingCustomerPo.poNumber}`
-                                })
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 font-bold transition-all shadow-2xs cursor-pointer"
-                            >
-                              <Eye size={14} className="text-orange-500" />
-                              <span>Preview Document</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleDownloadFile(
-                                  docUrl,
-                                  `Customer_PO_${previewingCustomerPo.poNumber}.pdf`
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 font-bold transition-all shadow-2xs cursor-pointer"
-                            >
-                              <Download size={14} className="text-slate-500" />
-                              <span>Download PDF</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Special Instructions / Notes */}
-                    {previewingCustomerPo.notes && (
-                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                          Special Instructions / Notes
-                        </span>
-                        <p className="text-slate-700 whitespace-pre-line leading-relaxed font-medium">
-                          {previewingCustomerPo.notes}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Attached Photos Gallery */}
-                  {previewingCustomerPo.photos && previewingCustomerPo.photos.length > 0 && (
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded-lg bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
-                            <ImageIcon size={14} />
-                          </span>
-                          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                            Attached PO & Machine Photos ({previewingCustomerPo.photos.length})
-                          </span>
-                        </div>
-                        <span className="text-[11px] text-slate-400">Click photo to preview or download</span>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                        {previewingCustomerPo.photos.map((photoUrl, pIdx) => (
-                          <div
-                            key={pIdx}
-                            className="group relative rounded-xl overflow-hidden border border-slate-200 bg-white aspect-square shadow-2xs"
-                          >
-                            <img
-                              src={photoUrl}
-                              alt={`PO Attachment ${pIdx + 1}`}
-                              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
-                            />
-                            {/* Hover Action Overlay */}
-                            <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-200">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setMediaViewerModal({
                                     isOpen: true,
-                                    type: 'image',
-                                    url: photoUrl,
-                                    title: `PO ${previewingCustomerPo.poNumber} - Photo ${pIdx + 1}`,
-                                    galleryImages: previewingCustomerPo.photos,
-                                    currentGalleryIndex: pIdx
+                                    type: 'pdf',
+                                    url: docUrl,
+                                    title: `Purchase Order - ${previewingCustomerPo.poNumber}`
                                   })
                                 }
-                                className="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-900 transition-colors cursor-pointer shadow-xs"
-                                title="Preview Photo"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 font-bold transition-all shadow-2xs cursor-pointer"
                               >
-                                <Eye size={15} />
+                                <Eye size={14} className="text-orange-500" />
+                                <span>Preview Document</span>
                               </button>
+
                               <button
                                 type="button"
                                 onClick={() =>
                                   handleDownloadFile(
-                                    photoUrl,
-                                    `Customer_PO_${previewingCustomerPo.poNumber}_Photo_${pIdx + 1}.jpg`
+                                    docUrl,
+                                    `Customer_PO_${previewingCustomerPo.poNumber}.pdf`
                                   )
                                 }
-                                className="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-900 transition-colors cursor-pointer shadow-xs"
-                                title="Download Photo"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-200 font-bold transition-all shadow-2xs cursor-pointer"
                               >
-                                <Download size={15} />
+                                <Download size={14} className="text-slate-500" />
+                                <span>Download PDF</span>
                               </button>
                             </div>
                           </div>
-                        ))}
-                      </div>
+                        );
+                      })()}
+
+                      {/* Special Instructions / Notes */}
+                      {previewingCustomerPo.notes && (
+                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                            Special Instructions / Notes
+                          </span>
+                          <p className="text-slate-700 whitespace-pre-line leading-relaxed font-medium">
+                            {previewingCustomerPo.notes}
+                          </p>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
+
+                    {/* Attached Photos Gallery */}
+                    {previewingCustomerPo.photos && previewingCustomerPo.photos.length > 0 && (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+                              <ImageIcon size={14} />
+                            </span>
+                            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                              Attached PO & Machine Photos ({previewingCustomerPo.photos.length})
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-400">Click photo to preview or download</span>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                          {previewingCustomerPo.photos.map((photoUrl, pIdx) => (
+                            <div
+                              key={pIdx}
+                              className="group relative rounded-xl overflow-hidden border border-slate-200 bg-white aspect-square shadow-2xs"
+                            >
+                              <img
+                                src={photoUrl}
+                                alt={`PO Attachment ${pIdx + 1}`}
+                                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                              />
+                              {/* Hover Action Overlay */}
+                              <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMediaViewerModal({
+                                      isOpen: true,
+                                      type: 'image',
+                                      url: photoUrl,
+                                      title: `PO ${previewingCustomerPo.poNumber} - Photo ${pIdx + 1}`,
+                                      galleryImages: previewingCustomerPo.photos,
+                                      currentGalleryIndex: pIdx
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-900 transition-colors cursor-pointer shadow-xs"
+                                  title="Preview Photo"
+                                >
+                                  <Eye size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDownloadFile(
+                                      photoUrl,
+                                      `Customer_PO_${previewingCustomerPo.poNumber}_Photo_${pIdx + 1}.jpg`
+                                    )
+                                  }
+                                  className="p-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-900 transition-colors cursor-pointer shadow-xs"
+                                  title="Download Photo"
+                                >
+                                  <Download size={15} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* Section 5: Universal Audit Tracking */}
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between text-xs text-slate-500">
@@ -2461,9 +2774,9 @@ export default function CustomerPoTab() {
                     on{' '}
                     {previewingCustomerPo.createdAt
                       ? new Date(previewingCustomerPo.createdAt).toLocaleString('en-IN', {
-                          dateStyle: 'medium',
-                          timeStyle: 'short'
-                        })
+                        dateStyle: 'medium',
+                        timeStyle: 'short'
+                      })
                       : '—'}
                   </span>
                 </div>
@@ -2550,844 +2863,769 @@ export default function CustomerPoTab() {
       {/* 4. EXPANSIVE MODAL: ADD / EDIT CUSTOMER PO & ORDER ACCEPTANCE         */}
       {/* ===================================================================== */}
       {isFormModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 md:p-6 overflow-y-auto">
-          <div className="w-full max-w-6xl xl:max-w-7xl 2xl:max-w-[1440px] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
-            {/* Crisp White Header with Amber Top Accent Stripe */}
-            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
-              <div className="flex items-center gap-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 md:p-6">
+          <div className="w-full max-w-6xl xl:max-w-7xl 2xl:max-w-[1440px] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col max-h-[94vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Sticky White Header with Amber Top Accent Stripe */}
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-5 sm:px-6 py-3.5 flex items-center justify-between gap-3 shrink-0 shadow-xs">
+              <div className="flex items-center gap-3 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <FileText size={18} />
                 </div>
-                <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                  {editingPoId ? 'Edit Customer Purchase Order' : 'New Customer Purchase Order'}
+                <h3 className="text-base font-extrabold tracking-tight text-slate-900 truncate">
+                  {editingPoId ? 'Edit Customer PO' : 'New Customer PO'}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsFormModalOpen(false)}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
-              >
-                <X size={20} />
-              </button>
-            </div>
 
-            {/* Form Body */}
-            <form onSubmit={handleSavePoAndOa} className="flex-1 overflow-y-auto p-6 space-y-6">
-              {formError && (
-                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2.5">
-                  <AlertOctagon size={16} className="text-red-600 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
-
-              {/* SECTION 1: CUSTOMER FROM MASTER & PO REFERENCE */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <Building2 size={16} className="text-orange-500" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                      1. Customer Selection &amp; PO Reference
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-semibold text-slate-500">
-                    Sourced from Customer Master
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700">
+                    Total
+                  </span>
+                  <span className="text-xs font-mono font-black text-orange-950">
+                    {formatINR(computedTotals.grandTotal)}
                   </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setIsFormModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
 
-                {/* Top Grid: PO No, PO Date, Target Delivery */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Purchase Order No. *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={poNumber}
-                      onChange={(e) => setPoNumber(e.target.value)}
-                      placeholder="60/SAWIPL/PO/25-26"
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-orange-500"
-                    />
+            {/* Form Wrapper with Scrollable Light Canvas & Sticky Bottom Bar */}
+            <form onSubmit={handleSavePoAndOa} className="flex flex-col flex-1 min-h-0">
+              <div className="flex-1 overflow-y-auto bg-slate-50/70 p-4 sm:p-6 space-y-5">
+                {formError && (
+                  <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center gap-2.5">
+                    <AlertOctagon size={16} className="text-red-600 shrink-0" />
+                    <span>{formError}</span>
                   </div>
+                )}
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Purchase Order Date *
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      value={poDate}
-                      onChange={(e) => setPoDate(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500"
-                    />
-                  </div>
+                {/* CARD 1: PO BASICS (5 COLS) + CUSTOMER MASTER (7 COLS) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* Left 5 cols: PO Basics */}
+                  <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+                    <div className="flex items-center gap-2 pb-2.5 border-b border-slate-100">
+                      <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                        <FileText size={14} />
+                      </div>
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                        PO Details
+                      </span>
+                    </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Target Delivery Date
-                    </label>
-                    <input
-                      type="date"
-                      value={deliveryCommitmentDate}
-                      onChange={(e) => setDeliveryCommitmentDate(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500"
-                    />
-                  </div>
-                </div>
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Purchase Order No. *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={poNumber}
+                          onChange={(e) => setPoNumber(e.target.value)}
+                          placeholder="e.g. PO/2026/001"
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-orange-500 transition-all"
+                        />
+                      </div>
 
-                {/* Customer Selection from Master: Searchable Combobox or Selected Summary Card */}
-                {selectedCustomerId && companyName ? (
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 border border-orange-200 flex items-center justify-center shrink-0">
-                          <Building2 size={20} />
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            PO Date *
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={poDate}
+                            onChange={(e) => setPoDate(e.target.value)}
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-orange-500 transition-all"
+                          />
                         </div>
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-lg bg-orange-100 text-orange-800 border border-orange-200">
-                              {selectedCustomer?.customerCode || 'CUSTOMER'}
-                            </span>
-                            <h4 className="text-sm font-extrabold text-slate-900">{companyName}</h4>
-                          </div>
-                          <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-xs text-slate-600">
-                            {customerName && (
-                              <span className="flex items-center gap-1 font-medium">
-                                <span className="text-slate-400">Contact:</span> {customerName}
-                              </span>
-                            )}
-                            {contactPhone && (
-                              <span className="flex items-center gap-1 font-medium">
-                                <span className="text-slate-400">Phone:</span> {contactPhone}
-                              </span>
-                            )}
-                            {contactEmail && (
-                              <span className="flex items-center gap-1 font-medium">
-                                <span className="text-slate-400">Email:</span> {contactEmail}
-                              </span>
-                            )}
-                            {gstin && (
-                              <span className="flex items-center gap-1 font-mono font-bold text-slate-800">
-                                <span className="text-slate-400 font-sans font-normal">GSTIN:</span> {gstin}
-                              </span>
-                            )}
-                          </div>
-                          {billingAddress && (
-                            <p className="text-xs text-slate-500 line-clamp-2 pt-0.5">
-                              <span className="font-semibold text-slate-600">Address:</span> {billingAddress}
-                            </p>
-                          )}
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Committed Delivery
+                          </label>
+                          <input
+                            type="date"
+                            value={deliveryCommitmentDate}
+                            onChange={(e) => setDeliveryCommitmentDate(e.target.value)}
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-orange-500 transition-all"
+                          />
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCustomerId('');
-                          setCompanyName('');
-                          setCustomerName('');
-                          setContactEmail('');
-                          setContactPhone('');
-                          setBillingAddress('');
-                          setShippingAddress('');
-                          setGstin('');
-                          setCustomerSearchQuery('');
-                          setIsCustomerDropdownOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:border-orange-300 hover:bg-orange-50 text-slate-600 hover:text-orange-600 text-xs font-bold transition-colors cursor-pointer shrink-0"
-                      >
-                        <Edit size={13} />
-                        <span>Change</span>
-                      </button>
                     </div>
                   </div>
-                ) : (
-                  <div className="relative">
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Select Customer from Master *
-                    </label>
-                    <div className="relative">
-                      <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                        <Search size={15} />
+
+                  {/* Right 7 cols: Customer Master Picker / Summary */}
+                  <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between space-y-3.5">
+                    <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
+                      <div className="flex items-center gap-2">
+                        <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                          <Building2 size={14} />
+                        </div>
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                          Customer *
+                        </span>
                       </div>
-                      <input
-                        type="text"
-                        value={customerSearchQuery}
-                        onChange={(e) => {
-                          setCustomerSearchQuery(e.target.value);
-                          setIsCustomerDropdownOpen(true);
-                        }}
-                        onFocus={() => setIsCustomerDropdownOpen(true)}
-                        placeholder="Search customer by code, company name, contact person, city, or GSTIN..."
-                        className="w-full pl-9 pr-8 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:border-orange-500 shadow-2xs"
-                      />
-                      {customerSearchQuery && (
+
+                      {selectedCustomerId && companyName && (
                         <button
                           type="button"
-                          onClick={() => setCustomerSearchQuery('')}
-                          className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                          onClick={() => {
+                            setSelectedCustomerId('');
+                            setCompanyName('');
+                            setCustomerName('');
+                            setContactEmail('');
+                            setContactPhone('');
+                            setBillingAddress('');
+                            setShippingAddress('');
+                            setGstin('');
+                            setCustomerSearchQuery('');
+                            setIsCustomerDropdownOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-orange-300 hover:bg-orange-50 text-slate-600 hover:text-orange-600 text-[11px] font-bold transition-colors cursor-pointer"
                         >
-                          <X size={14} />
+                          <Edit size={12} />
+                          <span>Change</span>
                         </button>
                       )}
                     </div>
 
-                    {/* Dropdown Popover */}
-                    {isCustomerDropdownOpen && (
-                      <>
-                        <div
-                          className="fixed inset-0 z-20"
-                          onClick={() => setIsCustomerDropdownOpen(false)}
-                        />
-                        <div className="absolute left-0 right-0 top-full mt-1.5 max-h-64 overflow-y-auto bg-white border border-slate-200 rounded-xl shadow-xl z-30 divide-y divide-slate-100">
-                          {filteredCustomerMasterList.length === 0 ? (
-                            <div className="p-4 text-center text-xs text-slate-500">
-                              No matching customers found in Customer Master.
-                            </div>
-                          ) : (
-                            filteredCustomerMasterList.map((c) => (
-                              <button
-                                key={c._id || c.id}
-                                type="button"
-                                onClick={() => {
-                                  handleSelectCustomerFromMaster(c._id || c.id || '');
-                                  setIsCustomerDropdownOpen(false);
-                                  setCustomerSearchQuery('');
-                                }}
-                                className="w-full text-left p-3 hover:bg-orange-50/60 transition-colors flex items-start justify-between gap-3 cursor-pointer group"
-                              >
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 group-hover:bg-orange-100 group-hover:text-orange-700">
-                                      {c.customerCode}
-                                    </span>
-                                    <span className="text-xs font-bold text-slate-900 group-hover:text-orange-600">
-                                      {c.companyName}
-                                    </span>
-                                  </div>
-                                  <div className="mt-1 flex items-center gap-3 text-[11px] text-slate-500">
-                                    {c.primaryContact?.name && (
-                                      <span>Contact: {c.primaryContact.name}</span>
-                                    )}
-                                    {c.billingAddress?.city && (
-                                      <span>City: {c.billingAddress.city}</span>
-                                    )}
-                                    {c.gstin && (
-                                      <span className="font-mono">GSTIN: {c.gstin}</span>
-                                    )}
-                                  </div>
-                                </div>
-                                <ChevronRight size={14} className="text-slate-300 group-hover:text-orange-500 shrink-0 mt-1" />
-                              </button>
-                            ))
+                    {selectedCustomerId && companyName ? (
+                      <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200 space-y-2 flex-1 flex flex-col justify-center">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 border border-orange-200">
+                            {selectedCustomer?.customerCode || 'CUSTOMER'}
+                          </span>
+                          <h4 className="text-sm font-extrabold text-slate-900">{companyName}</h4>
+                        </div>
+                        <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-xs text-slate-600">
+                          {customerName && (
+                            <span>
+                              <strong className="text-slate-400 font-semibold">Attn:</strong> {customerName}
+                            </span>
+                          )}
+                          {contactPhone && (
+                            <span className="font-mono text-[11px]">
+                              <strong className="text-slate-400 font-sans font-semibold">Ph:</strong> {contactPhone}
+                            </span>
+                          )}
+                          {contactEmail && (
+                            <span className="text-[11px]">
+                              <strong className="text-slate-400 font-semibold">Email:</strong> {contactEmail}
+                            </span>
+                          )}
+                          {gstin && (
+                            <span className="font-mono font-bold text-slate-800 text-[11px]">
+                              <strong className="text-slate-400 font-sans font-semibold">GSTIN:</strong> {gstin}
+                            </span>
                           )}
                         </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* SECTION 2: ORDER ACCEPTANCE LINE ITEMS TABLE (MACHINES, PARTS & "EXTRA" ACCESSORIES) */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-2.5 flex-wrap gap-2">
-                  <div className="flex items-center gap-2">
-                    <Layers size={16} className="text-orange-500" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                      2. Machines, Sub-Specifications &amp; Extra Accessories
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleAddLineItem('NUMERIC')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
-                    >
-                      <Plus size={14} />
-                      <span>Add Machine / Item</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAddLineItem('EXTRA')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      <Plus size={14} />
-                      <span>Add &quot;Extra&quot; Accessory</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Line Items Table */}
-                <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto shadow-xs">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-slate-100/80 border-b border-slate-200 text-slate-700 font-bold uppercase tracking-wider text-[10px]">
-                        <th className="py-2.5 px-3 w-12 text-center">Sl. No.</th>
-                        <th className="py-2.5 px-3 w-[260px] min-w-[240px] max-w-[280px]">
-                          Description &amp; Part ID
-                        </th>
-                        <th className="py-2.5 px-3 w-28 text-center">HSN</th>
-                        <th className="py-2.5 px-3 w-32">Qty Mode</th>
-                        <th className="py-2.5 px-3 w-24 text-center">Qty</th>
-                        <th className="py-2.5 px-3 w-24 text-center">UOM</th>
-                        <th className="py-2.5 px-3 w-36 text-right">Unit Price (₹)</th>
-                        <th className="py-2.5 px-3 w-40 text-right">Total Amount (₹)</th>
-                        <th className="py-2.5 px-2 w-10 text-center">Del</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 align-top">
-                      {lineItems.map((item, idx) => (
-                        <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
-                          <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-700">
-                            {idx + 1}
-                          </td>
-
-                          {/* Description & Multi-line "With: a, b, c, d" Specifications */}
-                          <td className="py-2.5 px-3 w-[260px] min-w-[240px] max-w-[280px] space-y-2">
-                            {machineCatalog.length > 0 && item.qtyType === 'NUMERIC' && (
-                              <select
-                                value={item.modelCode}
-                                onChange={(e) => handleSelectProductForLineItem(item.id, e.target.value)}
-                                className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-hidden focus:border-orange-500 cursor-pointer"
-                              >
-                                <option value="">-- Pick from Machine Catalog or Type Below --</option>
-                                {machineCatalog.map((m) => (
-                                  <option key={m.modelCode} value={m.modelCode}>
-                                    {m.modelCode} — {m.modelName}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                            <input
-                              type="text"
-                              required
-                              placeholder="e.g. Coil Winding Machine Model : MHT - 1300"
-                              value={item.description}
-                              onChange={(e) => handleLineItemChange(item.id, 'description', e.target.value)}
-                              className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:outline-hidden focus:border-orange-500"
-                            />
-
-                            <textarea
-                              rows={2}
-                              placeholder="Optional sub-specifications (e.g. With: a. Controller... b. Ball screw...)"
-                              value={item.specifications}
-                              onChange={(e) =>
-                                handleLineItemChange(item.id, 'specifications', e.target.value)
-                              }
-                              className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:outline-hidden focus:bg-white focus:border-orange-500"
-                            />
-                          </td>
-
-                          {/* HSN */}
-                          <td className="py-2.5 px-3">
-                            <input
-                              type="text"
-                              placeholder="8479"
-                              value={item.hsnCode}
-                              onChange={(e) => handleLineItemChange(item.id, 'hsnCode', e.target.value)}
-                              className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-800 text-center"
-                            />
-                          </td>
-
-                          {/* Qty Type (Standard vs Extra vs Included) */}
-                          <td className="py-2.5 px-3">
-                            <select
-                              value={item.qtyType}
-                              onChange={(e) =>
-                                handleLineItemChange(item.id, 'qtyType', e.target.value as PoItemQtyType)
-                              }
-                              className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer"
-                            >
-                              <option value="NUMERIC">Numeric Qty</option>
-                              <option value="EXTRA">Extra</option>
-                              <option value="INCLUDED">Included</option>
-                            </select>
-                          </td>
-
-                          {/* Qty */}
-                          <td className="py-2.5 px-3 text-center">
-                            {item.qtyType === 'NUMERIC' ? (
-                              <input
-                                type="number"
-                                min={1}
-                                value={item.quantity}
-                                onChange={(e) => handleLineItemChange(item.id, 'quantity', e.target.value)}
-                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 text-center"
-                              />
-                            ) : (
-                              <span className="inline-block px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
-                                {item.qtyType === 'EXTRA' ? 'Extra' : 'Included'}
-                              </span>
-                            )}
-                          </td>
-
-                          {/* UOM */}
-                          <td className="py-2.5 px-3">
-                            <input
-                              type="text"
-                              placeholder={item.qtyType === 'EXTRA' ? '—' : 'No.'}
-                              value={item.uom}
-                              onChange={(e) => handleLineItemChange(item.id, 'uom', e.target.value)}
-                              className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 text-center"
-                            />
-                          </td>
-
-                          {/* Unit Price */}
-                          <td className="py-2.5 px-3">
-                            <input
-                              type="number"
-                              min={0}
-                              disabled={item.qtyType !== 'NUMERIC'}
-                              value={item.unitPrice}
-                              onChange={(e) => handleLineItemChange(item.id, 'unitPrice', e.target.value)}
-                              className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-900 text-right disabled:bg-slate-100 disabled:text-slate-400"
-                            />
-                          </td>
-
-                          {/* Total Amount */}
-                          <td className="py-2.5 px-3">
-                            <input
-                              type="number"
-                              min={0}
-                              disabled={item.qtyType !== 'NUMERIC'}
-                              value={item.totalAmount}
-                              onChange={(e) => handleLineItemChange(item.id, 'totalAmount', e.target.value)}
-                              className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-orange-700 text-right disabled:bg-slate-100 disabled:text-slate-400"
-                            />
-                          </td>
-
-                          {/* Remove */}
-                          <td className="py-2.5 px-2 text-center">
+                        {billingAddress && (
+                          <p className="text-[11px] text-slate-500 line-clamp-2">{billingAddress}</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="relative flex-1 flex flex-col justify-center">
+                        <div className="relative">
+                          <Search
+                            size={15}
+                            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                          />
+                          <input
+                            type="text"
+                            value={customerSearchQuery}
+                            onChange={(e) => {
+                              setCustomerSearchQuery(e.target.value);
+                              setIsCustomerDropdownOpen(true);
+                            }}
+                            onFocus={() => setIsCustomerDropdownOpen(true)}
+                            placeholder="Search customer by name, code, city, or GSTIN..."
+                            className="w-full pl-9 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-orange-500 transition-all"
+                          />
+                          {customerSearchQuery && (
                             <button
                               type="button"
-                              onClick={() => handleRemoveLineItem(item.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                              onClick={() => setCustomerSearchQuery('')}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                             >
-                              <Trash2 size={14} />
+                              <X size={14} />
                             </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                          )}
+                        </div>
+
+                        {isCustomerDropdownOpen && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-20"
+                              onClick={() => setIsCustomerDropdownOpen(false)}
+                            />
+                            <div className="absolute left-0 right-0 top-full mt-1.5 max-h-60 overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-2xl z-30 divide-y divide-slate-100">
+                              {filteredCustomerMasterList.length === 0 ? (
+                                <div className="p-4 text-center text-xs text-slate-500">
+                                  No matching customers found.
+                                </div>
+                              ) : (
+                                filteredCustomerMasterList.map((c) => (
+                                  <button
+                                    key={c._id || c.id}
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectCustomerFromMaster(c._id || c.id || '');
+                                      setIsCustomerDropdownOpen(false);
+                                      setCustomerSearchQuery('');
+                                    }}
+                                    className="w-full text-left p-3 hover:bg-orange-50/70 transition-colors flex items-center justify-between gap-3 cursor-pointer group"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 group-hover:bg-orange-100 group-hover:text-orange-700 shrink-0">
+                                          {c.customerCode}
+                                        </span>
+                                        <span className="text-xs font-bold text-slate-900 group-hover:text-orange-600 truncate">
+                                          {c.companyName}
+                                        </span>
+                                      </div>
+                                      <div className="mt-0.5 flex items-center gap-3 text-[11px] text-slate-500 flex-wrap">
+                                        {c.primaryContact?.name && <span>{c.primaryContact.name}</span>}
+                                        {c.billingAddress?.city && <span>• {c.billingAddress.city}</span>}
+                                        {c.gstin && <span className="font-mono">• {c.gstin}</span>}
+                                      </div>
+                                    </div>
+                                    <ChevronRight size={14} className="text-slate-300 group-hover:text-orange-500 shrink-0" />
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* =============================================================== */}
-                {/* SIMPLIFIED COMMERCIAL PRICING & TAXATION SETUP                   */}
-                {/* =============================================================== */}
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-3 flex-wrap gap-2">
+                {/* CARD 2: MACHINES & LINE ITEMS */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-2">
                     <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-orange-500/15 text-orange-700 border border-orange-300/40 flex items-center justify-center shrink-0">
-                        <IndianRupee size={15} />
+                      <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                        <Layers size={14} />
                       </div>
-                      <div>
-                        <span className="text-xs font-extrabold text-slate-900 tracking-tight block">
-                          Commercial Terms &amp; Taxes
-                        </span>
-                        <span className="text-[10px] text-slate-500 font-medium">
-                          Configure packing, transportation, and GST breakdown
-                        </span>
-                      </div>
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                        Machines &amp; Line Items
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-100 text-slate-600">
+                        {lineItems.length}
+                      </span>
                     </div>
 
-                    {/* Lump-Sum Override Trigger */}
-                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isLumpSumTotal}
-                        onChange={(e) => {
-                          setIsLumpSumTotal(e.target.checked);
-                          if (e.target.checked && lumpSumGrandTotal === 0) {
-                            setLumpSumSubtotal(computedTotals.taxableAmount || computedTotals.subtotal);
-                            setLumpSumTax(computedTotals.tax);
-                            setLumpSumGrandTotal(computedTotals.grandTotal);
-                          }
-                        }}
-                        className="rounded border-slate-300 text-orange-500 focus:ring-orange-500"
-                      />
-                      <span>Manual Lump-Sum Override</span>
-                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleAddLineItem('NUMERIC')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        <span>Add Machine / Item</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddLineItem('EXTRA')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Plus size={14} />
+                        <span>Add Extra</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {isLumpSumTotal ? (
-                    /* Manual Lump-Sum Override Inputs */
-                    <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                          Subtotal (₹)
+                  <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
+                          <th className="py-2.5 px-3 w-10 text-center">#</th>
+                          <th className="py-2.5 px-3 min-w-[260px]">Machine / Description &amp; Specs</th>
+                          <th className="py-2.5 px-2.5 w-24 text-center">HSN</th>
+                          <th className="py-2.5 px-2.5 w-28">Mode</th>
+                          <th className="py-2.5 px-2.5 w-20 text-center">Qty</th>
+                          <th className="py-2.5 px-2.5 w-20 text-center">UOM</th>
+                          <th className="py-2.5 px-2.5 w-32 text-right">Rate (₹)</th>
+                          <th className="py-2.5 px-2.5 w-36 text-right">Total (₹)</th>
+                          <th className="py-2.5 px-2 w-10 text-center"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 align-top">
+                        {lineItems.map((item, idx) => (
+                          <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
+                            <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-400">
+                              {idx + 1}
+                            </td>
+
+                            <td className="py-2.5 px-3 space-y-1.5">
+                              {machineCatalog.length > 0 && item.qtyType === 'NUMERIC' && (
+                                <SmartSelect
+                                  value={item.modelCode}
+                                  onChange={(e) => handleSelectProductForLineItem(item.id, e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                                >
+                                  <option value="">Select from Machine Catalog...</option>
+                                  {machineCatalog.map((m) => (
+                                    <option key={m.modelCode} value={m.modelCode}>
+                                      {m.modelCode} — {m.modelName}
+                                    </option>
+                                  ))}
+                                </SmartSelect>
+                              )}
+
+                              <input
+                                type="text"
+                                required
+                                placeholder="Machine name / description"
+                                value={item.description}
+                                onChange={(e) => handleLineItemChange(item.id, 'description', e.target.value)}
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-orange-500"
+                              />
+
+                              <textarea
+                                rows={2}
+                                placeholder="Sub-specifications (optional)"
+                                value={item.specifications}
+                                onChange={(e) => handleLineItemChange(item.id, 'specifications', e.target.value)}
+                                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:bg-white focus:outline-none focus:border-orange-500"
+                              />
+                            </td>
+
+                            <td className="py-2.5 px-2.5">
+                              <input
+                                type="text"
+                                placeholder="8479"
+                                value={item.hsnCode}
+                                onChange={(e) => handleLineItemChange(item.id, 'hsnCode', e.target.value)}
+                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-800 text-center focus:bg-white focus:outline-none focus:border-orange-500"
+                              />
+                            </td>
+
+                            <td className="py-2.5 px-2.5">
+                              <SmartSelect
+                                value={item.qtyType}
+                                onChange={(e) =>
+                                  handleLineItemChange(item.id, 'qtyType', e.target.value as PoItemQtyType)
+                                }
+                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                              >
+                                <option value="NUMERIC">Numeric</option>
+                                <option value="EXTRA">Extra</option>
+                                <option value="INCLUDED">Included</option>
+                              </SmartSelect>
+                            </td>
+
+                            <td className="py-2.5 px-2.5 text-center">
+                              {item.qtyType === 'NUMERIC' ? (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={item.quantity}
+                                  onChange={(e) => handleLineItemChange(item.id, 'quantity', e.target.value)}
+                                  className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 text-center focus:outline-none focus:border-orange-500"
+                                />
+                              ) : (
+                                <span className="inline-block px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                                  {item.qtyType === 'EXTRA' ? 'Extra' : 'Included'}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-2.5">
+                              <input
+                                type="text"
+                                placeholder={item.qtyType === 'EXTRA' ? '—' : 'No.'}
+                                value={item.uom}
+                                onChange={(e) => handleLineItemChange(item.id, 'uom', e.target.value)}
+                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 text-center focus:bg-white focus:outline-none focus:border-orange-500"
+                              />
+                            </td>
+
+                            <td className="py-2.5 px-2.5">
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={item.qtyType !== 'NUMERIC'}
+                                value={item.unitPrice}
+                                onChange={(e) => handleLineItemChange(item.id, 'unitPrice', e.target.value)}
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-900 text-right disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-orange-500"
+                              />
+                            </td>
+
+                            <td className="py-2.5 px-2.5">
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={item.qtyType !== 'NUMERIC'}
+                                value={item.totalAmount}
+                                onChange={(e) => handleLineItemChange(item.id, 'totalAmount', e.target.value)}
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-orange-700 text-right disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-orange-500"
+                              />
+                            </td>
+
+                            <td className="py-2.5 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveLineItem(item.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                title="Remove row"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* CARD 3: PRICING & GST (8 COLS) + LIVE SUMMARY (4 COLS) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* Left 8 cols: Pricing & Tax Controls */}
+                  <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+                    <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                          <IndianRupee size={14} />
+                        </div>
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                          Pricing &amp; GST
                         </span>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer">
                         <input
-                          type="number"
-                          min={0}
-                          value={lumpSumSubtotal}
+                          type="checkbox"
+                          checked={isLumpSumTotal}
                           onChange={(e) => {
-                            const sub = Number(e.target.value) || 0;
-                            const tax = Math.round((sub * Number(taxRate || 18)) / 100);
-                            setLumpSumSubtotal(sub);
-                            setLumpSumTax(tax);
-                            setLumpSumGrandTotal(sub + tax);
+                            setIsLumpSumTotal(e.target.checked);
+                            if (e.target.checked && lumpSumGrandTotal === 0) {
+                              setLumpSumSubtotal(computedTotals.taxableAmount || computedTotals.subtotal);
+                              setLumpSumTax(computedTotals.tax);
+                              setLumpSumGrandTotal(computedTotals.grandTotal);
+                            }
                           }}
-                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-orange-500"
+                          className="rounded border-slate-300 text-orange-500 focus:ring-orange-500"
                         />
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                          GST Tax (₹)
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={lumpSumTax}
-                          onChange={(e) => {
-                            const tax = Number(e.target.value) || 0;
-                            setLumpSumTax(tax);
-                            setLumpSumGrandTotal(lumpSumSubtotal + tax);
-                          }}
-                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-orange-500"
-                        />
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-orange-800 uppercase block mb-1">
-                          Grand Total (₹)
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={lumpSumGrandTotal}
-                          onChange={(e) => setLumpSumGrandTotal(Number(e.target.value) || 0)}
-                          className="w-full px-3 py-1.5 bg-white border border-orange-300 rounded-xl text-xs font-mono font-black text-orange-700 focus:outline-hidden focus:border-orange-500"
-                        />
-                      </div>
+                        <span>Manual Lump-Sum</span>
+                      </label>
                     </div>
-                  ) : (
-                    /* 3 Simple Setup Cards */
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
-                      {/* CARD 1: PACKING */}
-                      <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3 shadow-2xs">
+
+                    {isLumpSumTotal ? (
+                      <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                         <div>
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-bold text-slate-800">1. Packing &amp; Forwarding</span>
-                            <span className="font-mono text-xs font-bold text-slate-700">
-                              {packingType === 'INCLUDED' ? 'Inclusive' : formatINR(computedTotals.packingAmount)}
-                            </span>
-                          </div>
-
-                          {/* Packing Dropdown */}
-                          <select
-                            value={packingType}
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">Subtotal (₹)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lumpSumSubtotal}
                             onChange={(e) => {
-                              const val = e.target.value as 'INCLUDED' | 'FIXED' | 'PERCENT';
-                              setPackingType(val);
-                              if (val === 'INCLUDED') setPackingValue(0);
-                              else if (val === 'PERCENT' && !packingValue) setPackingValue(2);
-                              else if (val === 'FIXED' && !packingValue) setPackingValue(5000);
+                              const sub = Number(e.target.value) || 0;
+                              const tax = Math.round((sub * Number(taxRate || 18)) / 100);
+                              setLumpSumSubtotal(sub);
+                              setLumpSumTax(tax);
+                              setLumpSumGrandTotal(sub + tax);
                             }}
-                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-hidden focus:border-orange-500 cursor-pointer"
-                          >
-                            <option value="INCLUDED">Inclusive (In Machine Price)</option>
-                            <option value="FIXED">Extra Charges (Fixed ₹)</option>
-                            <option value="PERCENT">Extra Rate (% of Items)</option>
-                          </select>
-
-                          {/* Extra Charges Input */}
-                          {packingType !== 'INCLUDED' && (
-                            <div className="mt-2.5 flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-slate-500 font-medium">
-                                {packingType === 'PERCENT' ? 'Packing Rate (%):' : 'Packing Charges:'}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">GST Tax (₹)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lumpSumTax}
+                            onChange={(e) => {
+                              const tax = Number(e.target.value) || 0;
+                              setLumpSumTax(tax);
+                              setLumpSumGrandTotal(lumpSumSubtotal + tax);
+                            }}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-orange-800 mb-1">Grand Total (₹)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lumpSumGrandTotal}
+                            onChange={(e) => setLumpSumGrandTotal(Number(e.target.value) || 0)}
+                            className="w-full px-3 py-2 bg-white border border-orange-300 rounded-xl text-xs font-mono font-black text-orange-700 focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                        {/* Packing */}
+                        <div className="p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 flex flex-col justify-between gap-2.5">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800">Packing</span>
+                              <span className="font-mono text-[11px] font-bold text-slate-600">
+                                {packingType === 'INCLUDED' ? 'Inclusive' : formatINR(computedTotals.packingAmount)}
                               </span>
-                              <div className="flex items-center gap-1">
-                                {packingType === 'FIXED' && <span className="text-xs text-slate-500 font-bold">₹</span>}
+                            </div>
+                            <SmartSelect
+                              value={packingType}
+                              onChange={(e) => {
+                                const val = e.target.value as 'INCLUDED' | 'FIXED' | 'PERCENT';
+                                setPackingType(val);
+                                if (val === 'INCLUDED') setPackingValue(0);
+                                else if (val === 'PERCENT' && !packingValue) setPackingValue(2);
+                                else if (val === 'FIXED' && !packingValue) setPackingValue(5000);
+                              }}
+                              className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500 cursor-pointer"
+                            >
+                              <option value="INCLUDED">Inclusive</option>
+                              <option value="FIXED">Fixed (₹)</option>
+                              <option value="PERCENT">Percent (%)</option>
+                            </SmartSelect>
+                            {packingType !== 'INCLUDED' && (
+                              <div className="flex items-center gap-1.5">
                                 <input
                                   type="number"
                                   min={0}
                                   step={packingType === 'PERCENT' ? '0.5' : '100'}
                                   value={packingValue}
                                   onChange={(e) => setPackingValue(Number(e.target.value) || 0)}
-                                  className="w-24 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 text-right focus:outline-hidden focus:border-orange-500"
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 text-right focus:outline-none focus:border-orange-500"
                                 />
-                                {packingType === 'PERCENT' && <span className="text-xs text-slate-500 font-bold">%</span>}
+                                <span className="text-xs font-bold text-slate-500">
+                                  {packingType === 'PERCENT' ? '%' : '₹'}
+                                </span>
                               </div>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Small Toggle Button: Add GST or No GST */}
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                          <span className="text-[11px] text-slate-500 font-medium">GST on Packing?</span>
+                            )}
+                          </div>
                           <button
                             type="button"
                             onClick={() => setIsPackingGstApplicable((prev) => !prev)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                              isPackingGstApplicable
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 shadow-2xs'
-                                : 'bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-200'
-                            }`}
+                            className={`w-full py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${isPackingGstApplicable
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
+                              }`}
                           >
-                            <span>{isPackingGstApplicable ? '✓ Add GST' : 'No GST (Exempt)'}</span>
+                            {isPackingGstApplicable ? '✓ GST Applicable' : 'No GST'}
                           </button>
                         </div>
-                      </div>
 
-                      {/* CARD 2: TRANSPORTATION */}
-                      <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3 shadow-2xs">
-                        <div>
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-bold text-slate-800">2. Transportation / Freight</span>
-                            <span className="font-mono text-xs font-bold text-slate-700">
-                              {transportationType === 'BUYER_ACTUALS'
-                                ? 'To Buyer'
-                                : transportationType === 'INCLUDED'
-                                ? 'Inclusive'
-                                : formatINR(computedTotals.transportationAmount)}
-                            </span>
-                          </div>
-
-                          {/* Transportation Dropdown */}
-                          <select
-                            value={transportationType}
-                            onChange={(e) => {
-                              const val = e.target.value as 'BUYER_ACTUALS' | 'INCLUDED' | 'FIXED';
-                              setTransportationType(val);
-                              if (val !== 'FIXED') setTransportationValue(0);
-                              else if (!transportationValue) setTransportationValue(10000);
-                            }}
-                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-hidden focus:border-orange-500 cursor-pointer"
-                          >
-                            <option value="BUYER_ACTUALS">To Buyer / At Actuals (Ex-Works)</option>
-                            <option value="INCLUDED">Inclusive (Borne by Machine House)</option>
-                            <option value="FIXED">Prepaid &amp; Added to PO (Fixed ₹)</option>
-                          </select>
-
-                          {/* Extra Charges Input */}
-                          {transportationType === 'FIXED' && (
-                            <div className="mt-2.5 flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-slate-500 font-medium">Freight Amount:</span>
-                              <div className="flex items-center gap-1">
-                                <span className="text-xs text-slate-500 font-bold">₹</span>
+                        {/* Freight */}
+                        <div className="p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 flex flex-col justify-between gap-2.5">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800">Freight</span>
+                              <span className="font-mono text-[11px] font-bold text-slate-600">
+                                {transportationType === 'BUYER_ACTUALS'
+                                  ? 'To Buyer'
+                                  : transportationType === 'INCLUDED'
+                                    ? 'Inclusive'
+                                    : formatINR(computedTotals.transportationAmount)}
+                              </span>
+                            </div>
+                            <SmartSelect
+                              value={transportationType}
+                              onChange={(e) => {
+                                const val = e.target.value as 'BUYER_ACTUALS' | 'INCLUDED' | 'FIXED';
+                                setTransportationType(val);
+                                if (val !== 'FIXED') setTransportationValue(0);
+                                else if (!transportationValue) setTransportationValue(10000);
+                              }}
+                              className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500 cursor-pointer"
+                            >
+                              <option value="BUYER_ACTUALS">To Buyer (Ex-Works)</option>
+                              <option value="INCLUDED">Inclusive</option>
+                              <option value="FIXED">Fixed (₹)</option>
+                            </SmartSelect>
+                            {transportationType === 'FIXED' && (
+                              <div className="flex items-center gap-1.5">
                                 <input
                                   type="number"
                                   min={0}
                                   value={transportationValue}
                                   onChange={(e) => setTransportationValue(Number(e.target.value) || 0)}
-                                  className="w-28 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-900 text-right focus:outline-hidden focus:border-orange-500"
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 text-right focus:outline-none focus:border-orange-500"
                                 />
+                                <span className="text-xs font-bold text-slate-500">₹</span>
                               </div>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Small Toggle Button: Add GST or No GST */}
-                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                          <span className="text-[11px] text-slate-500 font-medium">GST on Freight?</span>
+                            )}
+                          </div>
                           <button
                             type="button"
                             onClick={() => setIsTransportationGstApplicable((prev) => !prev)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                              isTransportationGstApplicable
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 shadow-2xs'
-                                : 'bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-200'
-                            }`}
+                            className={`w-full py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${isTransportationGstApplicable
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
+                              }`}
                           >
-                            <span>{isTransportationGstApplicable ? '✓ Add GST' : 'No GST (Exempt)'}</span>
+                            {isTransportationGstApplicable ? '✓ GST Applicable' : 'No GST'}
                           </button>
                         </div>
-                      </div>
 
-                      {/* CARD 3: GST (INTRA-STATE vs INTER-STATE) */}
-                      <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-3 shadow-2xs">
-                        <div>
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-bold text-slate-800">3. GST &amp; State Tax Mode</span>
-                            <span className="text-[10px] font-mono font-bold text-orange-700 px-2 py-0.5 rounded-full bg-orange-50 border border-orange-200">
-                              {gstCategory === 'INTRA_STATE' ? 'CGST + SGST' : 'IGST'}
-                            </span>
-                          </div>
-
-                          {/* Intra-State vs Inter-State Segmented Pill Buttons */}
-                          <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-xl gap-1 mb-2.5">
-                            <button
-                              type="button"
-                              onClick={() => setGstCategory('INTRA_STATE')}
-                              className={`py-1.5 px-2 rounded-lg text-xs font-bold transition-all text-center cursor-pointer ${
-                                gstCategory === 'INTRA_STATE'
-                                  ? 'bg-orange-500 text-white shadow-xs'
-                                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                              }`}
-                            >
-                              Intra-State
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setGstCategory('INTER_STATE')}
-                              className={`py-1.5 px-2 rounded-lg text-xs font-bold transition-all text-center cursor-pointer ${
-                                gstCategory === 'INTER_STATE'
-                                  ? 'bg-orange-500 text-white shadow-xs'
-                                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                              }`}
-                            >
-                              Inter-State
-                            </button>
-                          </div>
-
-                          {/* GST Rate & Inclusive/Extra in 1 row */}
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                                GST Rate
+                        {/* GST Mode & Rate */}
+                        <div className="p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 flex flex-col justify-between gap-2.5">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800">GST</span>
+                              <span className="text-[10px] font-mono font-bold text-orange-700 px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200">
+                                {gstCategory === 'INTRA_STATE' ? 'CGST+SGST' : 'IGST'}
                               </span>
-                              <select
+                            </div>
+                            <div className="grid grid-cols-2 p-0.5 bg-slate-200/70 rounded-lg gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setGstCategory('INTRA_STATE')}
+                                className={`py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${gstCategory === 'INTRA_STATE'
+                                  ? 'bg-orange-500 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                              >
+                                Intra
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setGstCategory('INTER_STATE')}
+                                className={`py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${gstCategory === 'INTER_STATE'
+                                  ? 'bg-orange-500 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                              >
+                                Inter
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <SmartSelect
                                 value={taxRate}
                                 onChange={(e) => setTaxRate(Number(e.target.value) || 0)}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-hidden focus:border-orange-500 cursor-pointer"
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-800 focus:outline-none focus:border-orange-500 cursor-pointer"
                               >
-                                <option value={18}>18% (Standard)</option>
+                                <option value={18}>18%</option>
                                 <option value={12}>12%</option>
                                 <option value={5}>5%</option>
                                 <option value={28}>28%</option>
-                                <option value={0}>0% (Zero)</option>
-                              </select>
-                            </div>
-
-                            <div>
-                              <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                                Calculation
-                              </span>
-                              <select
+                                <option value={0}>0%</option>
+                              </SmartSelect>
+                              <SmartSelect
                                 value={isGstIncluded ? 'INCLUDED' : 'EXTRA'}
                                 onChange={(e) => setIsGstIncluded(e.target.value === 'INCLUDED')}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-hidden focus:border-orange-500 cursor-pointer"
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:border-orange-500 cursor-pointer"
                               >
-                                <option value="EXTRA">GST Extra (+)</option>
-                                <option value="INCLUDED">GST Included</option>
-                              </select>
+                                <option value="EXTRA">Extra</option>
+                                <option value="INCLUDED">Incl.</option>
+                              </SmartSelect>
                             </div>
                           </div>
                         </div>
-
-                        <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-600 font-medium">
-                          {gstCategory === 'INTRA_STATE' ? (
-                            <span>
-                              Split: CGST ({(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%) + SGST ({(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%)
-                            </span>
-                          ) : (
-                            <span>Single Tax: IGST ({taxRate}%)</span>
-                          )}
-                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
-                  {/* Clean, Simple Summary Slip */}
-                  <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-3">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs border-b border-slate-100 pb-3">
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Items Subtotal</span>
-                        <span className="font-mono font-bold text-slate-900 block mt-0.5">
+                  {/* Right 4 cols: Live Financial Summary Slip */}
+                  <div className="lg:col-span-4 bg-orange-50/60 border border-orange-200 rounded-2xl p-4 sm:p-5 flex flex-col justify-between space-y-2.5 text-xs">
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Items Subtotal</span>
+                        <span className="font-mono font-bold text-slate-900">
                           {formatINR(computedTotals.itemsSubtotal)}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Packing Charges</span>
-                        <span className="font-mono font-bold text-slate-700 block mt-0.5">
-                          {packingType === 'INCLUDED' ? 'Inclusive' : formatINR(computedTotals.packingAmount)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Transportation</span>
-                        <span className="font-mono font-bold text-slate-700 block mt-0.5">
-                          {transportationType === 'BUYER_ACTUALS'
-                            ? 'To Buyer'
-                            : transportationType === 'INCLUDED'
-                            ? 'Inclusive'
-                            : formatINR(computedTotals.transportationAmount)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Taxable Total</span>
-                        <span className="font-mono font-bold text-slate-900 block mt-0.5">
+                      {computedTotals.packingAmount > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Packing</span>
+                          <span className="font-mono font-bold text-slate-800">
+                            {formatINR(computedTotals.packingAmount)}
+                          </span>
+                        </div>
+                      )}
+                      {computedTotals.transportationAmount > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Freight</span>
+                          <span className="font-mono font-bold text-slate-800">
+                            {formatINR(computedTotals.transportationAmount)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-700 pt-1.5 border-t border-orange-200/70">
+                        <span className="font-semibold">Taxable Value</span>
+                        <span className="font-mono font-bold text-slate-900">
                           {formatINR(computedTotals.taxableAmount)}
                         </span>
                       </div>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-0.5">
-                      {/* Taxes Breakdown */}
-                      <div className="flex items-center gap-4 flex-wrap text-xs">
-                        <span className="text-[11px] font-bold text-slate-600">Tax Breakdown:</span>
-                        {gstCategory === 'INTRA_STATE' ? (
-                          <>
-                            <div className="bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-                              <span className="text-amber-800 font-medium">CGST ({(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%): </span>
-                              <span className="font-mono font-bold text-amber-950">{formatINR(computedTotals.cgstAmount)}</span>
-                            </div>
-                            <div className="bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-                              <span className="text-amber-800 font-medium">SGST ({(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%): </span>
-                              <span className="font-mono font-bold text-amber-950">{formatINR(computedTotals.sgstAmount)}</span>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
-                            <span className="text-amber-800 font-medium">IGST ({taxRate}%): </span>
-                            <span className="font-mono font-bold text-amber-950">{formatINR(computedTotals.igstAmount)}</span>
+                      {gstCategory === 'INTRA_STATE' ? (
+                        <>
+                          <div className="flex justify-between text-slate-600">
+                            <span>CGST ({(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%)</span>
+                            <span className="font-mono font-semibold text-slate-800">
+                              {formatINR(computedTotals.cgstAmount)}
+                            </span>
                           </div>
-                        )}
-                        <span className="text-slate-500 font-mono text-[11px]">
-                          (Total Tax: {formatINR(computedTotals.tax)})
-                        </span>
-                      </div>
-
-                      {/* Full Grand Total Card */}
-                      <div className="flex items-center gap-2.5 self-end sm:self-auto">
-                        <span className="text-xs font-extrabold text-orange-950 uppercase">Full Total:</span>
-                        <div className="px-3.5 py-1.5 rounded-xl bg-orange-500 text-white font-mono font-black text-sm sm:text-base shadow-xs">
-                          {formatINR(computedTotals.grandTotal)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Customer PO Dual Attachments: PDF Document & Photos */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {/* 1. PDF Document Upload & Controls Card */}
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
-                          <FileText size={16} />
-                        </div>
-                        <div>
-                          <span className="text-xs font-bold text-slate-800 block">
-                            Customer PO Document (PDF)
-                          </span>
-                          <span className="text-[11px] text-slate-500 font-medium">
-                            Official client purchase order copy
+                          <div className="flex justify-between text-slate-600">
+                            <span>SGST ({(taxRate / 2).toFixed(1).replace(/\.0$/, '')}%)</span>
+                            <span className="font-mono font-semibold text-slate-800">
+                              {formatINR(computedTotals.sgstAmount)}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex justify-between text-slate-600">
+                          <span>IGST ({taxRate}%)</span>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {formatINR(computedTotals.igstAmount)}
                           </span>
                         </div>
-                      </div>
-                      {(selectedPdfFile || pdfPreviewUrl) && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          PDF Attached
-                        </span>
                       )}
                     </div>
 
+                    <div className="pt-2.5 border-t-2 border-orange-300 flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-orange-950 uppercase">Grand Total</span>
+                      <span className="text-base font-mono font-black text-orange-700">
+                        {formatINR(computedTotals.grandTotal)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* CARD 4: COMPACT 3-COLUMN BOTTOM STRIP (PO PDF + PHOTOS + NOTES) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* PO PDF (4 cols) */}
+                  <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col justify-between gap-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <FileText size={14} className="text-orange-500" />
+                        <span className="text-xs font-extrabold text-slate-900">PO PDF</span>
+                      </div>
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold transition-all cursor-pointer">
+                        <Upload size={12} />
+                        <span>{selectedPdfFile || pdfPreviewUrl ? 'Change' : 'Upload'}</span>
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf"
+                          onChange={handlePdfFileChange}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
                     {selectedPdfFile || pdfPreviewUrl ? (
-                      <div className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-3 mb-3">
+                      <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="px-2 py-1 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-extrabold shrink-0 font-mono">
+                          <span className="px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-mono font-extrabold shrink-0">
                             PDF
                           </span>
                           <span className="text-xs font-semibold text-slate-800 truncate">
-                            {selectedPdfFile ? selectedPdfFile.name : 'Attached_Customer_PO.pdf'}
+                            {selectedPdfFile ? selectedPdfFile.name : 'Customer_PO.pdf'}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={() =>
@@ -3395,13 +3633,13 @@ export default function CustomerPoTab() {
                                 isOpen: true,
                                 type: 'pdf',
                                 url: pdfPreviewUrl || (selectedPdfFile ? URL.createObjectURL(selectedPdfFile) : ''),
-                                title: selectedPdfFile?.name || `PO Document - ${poNumber || 'New PO'}`
+                                title: selectedPdfFile?.name || `PO - ${poNumber || 'Document'}`
                               })
                             }
-                            className="p-1.5 rounded-lg text-slate-600 hover:text-orange-600 hover:bg-orange-50 transition-colors cursor-pointer border border-slate-200"
+                            className="p-1 rounded-lg text-slate-600 hover:text-orange-600 hover:bg-orange-50 cursor-pointer"
                             title="Preview PDF"
                           >
-                            <Eye size={14} />
+                            <Eye size={13} />
                           </button>
                           <button
                             type="button"
@@ -3411,10 +3649,10 @@ export default function CustomerPoTab() {
                                 selectedPdfFile?.name || `Customer_PO_${poNumber || 'Document'}.pdf`
                               )
                             }
-                            className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer border border-slate-200"
+                            className="p-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-200 cursor-pointer"
                             title="Download PDF"
                           >
-                            <Download size={14} />
+                            <Download size={13} />
                           </button>
                           <button
                             type="button"
@@ -3423,56 +3661,32 @@ export default function CustomerPoTab() {
                               setPdfPreviewUrl('');
                               setPastedPdfUrl('');
                             }}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer border border-slate-200"
+                            className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                             title="Remove PDF"
                           >
-                            <Trash2 size={14} />
+                            <Trash2 size={13} />
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="p-4 border-2 border-dashed border-slate-200 rounded-xl bg-white/50 text-center mb-3">
-                        <span className="text-xs text-slate-500 font-medium block">
-                          No PDF attached yet. Upload the official PO copy.
-                        </span>
+                      <div className="py-3 text-center text-[11px] text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+                        No PDF attached
                       </div>
                     )}
                   </div>
 
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-end">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:border-orange-300 hover:bg-white text-slate-700 hover:text-orange-600 text-xs font-bold transition-colors cursor-pointer shadow-2xs">
-                      <Upload size={14} />
-                      <span>{selectedPdfFile || pdfPreviewUrl ? 'Change PDF' : 'Upload PO PDF'}</span>
-                      <input
-                        type="file"
-                        accept=".pdf,application/pdf"
-                        onChange={handlePdfFileChange}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                {/* 2. Photo Attachments Gallery Card */}
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
-                          <ImageIcon size={16} />
-                        </div>
-                        <div>
-                          <span className="text-xs font-bold text-slate-800 block">
-                            PO & Machine Photos (Images)
-                          </span>
-                          <span className="text-[11px] text-slate-500 font-medium">
-                            Component, site or machine specification photos
-                          </span>
-                        </div>
+                  {/* Photos (4 cols) */}
+                  <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col justify-between gap-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <ImageIcon size={14} className="text-orange-500" />
+                        <span className="text-xs font-extrabold text-slate-900">
+                          Photos {photos.length > 0 ? `(${photos.length})` : ''}
+                        </span>
                       </div>
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-orange-50 border border-slate-200 hover:border-orange-300 text-slate-700 hover:text-orange-600 text-xs font-bold transition-colors cursor-pointer shadow-2xs">
-                        <Upload size={13} />
-                        <span>Add Photos</span>
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold transition-all cursor-pointer">
+                        <Upload size={12} />
+                        <span>Add</span>
                         <input
                           type="file"
                           accept="image/*"
@@ -3484,19 +3698,14 @@ export default function CustomerPoTab() {
                     </div>
 
                     {photos.length > 0 ? (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 max-h-40 overflow-y-auto p-1 bg-white border border-slate-200 rounded-xl">
+                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                         {photos.map((pUrl, idx) => (
                           <div
                             key={idx}
-                            className="group relative rounded-lg overflow-hidden border border-slate-200 bg-slate-100 aspect-square"
+                            className="group relative w-12 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0"
                           >
-                            <img
-                              src={pUrl}
-                              alt={`Photo ${idx + 1}`}
-                              className="w-full h-full object-cover transition-transform duration-150 group-hover:scale-105"
-                            />
-                            {/* Hover Controls */}
-                            <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
+                            <img src={pUrl} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                            <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-0.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -3504,71 +3713,69 @@ export default function CustomerPoTab() {
                                     isOpen: true,
                                     type: 'image',
                                     url: pUrl,
-                                    title: `PO Attachment Photo ${idx + 1}`,
+                                    title: `Photo ${idx + 1}`,
                                     galleryImages: photos,
                                     currentGalleryIndex: idx
                                   })
                                 }
-                                className="p-1 rounded bg-white/90 hover:bg-white text-slate-900 transition-colors cursor-pointer shadow-xs"
-                                title="Preview Photo"
+                                className="p-0.5 rounded bg-white text-slate-900 cursor-pointer"
                               >
-                                <Eye size={12} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleDownloadFile(pUrl, `PO_${poNumber || 'Attachment'}_Photo_${idx + 1}.jpg`)
-                                }
-                                className="p-1 rounded bg-white/90 hover:bg-white text-slate-900 transition-colors cursor-pointer shadow-xs"
-                                title="Download Photo"
-                              >
-                                <Download size={12} />
+                                <Eye size={10} />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleRemovePhoto(idx)}
-                                className="p-1 rounded bg-white/90 hover:bg-red-50 text-red-600 transition-colors cursor-pointer shadow-xs"
-                                title="Delete Photo"
+                                className="p-0.5 rounded bg-white text-red-600 cursor-pointer"
                               >
-                                <Trash2 size={12} />
+                                <X size={10} />
                               </button>
                             </div>
                           </div>
                         ))}
                       </div>
                     ) : (
-                      <div className="p-4 border-2 border-dashed border-slate-200 rounded-xl bg-white/50 text-center mb-3">
-                        <span className="text-xs text-slate-500 font-medium block">
-                          No photos attached. Click 'Add Photos' to upload images (JPG, PNG, WebP).
-                        </span>
+                      <div className="py-3 text-center text-[11px] text-slate-400 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+                        No photos attached
                       </div>
                     )}
                   </div>
 
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-                    <span>{photos.length} photo(s) selected</span>
-                    {photos.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPhotos([]);
-                          setSelectedPhotoFiles([]);
-                        }}
-                        className="text-red-500 hover:text-red-700 font-semibold cursor-pointer"
-                      >
-                        Clear All Photos
-                      </button>
-                    )}
+                  {/* Notes (4 cols) */}
+                  <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col gap-2">
+                    <span className="text-xs font-extrabold text-slate-900">Remarks / Notes</span>
+                    <textarea
+                      rows={2}
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Optional PO notes..."
+                      className="w-full flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-orange-500 transition-colors resize-none"
+                    />
                   </div>
                 </div>
               </div>
 
-              {/* Modal Footer */}
-              <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
-                <div className="text-xs text-slate-600 font-medium">
-                  Contract Total:{' '}
-                  <span className="font-mono font-black text-slate-900">
-                    {formatINR(computedTotals.grandTotal)}
+              {/* Sticky Bottom Action Footer */}
+              <div className="bg-white border-t border-slate-200 px-5 sm:px-6 py-3.5 shrink-0 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-center gap-3 text-xs text-slate-600">
+                  <span>
+                    Items:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {formatINR(computedTotals.itemsSubtotal)}
+                    </strong>
+                  </span>
+                  <span className="text-slate-300">•</span>
+                  <span>
+                    Tax:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {formatINR(computedTotals.tax)}
+                    </strong>
+                  </span>
+                  <span className="text-slate-300">•</span>
+                  <span>
+                    Total:{' '}
+                    <strong className="font-mono text-orange-700 font-black text-sm">
+                      {formatINR(computedTotals.grandTotal)}
+                    </strong>
                   </span>
                 </div>
 
@@ -3576,24 +3783,24 @@ export default function CustomerPoTab() {
                   <button
                     type="button"
                     onClick={() => setIsFormModalOpen(false)}
-                    className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-bold transition-colors cursor-pointer"
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isCreatingPo || isUpdatingPo || isUploadingS3}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     {isCreatingPo || isUpdatingPo || isUploadingS3 ? (
                       <>
                         <Loader2 size={14} className="animate-spin" />
-                        <span>Saving Purchase Order...</span>
+                        <span>Saving...</span>
                       </>
                     ) : (
                       <>
                         <CheckCircle2 size={15} />
-                        <span>{editingPoId ? 'Update Purchase Order' : 'Save Purchase Order'}</span>
+                        <span>{editingPoId ? 'Update Customer PO' : 'Save Customer PO'}</span>
                       </>
                     )}
                   </button>
@@ -3668,8 +3875,8 @@ export default function CustomerPoTab() {
                   <span className="font-mono font-extrabold text-orange-600 text-sm">
                     {formatINR(
                       generateOaTargetPo.totalAmount?.baseAmountINR ??
-                        generateOaTargetPo.totalAmount?.amount ??
-                        0
+                      generateOaTargetPo.totalAmount?.amount ??
+                      0
                     )}
                   </span>
                 </div>
@@ -3744,8 +3951,8 @@ export default function CustomerPoTab() {
                     Total:{' '}
                     {formatINR(
                       generateOaTargetPo.totalAmount?.baseAmountINR ??
-                        generateOaTargetPo.totalAmount?.amount ??
-                        0
+                      generateOaTargetPo.totalAmount?.amount ??
+                      0
                     )}
                   </span>
                 </div>
@@ -3914,6 +4121,30 @@ export default function CustomerPoTab() {
                   </button>
                 )}
 
+                {/* Company Info Source Toggle: Latest Master vs Original Snapshot */}
+                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setOaPdfCompanyMode('LATEST')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${oaPdfCompanyMode === 'LATEST'
+                      ? 'bg-orange-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                  >
+                    Latest Company Info
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOaPdfCompanyMode('SNAPSHOT')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${oaPdfCompanyMode === 'SNAPSHOT'
+                      ? 'bg-orange-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                  >
+                    Original Snapshot
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => handlePrintOrderAcceptance(selectedPoForOa)}
@@ -3967,12 +4198,10 @@ export default function CustomerPoTab() {
                       )}&body=${encodeURIComponent(
                         `Dear ${selectedPoForOa.customerName || selectedPoForOa.companyName},\n\nGreetings from Machine House - Winding Technologies!\n\nWe thank you for your valued Purchase Order No. ${selectedPoForOa.poNumber} dated ${formatDateDDMMYYYY(
                           selectedPoForOa.poDate
-                        )}.\nPlease find attached our official Order Acceptance (${
-                          selectedPoForOa.orderAcceptanceNumber || ''
+                        )}.\nPlease find attached our official Order Acceptance (${selectedPoForOa.orderAcceptanceNumber || ''
                         }) dated ${formatDateDDMMYYYY(
                           selectedPoForOa.orderAcceptanceDate || selectedPoForOa.poDate
-                        )}.\n\nFor Machine House Technologies\n${
-                          selectedPoForOa.signatory?.signatoryName || 'Roshan M P'
+                        )}.\n\nFor Machine House Technologies\n${selectedPoForOa.signatory?.signatoryName || 'Roshan M P'
                         }\n${selectedPoForOa.signatory?.signatoryPhone || '9845444962'}`
                       )}`}
                       onClick={() => handleUpdateOaStatus(selectedPoForOa, 'OA_SENT', sendOaEmailInput)}
@@ -4007,13 +4236,30 @@ export default function CustomerPoTab() {
                 className="oa-print-page oa-page-break max-w-4xl mx-auto bg-white border border-slate-400 rounded-xl shadow-md overflow-hidden flex flex-col justify-between min-h-[820px] print:shadow-none print:rounded-none print:border-slate-500 print:w-full print:max-w-none"
               >
                 <div>
-                  {/* Brand Nameplate Row */}
-                  <div className="p-4 sm:px-6 flex items-center justify-between border-b border-slate-200">
-                    <img
-                      src="/branding/mh_logo_plate.png"
-                      alt="Machine House Winding Technologies"
-                      className="h-14 object-contain"
-                    />
+                  {/* Brand Nameplate Row (Live CRM > Masters > Company Info) */}
+                  <div className="p-4 sm:px-6 flex items-center justify-between gap-4 border-b border-slate-200">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={resolvedOaCompany.headerLogoUrl}
+                        alt={resolvedOaCompany.companyName}
+                        className="h-14 max-w-[220px] object-contain"
+                      />
+                      <div>
+                        <div className="text-sm sm:text-base font-black text-slate-950 uppercase tracking-tight">
+                          {resolvedOaCompany.companyName}
+                        </div>
+                        {resolvedOaCompany.tagline && (
+                          <div className="text-[11px] font-bold text-orange-600 uppercase tracking-wider">
+                            {resolvedOaCompany.tagline}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right text-[10px] font-mono text-slate-600 space-y-0.5 hidden sm:block">
+                      {resolvedOaCompany.gstin && <div className="font-bold text-slate-800">GSTIN: {resolvedOaCompany.gstin}</div>}
+                      {resolvedOaCompany.pan && <div>PAN: {resolvedOaCompany.pan}</div>}
+                      {resolvedOaCompany.phone && <div>{resolvedOaCompany.phone}</div>}
+                    </div>
                   </div>
 
                   {/* Orange Banner: ORDER ACCEPTANCE */}
@@ -4167,9 +4413,9 @@ export default function CustomerPoTab() {
                           <td className="border border-slate-500 py-2 px-3 text-right font-mono text-slate-950">
                             {formatINR(
                               selectedPoForOa.totalAmount?.baseAmountINR ??
-                                selectedPoForOa.totalAmount?.amount ??
-                                selectedPoForOa.totalAmountINR ??
-                                0
+                              selectedPoForOa.totalAmount?.amount ??
+                              selectedPoForOa.totalAmountINR ??
+                              0
                             )}
                           </td>
                         </tr>
@@ -4210,16 +4456,16 @@ export default function CustomerPoTab() {
                   }}
                 >
                   <div className="whitespace-pre-line">
-                    {selectedPoForOa.signatory?.companyAddress || DEFAULT_OA_SIGNATORY.companyAddress}
+                    {resolvedOaCompany.worksAddress || '—'}
                   </div>
                   <div className="text-left sm:text-right space-y-0.5 shrink-0">
-                    <div>{selectedPoForOa.signatory?.companyPhone || DEFAULT_OA_SIGNATORY.companyPhone}</div>
-                    <div className="underline">
-                      {selectedPoForOa.signatory?.companyEmail || DEFAULT_OA_SIGNATORY.companyEmail}
-                    </div>
-                    <div className="underline">
-                      {selectedPoForOa.signatory?.companyWebsite || DEFAULT_OA_SIGNATORY.companyWebsite}
-                    </div>
+                    {resolvedOaCompany.phone && <div>{resolvedOaCompany.phone}</div>}
+                    {resolvedOaCompany.email && (
+                      <div className="underline">{resolvedOaCompany.email}</div>
+                    )}
+                    {resolvedOaCompany.website && (
+                      <div className="underline">{resolvedOaCompany.website}</div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4231,13 +4477,30 @@ export default function CustomerPoTab() {
                 className="oa-print-page max-w-4xl mx-auto bg-white border border-slate-400 rounded-xl shadow-md overflow-hidden flex flex-col justify-between min-h-[820px] print:shadow-none print:rounded-none print:border-slate-500 print:w-full print:max-w-none"
               >
                 <div>
-                  {/* Brand Nameplate Row */}
-                  <div className="p-4 sm:px-6 flex items-center justify-between border-b border-slate-200">
-                    <img
-                      src="/branding/mh_logo_plate.png"
-                      alt="Machine House Winding Technologies"
-                      className="h-14 object-contain"
-                    />
+                  {/* Brand Nameplate Row (Live CRM > Masters > Company Info) */}
+                  <div className="p-4 sm:px-6 flex items-center justify-between gap-4 border-b border-slate-200">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={resolvedOaCompany.headerLogoUrl}
+                        alt={resolvedOaCompany.companyName}
+                        className="h-14 max-w-[220px] object-contain"
+                      />
+                      <div>
+                        <div className="text-sm sm:text-base font-black text-slate-950 uppercase tracking-tight">
+                          {resolvedOaCompany.companyName}
+                        </div>
+                        {resolvedOaCompany.tagline && (
+                          <div className="text-[11px] font-bold text-orange-600 uppercase tracking-wider">
+                            {resolvedOaCompany.tagline}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right text-[10px] font-mono text-slate-600 space-y-0.5 hidden sm:block">
+                      {resolvedOaCompany.gstin && <div className="font-bold text-slate-800">GSTIN: {resolvedOaCompany.gstin}</div>}
+                      {resolvedOaCompany.pan && <div>PAN: {resolvedOaCompany.pan}</div>}
+                      {resolvedOaCompany.phone && <div>{resolvedOaCompany.phone}</div>}
+                    </div>
                   </div>
 
                   {/* Orange Banner: TECHNICAL SPECIFICATION */}
@@ -4375,41 +4638,50 @@ export default function CustomerPoTab() {
                         <tbody>
                           <tr>
                             <td className="py-1 w-48 font-bold">Account Name</td>
-                            <td className="py-1 font-extrabold">
-                              {selectedPoForOa.bankDetails?.accountName ||
-                                DEFAULT_OA_BANK.accountName}
-                            </td>
+                            <td className="py-1 font-extrabold">{resolvedOaCompany.companyName}</td>
                           </tr>
-                          <tr>
-                            <td className="py-1 font-bold">Bank Name</td>
-                            <td className="py-1 font-extrabold">
-                              {selectedPoForOa.bankDetails?.bankName || DEFAULT_OA_BANK.bankName}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 font-bold">Branch</td>
-                            <td className="py-1 font-extrabold">
-                              {selectedPoForOa.bankDetails?.branch || DEFAULT_OA_BANK.branch}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 font-bold">Account No.</td>
-                            <td className="py-1 font-mono font-extrabold">
-                              {selectedPoForOa.bankDetails?.accountNo || DEFAULT_OA_BANK.accountNo}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 font-bold">IFSC Code</td>
-                            <td className="py-1 font-mono font-extrabold">
-                              {selectedPoForOa.bankDetails?.ifscCode || DEFAULT_OA_BANK.ifscCode}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td className="py-1 font-bold">GST No.</td>
-                            <td className="py-1 font-mono font-extrabold">
-                              {selectedPoForOa.bankDetails?.gstNo || DEFAULT_OA_BANK.gstNo}
-                            </td>
-                          </tr>
+                          {resolvedOaCompany.bankName && (
+                            <tr>
+                              <td className="py-1 font-bold">Bank Name</td>
+                              <td className="py-1 font-extrabold">{resolvedOaCompany.bankName}</td>
+                            </tr>
+                          )}
+                          {resolvedOaCompany.bankBranch && (
+                            <tr>
+                              <td className="py-1 font-bold">Branch</td>
+                              <td className="py-1 font-extrabold">{resolvedOaCompany.bankBranch}</td>
+                            </tr>
+                          )}
+                          {resolvedOaCompany.accountNumber && (
+                            <tr>
+                              <td className="py-1 font-bold">Account No.</td>
+                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.accountNumber}</td>
+                            </tr>
+                          )}
+                          {resolvedOaCompany.ifscCode && (
+                            <tr>
+                              <td className="py-1 font-bold">IFSC Code</td>
+                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.ifscCode}</td>
+                            </tr>
+                          )}
+                          {resolvedOaCompany.swiftCode && (
+                            <tr>
+                              <td className="py-1 font-bold">SWIFT Code</td>
+                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.swiftCode}</td>
+                            </tr>
+                          )}
+                          {resolvedOaCompany.gstin && (
+                            <tr>
+                              <td className="py-1 font-bold">GST No.</td>
+                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.gstin}</td>
+                            </tr>
+                          )}
+                          {resolvedOaCompany.pan && (
+                            <tr>
+                              <td className="py-1 font-bold">PAN No.</td>
+                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.pan}</td>
+                            </tr>
+                          )}
                         </tbody>
                       </table>
                     </div>
@@ -4418,19 +4690,15 @@ export default function CustomerPoTab() {
                     <div className="mt-6 pl-4 space-y-4 text-xs text-slate-900">
                       <div>
                         <div>For</div>
-                        <div className="font-bold">
-                          {selectedPoForOa.signatory?.forCompany || DEFAULT_OA_SIGNATORY.forCompany}
-                        </div>
+                        <div className="font-bold">{resolvedOaCompany.companyName}</div>
                       </div>
                       <div className="pt-2">
                         <div className="font-bold">
-                          {selectedPoForOa.signatory?.signatoryName ||
-                            DEFAULT_OA_SIGNATORY.signatoryName}
+                          {resolvedOaCompany.authorizedSignatory || 'Authorized Signatory'}
                         </div>
-                        <div className="font-mono">
-                          {selectedPoForOa.signatory?.signatoryPhone ||
-                            DEFAULT_OA_SIGNATORY.signatoryPhone}
-                        </div>
+                        {resolvedOaCompany.signatoryPhone && (
+                          <div className="font-mono">{resolvedOaCompany.signatoryPhone}</div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -4447,16 +4715,16 @@ export default function CustomerPoTab() {
                   }}
                 >
                   <div className="whitespace-pre-line">
-                    {selectedPoForOa.signatory?.companyAddress || DEFAULT_OA_SIGNATORY.companyAddress}
+                    {resolvedOaCompany.worksAddress || '—'}
                   </div>
                   <div className="text-left sm:text-right space-y-0.5 shrink-0">
-                    <div>{selectedPoForOa.signatory?.companyPhone || DEFAULT_OA_SIGNATORY.companyPhone}</div>
-                    <div className="underline">
-                      {selectedPoForOa.signatory?.companyEmail || DEFAULT_OA_SIGNATORY.companyEmail}
-                    </div>
-                    <div className="underline">
-                      {selectedPoForOa.signatory?.companyWebsite || DEFAULT_OA_SIGNATORY.companyWebsite}
-                    </div>
+                    {resolvedOaCompany.phone && <div>{resolvedOaCompany.phone}</div>}
+                    {resolvedOaCompany.email && (
+                      <div className="underline">{resolvedOaCompany.email}</div>
+                    )}
+                    {resolvedOaCompany.website && (
+                      <div className="underline">{resolvedOaCompany.website}</div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4490,9 +4758,9 @@ export default function CustomerPoTab() {
                     <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                       {selectedPoForOa.createdAt
                         ? new Date(selectedPoForOa.createdAt).toLocaleString('en-IN', {
-                            dateStyle: 'medium',
-                            timeStyle: 'short'
-                          })
+                          dateStyle: 'medium',
+                          timeStyle: 'short'
+                        })
                         : '—'}
                     </span>
                   </div>
@@ -4529,9 +4797,9 @@ export default function CustomerPoTab() {
                     <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                       {selectedPoForOa.updatedAt
                         ? new Date(selectedPoForOa.updatedAt).toLocaleString('en-IN', {
-                            dateStyle: 'medium',
-                            timeStyle: 'short'
-                          })
+                          dateStyle: 'medium',
+                          timeStyle: 'short'
+                        })
                         : '—'}
                     </span>
                   </div>
@@ -4728,11 +4996,10 @@ export default function CustomerPoTab() {
                           title: `PO Attachment Photo ${i + 1}`
                         })
                       }
-                      className={`w-14 h-14 rounded-lg overflow-hidden border-2 transition-all shrink-0 cursor-pointer ${
-                        mediaViewerModal.currentGalleryIndex === i
-                          ? 'border-orange-500 ring-2 ring-orange-500/30 scale-105'
-                          : 'border-slate-200 hover:border-slate-400 opacity-70 hover:opacity-100'
-                      }`}
+                      className={`w-14 h-14 rounded-lg overflow-hidden border-2 transition-all shrink-0 cursor-pointer ${mediaViewerModal.currentGalleryIndex === i
+                        ? 'border-orange-500 ring-2 ring-orange-500/30 scale-105'
+                        : 'border-slate-200 hover:border-slate-400 opacity-70 hover:opacity-100'
+                        }`}
                     >
                       <img src={imgUrl} alt={`Thumb ${i + 1}`} className="w-full h-full object-cover" />
                     </button>
@@ -4759,13 +5026,12 @@ export default function CustomerPoTab() {
       {/* Floating Toast */}
       {toastMessage && (
         <div
-          className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl text-xs font-semibold animate-in fade-in slide-in-from-bottom-2 duration-200 border ${
-            toastType === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : toastType === 'error'
+          className={`fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-2xl text-xs font-semibold animate-in fade-in slide-in-from-bottom-2 duration-200 border ${toastType === 'success'
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            : toastType === 'error'
               ? 'bg-red-50 text-red-800 border-red-200'
               : 'bg-slate-900 text-white border-slate-800'
-          }`}
+            }`}
         >
           {toastType === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />

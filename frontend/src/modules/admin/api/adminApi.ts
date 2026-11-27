@@ -92,6 +92,24 @@ export const adminApi = apiSlice.injectEndpoints({
         params
       }),
       providesTags: ['AuditLog']
+    }),
+
+    getModuleGovernance: builder.query<any, string>({
+      query: (moduleKey) => `/admin/governance/${moduleKey}`,
+      providesTags: (result, error, moduleKey) => [{ type: 'Governance' as const, id: moduleKey }]
+    }),
+
+    updateModuleGovernance: builder.mutation<any, { moduleKey: string; data: any }>({
+      query: ({ moduleKey, data }) => ({
+        url: `/admin/governance/${moduleKey}`,
+        method: 'PUT',
+        body: data
+      }),
+      invalidatesTags: (result, error, { moduleKey }) => [
+        { type: 'Governance' as const, id: moduleKey },
+        'StoreMaster',
+        'CrmMaster'
+      ]
     })
   })
 });
@@ -109,5 +127,7 @@ export const {
   useGetActiveSessionsQuery,
   useTerminateSessionMutation,
   useSendHeartbeatMutation,
-  useGetAuditLogsQuery
+  useGetAuditLogsQuery,
+  useGetModuleGovernanceQuery,
+  useUpdateModuleGovernanceMutation
 } = adminApi;

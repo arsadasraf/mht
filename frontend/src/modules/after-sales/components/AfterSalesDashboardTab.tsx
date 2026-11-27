@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import { useGetAfterSalesSubStagesQuery, useGetAfterSalesTeamQuery, useGetServiceTicketsQuery } from '../api/afterSalesApi';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function AfterSalesDashboardTab() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -262,7 +263,7 @@ export default function AfterSalesDashboardTab() {
             <span>{new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
           </div>
 
-          <select
+          <SmartSelect
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="px-3 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -272,7 +273,7 @@ export default function AfterSalesDashboardTab() {
             <option value="On Hold">On Hold</option>
             <option value="Under Warranty">Under Warranty</option>
             <option value="Delayed">Delayed</option>
-          </select>
+          </SmartSelect>
         </div>
       </div>
 

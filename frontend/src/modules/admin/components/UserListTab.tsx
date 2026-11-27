@@ -39,6 +39,7 @@ import {
 } from '../api/adminApi';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 const DEPARTMENTS = [
   { id: 'ADMIN', label: 'Admin & Governance' },
@@ -267,7 +268,7 @@ export default function UserListTab() {
             />
           </div>
 
-          <select
+          <SmartSelect
             value={departmentFilter}
             onChange={(e) => setDepartmentFilter(e.target.value)}
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700"
@@ -278,9 +279,9 @@ export default function UserListTab() {
                 {d.label}
               </option>
             ))}
-          </select>
+          </SmartSelect>
 
-          <select
+          <SmartSelect
             value={locationFilter}
             onChange={(e) => setLocationFilter(e.target.value)}
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700"
@@ -291,7 +292,7 @@ export default function UserListTab() {
                 {loc}
               </option>
             ))}
-          </select>
+          </SmartSelect>
         </div>
 
         <button
@@ -626,7 +627,7 @@ export default function UserListTab() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Assigned Role *</label>
-                  <select
+                  <SmartSelect
                     required
                     value={formData.role}
                     onChange={(e) => setFormData({ ...formData, role: e.target.value })}
@@ -637,12 +638,12 @@ export default function UserListTab() {
                         {r.name}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Department *</label>
-                  <select
+                  <SmartSelect
                     required
                     value={formData.department}
                     onChange={(e) => setFormData({ ...formData, department: e.target.value })}
@@ -653,7 +654,7 @@ export default function UserListTab() {
                         {d.label}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
               </div>
 
@@ -661,7 +662,7 @@ export default function UserListTab() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Plant Unit Location *</label>
-                  <select
+                  <SmartSelect
                     value={formData.plantLocation}
                     onChange={(e) => setFormData({ ...formData, plantLocation: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800"
@@ -671,12 +672,12 @@ export default function UserListTab() {
                         {loc}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Session Refresh Lifespan</label>
-                  <select
+                  <SmartSelect
                     value={formData.refreshTokenExpiry}
                     onChange={(e) => setFormData({ ...formData, refreshTokenExpiry: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-semibold text-slate-800"
@@ -685,7 +686,7 @@ export default function UserListTab() {
                     <option value="24h">24 Hours (Floor Staff)</option>
                     <option value="7d">7 Days (Standard Office)</option>
                     <option value="30d">30 Days (Executive)</option>
-                  </select>
+                  </SmartSelect>
                 </div>
               </div>
 

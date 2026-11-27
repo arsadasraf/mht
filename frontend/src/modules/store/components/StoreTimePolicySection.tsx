@@ -15,6 +15,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { useGetStoreConfigQuery, useUpdateStoreConfigMutation } from '../api/storeApi';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 const EDIT_WINDOW_OPTIONS = [
   { value: 12, label: '12 Hours (Fast turnaround)' },
@@ -185,7 +186,7 @@ export function StoreTimePolicySection() {
                 <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                   Edit Time Window (Hours)
                 </label>
-                <select
+                <SmartSelect
                   disabled={!allowGrnEdit}
                   value={grnEditWindowHours}
                   onChange={(e) => setGrnEditWindowHours(Number(e.target.value))}
@@ -196,7 +197,7 @@ export function StoreTimePolicySection() {
                       {opt.label}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div className="bg-white p-3 rounded-xl border border-slate-200 text-xs flex items-center gap-2.5">
@@ -245,7 +246,7 @@ export function StoreTimePolicySection() {
                 <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                   Delete Time Window (Hours)
                 </label>
-                <select
+                <SmartSelect
                   disabled={!allowGrnDelete || grnDeleteWindowHours === -1}
                   value={grnDeleteWindowHours}
                   onChange={(e) => setGrnDeleteWindowHours(Number(e.target.value))}
@@ -256,7 +257,7 @@ export function StoreTimePolicySection() {
                       {opt.label}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div className="bg-white p-3 rounded-xl border border-slate-200 text-xs flex items-center gap-2.5">
@@ -299,7 +300,7 @@ export function StoreTimePolicySection() {
                 <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                   Issue Edit Time Window (Hours)
                 </label>
-                <select
+                <SmartSelect
                   disabled={!allowIssueEdit}
                   value={issueEditWindowHours}
                   onChange={(e) => setIssueEditWindowHours(Number(e.target.value))}
@@ -310,7 +311,7 @@ export function StoreTimePolicySection() {
                       {opt.label}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div className="bg-white p-3 rounded-xl border border-slate-200 text-xs flex items-center gap-2.5">
@@ -359,7 +360,7 @@ export function StoreTimePolicySection() {
                 <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                   Issue Deletion Time Window (Hours)
                 </label>
-                <select
+                <SmartSelect
                   disabled={!allowIssueDelete || issueDeleteWindowHours === -1}
                   value={issueDeleteWindowHours}
                   onChange={(e) => setIssueDeleteWindowHours(Number(e.target.value))}
@@ -370,7 +371,7 @@ export function StoreTimePolicySection() {
                       {opt.label}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div className="bg-white p-3 rounded-xl border border-slate-200 text-xs flex items-center gap-2.5">

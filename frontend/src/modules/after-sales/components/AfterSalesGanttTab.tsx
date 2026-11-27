@@ -27,6 +27,7 @@ import { useGetAfterSalesTeamQuery } from '../api/afterSalesApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type ViewMode = 'PROJECT' | 'ENGINEER';
 type TimeScale = 'DAY' | 'WEEK' | 'MONTH';
@@ -528,7 +529,7 @@ export default function AfterSalesGanttTab() {
             <form onSubmit={handleSaveModal} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Status</label>
-                <select
+                <SmartSelect
                   value={modalForm.status}
                   onChange={(e) => setModalForm({ ...modalForm, status: e.target.value as SubStageStatus })}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-orange-500"
@@ -537,7 +538,7 @@ export default function AfterSalesGanttTab() {
                   <option value="IN_PROGRESS">In Progress</option>
                   <option value="ON_HOLD">On Hold</option>
                   <option value="COMPLETED">Completed</option>
-                </select>
+                </SmartSelect>
               </div>
 
               <div>

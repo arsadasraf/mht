@@ -258,12 +258,16 @@ export const designApi = apiSlice.injectEndpoints({
       invalidatesTags: ['DesignMaster']
     }),
     createFgRevision: builder.mutation({
-      query: ({ id, revision, changeNotes }) => ({
+      query: ({ id, ...body }) => ({
         url: `/design/masters/fg/${id}/revision`,
         method: 'POST',
-        body: { revision, changeNotes }
+        body
       }),
       invalidatesTags: ['DesignMaster']
+    }),
+    getFgRevisions: builder.query<{ success: boolean; count: number; revisions: any[] }, string>({
+      query: (id) => `/design/masters/fg/${id}/revisions`,
+      providesTags: ['DesignMaster']
     }),
     deleteFgItem: builder.mutation({
       query: (id) => ({
@@ -361,6 +365,7 @@ export const {
   useCreateFgItemMutation,
   useUpdateFgItemMutation,
   useCreateFgRevisionMutation,
+  useGetFgRevisionsQuery,
   useDeleteFgItemMutation,
   useGetFgWhereUsedQuery,
   useLazyGetFgWhereUsedQuery,

@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from 'react';
 import { useAppSelector, useAppDispatch } from '../../../store/hooks';
+import WorkOrderExcelButton from './WorkOrderExcelButton';
 import {
   Kanban,
   CalendarRange,
@@ -37,6 +38,7 @@ import {
   useGetStageMastersQuery
 } from '../api/projectApi';
 import { setActiveProjectId, addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type KanbanViewMode = 'kanban' | 'gantt' | 'health';
 
@@ -480,7 +482,7 @@ export default function ProjectKanbanTab() {
               Select Project / Work Order
             </label>
             <div className="relative">
-              <select
+              <SmartSelect
                 value={selectedProjectId}
                 onChange={(e) => handleProjectChange(e.target.value)}
                 disabled={isLoadingProjects || projects.length === 0}
@@ -495,7 +497,7 @@ export default function ProjectKanbanTab() {
                     </option>
                   ))
                 )}
-              </select>
+              </SmartSelect>
               <ChevronDown
                 size={16}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
@@ -523,8 +525,15 @@ export default function ProjectKanbanTab() {
           )}
         </div>
 
-        {/* Action Button: Add Stage to Current Project */}
-        <div className="flex items-center gap-3 w-full lg:w-auto justify-end">
+        {/* Action Button: Download Excel & Add Stage to Current Project */}
+        <div className="flex items-center gap-2.5 w-full lg:w-auto justify-end">
+          <WorkOrderExcelButton
+            projectId={selectedProjectId || 'ALL'}
+            fileNameHint={selectedProject?.workOrderNumber || selectedProjectId}
+            label="Download Excel"
+            title="Download Excel tracker with stages & sub-stages"
+          />
+
           <button
             onClick={() => setIsAddStageOpen(true)}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all shrink-0"
@@ -1157,7 +1166,7 @@ export default function ProjectKanbanTab() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Choose from Predefined Stage Master (Optional)
                 </label>
-                <select
+                <SmartSelect
                   value={selectedMasterCode}
                   onChange={(e) => handleMasterSelect(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
@@ -1168,7 +1177,7 @@ export default function ProjectKanbanTab() {
                       {sm.title} ({sm.stageCode}) — {sm.leadRole}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div>
@@ -1416,7 +1425,7 @@ export default function ProjectKanbanTab() {
 
           {/* Quick Move Selector */}
           <div className="relative">
-            <select
+            <SmartSelect
               value={currentColumnKey}
               onChange={(e) => handleMoveStage(stage._id || stage.id, e.target.value)}
               disabled={isUpdatingStatus}
@@ -1426,7 +1435,7 @@ export default function ProjectKanbanTab() {
               <option value="IN_PROGRESS">In Progress</option>
               <option value="ON_HOLD">On Hold</option>
               <option value="COMPLETED">Completed</option>
-            </select>
+            </SmartSelect>
           </div>
         </div>
       </div>

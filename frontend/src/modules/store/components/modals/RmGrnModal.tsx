@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, Layers, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../../store/hooks';
 import { addToast } from '../../../../store/uiSlice';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface RmGrnModalProps {
   isOpen: boolean;
@@ -176,7 +177,7 @@ export default function RmGrnModal({ isOpen, onClose, onSubmitSuccess }: RmGrnMo
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Material Grade / Spec</label>
-              <select
+              <SmartSelect
                 value={formData.materialGrade}
                 onChange={(e) => setFormData({ ...formData, materialGrade: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -189,12 +190,12 @@ export default function RmGrnModal({ isOpen, onClose, onSubmitSuccess }: RmGrnMo
                 <option value="AL6061_T6">Aluminium 6061-T6</option>
                 <option value="COPPER_BRASS">Electrolytic Copper / Brass</option>
                 <option value="OTHER">Custom Grade</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Raw Form Type</label>
-              <select
+              <SmartSelect
                 value={formData.formType}
                 onChange={(e) => setFormData({ ...formData, formType: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -204,7 +205,7 @@ export default function RmGrnModal({ isOpen, onClose, onSubmitSuccess }: RmGrnMo
                 <option value="PIPE_TUBE">Seamless Pipe / Box Tube</option>
                 <option value="STRUCTURAL">Angle / Channel / Beam</option>
                 <option value="BLOCK_FORGING">Machined Block / Forging Blank</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>

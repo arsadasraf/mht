@@ -180,6 +180,17 @@ export const purchaseApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['PurchaseOrder']
     }),
+    updatePurchaseItemMake: builder.mutation<
+      { success: boolean; message: string; itemType: string; itemCode: string; make: string; syncedBomsCount?: number },
+      { itemType: 'RM_BO' | 'FG'; itemId?: string; itemCode: string; itemName?: string; make: string; projectId?: string }
+    >({
+      query: (body) => ({
+        url: '/purchase/vendors/item-make',
+        method: 'PATCH',
+        body
+      }),
+      invalidatesTags: ['DesignMaster', 'Bom', 'Project', 'Vendor']
+    }),
     uploadDirectToS3: builder.mutation<
       { success: boolean; key: string; url?: string; permanentUrl?: string; s3Url?: string; message?: string },
       { key: string; contentType?: string; base64Data: string; fileData?: string }
@@ -214,6 +225,7 @@ export const {
   useDeleteVendorPriceAgreementMutation,
   useGetPurchaseConfigQuery,
   useUpdatePurchaseConfigMutation,
+  useUpdatePurchaseItemMakeMutation,
   useUploadDirectToS3Mutation,
   useGetRfqsQuery,
   useGetQuotationsQuery,

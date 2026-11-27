@@ -36,6 +36,7 @@ import { useGetVendorsQuery } from '../../purchase/api/purchaseApi';
 import { ExcelColumnFilter } from '../../../components/ui/ExcelColumnFilter';
 import GrnBuilderModal from './modals/GrnBuilderModal';
 import StoreGrnHistoryTab from './StoreGrnHistoryTab';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface StoreInventoryTabProps {
   initialSubTab?: 'rm-bo' | 'drawings' | 'grn-history';
@@ -679,6 +680,8 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
               <tbody className="divide-y divide-slate-100">
                 {filteredItems.map((it: any, idx: number) => {
                   const stock = Number(it.stock ?? it.acceptedQty ?? 0);
+                  const inQc = Number(it.inQcQty ?? it.buckets?.inQc ?? 0);
+                  const rejectedHold = Number(it.rejectedHoldQty ?? 0);
                   const wipStock = Number(it.wipStock ?? it.issuedQty ?? 0);
                   const unitRate = Number(it.unitRate ?? it.standardRateINR ?? 0);
                   const availValue = it.availableValue !== undefined ? Number(it.availableValue) : stock * unitRate;
@@ -743,9 +746,27 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
                         )}
                       </td>
                       <td className="py-3 px-3 text-center">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          {stock}
-                        </span>
+                        <div className="inline-flex items-center justify-center gap-1 flex-wrap">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {stock}
+                          </span>
+                          {inQc > 0 && (
+                            <span
+                              title="Pending Incoming Quality Inspection"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold font-mono bg-amber-50 text-amber-800 border border-amber-200"
+                            >
+                              ({inQc} QC)
+                            </span>
+                          )}
+                          {rejectedHold > 0 && (
+                            <span
+                              title="Rejected Qty on Hold (Pending SCN Corrective Action)"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold font-mono bg-red-50 text-red-700 border border-red-200"
+                            >
+                              ({rejectedHold} Hold)
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold text-emerald-700">
                         ₹{availValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -897,6 +918,8 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
               <tbody className="divide-y divide-slate-100">
                 {filteredItems.map((dw: any, idx: number) => {
                   const stock = Number(dw.stock ?? dw.acceptedQty ?? 0);
+                  const inQc = Number(dw.inQcQty ?? dw.buckets?.inQc ?? 0);
+                  const rejectedHold = Number(dw.rejectedHoldQty ?? 0);
                   const wipStock = Number(dw.wipStock ?? dw.issuedQty ?? 0);
                   const unitRate = Number(dw.unitRate ?? 0);
                   const availValue = dw.availableValue !== undefined ? Number(dw.availableValue) : stock * unitRate;
@@ -963,9 +986,27 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
                         )}
                       </td>
                       <td className="py-3 px-3 text-center">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          {stock}
-                        </span>
+                        <div className="inline-flex items-center justify-center gap-1 flex-wrap">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-extrabold font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {stock}
+                          </span>
+                          {inQc > 0 && (
+                            <span
+                              title="Pending Incoming Quality Inspection"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold font-mono bg-amber-50 text-amber-800 border border-amber-200"
+                            >
+                              ({inQc} QC)
+                            </span>
+                          )}
+                          {rejectedHold > 0 && (
+                            <span
+                              title="Rejected Qty on Hold (Pending SCN Corrective Action)"
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold font-mono bg-red-50 text-red-700 border border-red-200"
+                            >
+                              ({rejectedHold} Hold)
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold text-emerald-700">
                         ₹{availValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1064,7 +1105,7 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
                     </Link>
                   </div>
                 ) : (
-                  <select
+                  <SmartSelect
                     value={selectedLocation}
                     onChange={(e) => setSelectedLocation(e.target.value)}
                     className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition-all cursor-pointer"
@@ -1076,7 +1117,7 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
                         {loc.locationName} ({loc.locationType}) {loc.description ? `— ${loc.description}` : ''}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 )}
               </div>
 

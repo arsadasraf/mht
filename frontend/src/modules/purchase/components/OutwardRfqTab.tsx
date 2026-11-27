@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useGetVendorsQuery, useGetRfqsQuery, useCreateRfqMutation } from '../api/purchaseApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface RfqItem {
   id: string;
@@ -438,7 +439,7 @@ export default function OutwardRfqTab() {
 
         {/* Center: Month & Year Selector */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          <select
+          <SmartSelect
             value={selectedYear}
             onChange={(e) => setSelectedYear(e.target.value)}
             className={`text-xs px-2.5 py-2 rounded-xl border font-bold transition-all cursor-pointer focus:outline-hidden ${
@@ -453,9 +454,9 @@ export default function OutwardRfqTab() {
                 {yr}
               </option>
             ))}
-          </select>
+          </SmartSelect>
 
-          <select
+          <SmartSelect
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
             className={`text-xs px-2.5 py-2 rounded-xl border font-bold transition-all cursor-pointer focus:outline-hidden ${
@@ -470,7 +471,7 @@ export default function OutwardRfqTab() {
                 {m.label}
               </option>
             ))}
-          </select>
+          </SmartSelect>
         </div>
 
         {/* Right Side: Metrics Toggle + Primary Add Button + Reset Filters */}
@@ -955,7 +956,7 @@ export default function OutwardRfqTab() {
                     />
                   </div>
                   <div className="sm:col-span-2 flex items-center gap-1">
-                    <select
+                    <SmartSelect
                       value={newItemUom}
                       onChange={(e) => setNewItemUom(e.target.value)}
                       className="flex-1 px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:border-orange-500"
@@ -964,7 +965,7 @@ export default function OutwardRfqTab() {
                       <option value="Kg">Kg</option>
                       <option value="Set">Set</option>
                       <option value="Mtr">Mtr</option>
-                    </select>
+                    </SmartSelect>
                     <button
                       type="button"
                       onClick={handleAddItemToForm}

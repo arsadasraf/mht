@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, Wrench, CheckCircle2 } from 'lucide-react';
 import { useAppDispatch } from '../../../../store/hooks';
 import { addToast } from '../../../../store/uiSlice';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface ConsumableGrnModalProps {
   isOpen: boolean;
@@ -157,7 +158,7 @@ export default function ConsumableGrnModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Consumable Sub-Category</label>
-              <select
+              <SmartSelect
                 value={formData.subCategory}
                 onChange={(e) => setFormData({ ...formData, subCategory: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -169,7 +170,7 @@ export default function ConsumableGrnModal({
                 <option value="ADHESIVES_SEALANTS">Adhesives, Epoxies & Sealants</option>
                 <option value="INDUSTRIAL_GAS">Shielding Gas (Argon, CO2, O2)</option>
                 <option value="SAFETY_PPE">Safety & PPE Supplies</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>
@@ -222,7 +223,7 @@ export default function ConsumableGrnModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Packaging Unit</label>
-              <select
+              <SmartSelect
                 value={formData.packUnit}
                 onChange={(e) => setFormData({ ...formData, packUnit: e.target.value })}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
@@ -233,7 +234,7 @@ export default function ConsumableGrnModal({
                 <option value="CYLINDERS">Cylinders</option>
                 <option value="KG">Kg (Kilograms)</option>
                 <option value="PCS">Individual Pcs</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>

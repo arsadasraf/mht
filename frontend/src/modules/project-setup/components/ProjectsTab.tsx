@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAppDispatch, useAppSelector } from '../../../store/hooks';
+import WorkOrderExcelButton from './WorkOrderExcelButton';
+import ProjectApprovalPreviewModal from './ProjectApprovalPreviewModal';
 import {
   FolderGit2,
   Plus,
@@ -50,6 +52,7 @@ import {
 import { setActiveProjectId, addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function ProjectsTab() {
   const router = useRouter();
@@ -312,6 +315,12 @@ export default function ProjectsTab() {
 
   // Official Work Order PDF Sheet Modal State
   const [woPdfProject, setWoPdfProject] = useState<any | null>(null);
+
+  // Project Approval & Release Preview Modal State
+  const [approvalModalTarget, setApprovalModalTarget] = useState<{
+    idOrWo: string;
+    project?: any;
+  } | null>(null);
 
   // Create / Edit Project Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -674,9 +683,15 @@ export default function ProjectsTab() {
         dispatch(
           addToast({
             type: 'success',
-            message: `All set! Master Work Order ${res.project?.workOrderNumber} created successfully.`
+            message: `All set! Master Work Order ${res.project?.workOrderNumber} created. Opening Approval Preview...`
           })
         );
+        if (res.project?.id || res.project?.workOrderNumber) {
+          setApprovalModalTarget({
+            idOrWo: res.project.id || res.project.workOrderNumber,
+            project: res.project
+          });
+        }
       }
 
       setIsModalOpen(false);
@@ -974,6 +989,12 @@ export default function ProjectsTab() {
             </button>
           )}
 
+          <WorkOrderExcelButton
+            search={searchTerm}
+            label="Export Excel"
+            title="Download Excel tracker (1 tab per Work Order)"
+          />
+
           <button
             onClick={handleOpenCreateModal}
             className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 active:bg-orange-700 rounded-xl shadow-xs shadow-orange-500/20 transition-all shrink-0"
@@ -1174,18 +1195,46 @@ export default function ProjectsTab() {
                         {formatCurrency(row.contractValue?.amount || 0)}
                       </td>
 
-                      <td className="py-3.5 px-3">
-                        {(() => {
-                          const meta = getWorkOrderStatusMeta(row.status);
-                          return (
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold ${meta.className}`}
-                              title={meta.label}
-                            >
-                              {meta.shortLabel}
-                            </span>
-                          );
-                        })()}
+                      <td
+                        className="py-3.5 px-3"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {row.status === 'CREATED' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setApprovalModalTarget({
+                                idOrWo: row.id || row.workOrderNumber || row.projectId,
+                                project: row
+                              })
+                            }
+                            title="Review Assigned Stages & Approve Project"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-50 hover:bg-emerald-600 text-amber-800 hover:text-white border border-amber-300 hover:border-emerald-600 transition-all cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>Pending Approval</span>
+                          </button>
+                        ) : (
+                          (() => {
+                            const meta = getWorkOrderStatusMeta(row.status);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setApprovalModalTarget({
+                                    idOrWo: row.id || row.workOrderNumber || row.projectId,
+                                    project: row
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold hover:ring-2 hover:ring-orange-300 transition-all cursor-pointer ${meta.className}`}
+                                title="View Approved Release Preview & Download PDF"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{meta.shortLabel}</span>
+                              </button>
+                            );
+                          })()
+                        )}
                       </td>
 
                       <td
@@ -1235,6 +1284,14 @@ export default function ProjectsTab() {
                               >
                                 <CalendarCheck className="w-4 h-4" />
                               </button>
+
+                              {/* Excel Download Icon Button */}
+                              <WorkOrderExcelButton
+                                variant="icon"
+                                projectId={row.id || row.projectId}
+                                fileNameHint={row.workOrderNumber || row.projectId}
+                                title={`Download Excel Tracker (${row.workOrderNumber || row.projectId})`}
+                              />
 
                               {/* Preview Button */}
                               <button
@@ -1366,7 +1423,7 @@ export default function ProjectsTab() {
                     <label className="block text-xs font-bold text-slate-800 mb-1.5">
                       Select Confirmed Customer PO *
                     </label>
-                    <select
+                    <SmartSelect
                       value={selectedPoId}
                       onChange={(e) => handleSelectPo(e.target.value)}
                       required={modalMode === 'CREATE'}
@@ -1378,7 +1435,7 @@ export default function ProjectsTab() {
                           {po.poNumber} {po.orderAcceptanceNumber ? `(OA: ${po.orderAcceptanceNumber})` : ''} • {po.companyName || po.customerName} • ({po.items?.[0]?.modelCode || 'Machine'}) {po.deliveryCommitmentDate ? `• Commitment: ${formatDate(po.deliveryCommitmentDate)}` : ''}
                         </option>
                       ))}
-                    </select>
+                    </SmartSelect>
                   </div>
                 )}
               </div>
@@ -1607,7 +1664,7 @@ export default function ProjectsTab() {
                                 Stage Name *
                               </label>
                               <div className="flex items-center gap-1.5">
-                                <select
+                                <SmartSelect
                                   value={st.stageCode}
                                   onChange={(e) => {
                                     const code = e.target.value;
@@ -1633,7 +1690,7 @@ export default function ProjectsTab() {
                                       {sm.stageName} ({sm.stageCode})
                                     </option>
                                   ))}
-                                </select>
+                                </SmartSelect>
                               </div>
                             </div>
                           </div>
@@ -1748,11 +1805,16 @@ export default function ProjectsTab() {
                   <button
                     type="button"
                     disabled={isApproving}
-                    onClick={() => handleApproveProject(previewProject)}
+                    onClick={() =>
+                      setApprovalModalTarget({
+                        idOrWo: previewProject.id || previewProject.workOrderNumber || previewProject.projectId,
+                        project: previewProject
+                      })
+                    }
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition-all cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>{isApproving ? 'Approving...' : 'Approve Work Order'}</span>
+                    <span>Review &amp; Approve</span>
                   </button>
                 )}
 
@@ -3007,6 +3069,31 @@ export default function ProjectsTab() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Project Approval & Release Preview Modal */}
+      {approvalModalTarget && (
+        <ProjectApprovalPreviewModal
+          projectIdOrWo={approvalModalTarget.idOrWo}
+          initialProject={approvalModalTarget.project || null}
+          onClose={() => setApprovalModalTarget(null)}
+          onApproved={(updatedProject) => {
+            if (
+              previewProject &&
+              (previewProject.id === updatedProject.id ||
+                previewProject.workOrderNumber === updatedProject.workOrderNumber)
+            ) {
+              setPreviewProject(updatedProject);
+            }
+            if (
+              woPdfProject &&
+              (woPdfProject.id === updatedProject.id ||
+                woPdfProject.workOrderNumber === updatedProject.workOrderNumber)
+            ) {
+              setWoPdfProject(updatedProject);
+            }
+          }}
+        />
       )}
     </div>
   );

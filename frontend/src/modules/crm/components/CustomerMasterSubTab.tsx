@@ -41,6 +41,7 @@ import { Customer, CustomerContactPerson } from '../types';
 import CustomerBulkImportModal from './CustomerBulkImportModal';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import ExcelColumnFilter from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
@@ -1829,7 +1830,7 @@ export default function CustomerMasterSubTab() {
                     <label className="block text-xs font-bold text-slate-800 mb-1">
                       Billing Currency
                     </label>
-                    <select
+                    <SmartSelect
                       value={formData.currency}
                       onChange={(e) => setFormData(p => ({ ...p, currency: e.target.value as any }))}
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold cursor-pointer"
@@ -1839,7 +1840,7 @@ export default function CustomerMasterSubTab() {
                       <option value="EUR">EUR (€ - Euro)</option>
                       <option value="GBP">GBP (£ - British Pound)</option>
                       <option value="JPY">JPY (¥ - Japanese Yen)</option>
-                    </select>
+                    </SmartSelect>
                   </div>
 
                   <div>

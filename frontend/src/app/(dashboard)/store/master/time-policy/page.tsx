@@ -4,6 +4,5 @@ import React from 'react';
 import StoreMasterTab from '../../../../../modules/store/components/StoreMasterTab';
 
 export default function StoreMasterTimePolicyPage() {
-  return <StoreMasterTab initialSubTab="time-policy" />;
+  return <StoreMasterTab initialSubTab="settings" settingsSubTab="time-policy" />;
 }
-

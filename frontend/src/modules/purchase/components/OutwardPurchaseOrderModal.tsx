@@ -25,11 +25,13 @@ import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import { useGetRmItemsQuery, useGetFgItemsQuery } from '../../design/api/designApi';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export interface PoLineItem {
   id: string;
   itemCode: string;
   itemName: string;
+  revision: string;
   description: string;
   hsnCode: string;
   count?: number;
@@ -52,6 +54,8 @@ export interface OutwardPurchaseOrderModalProps {
     name?: string;
     description?: string;
     specification?: string;
+    revision?: string;
+    revisionNumber?: string;
     hsnCode?: string;
     uom?: string;
     quantity?: number;
@@ -165,11 +169,19 @@ export default function OutwardPurchaseOrderModal({
               ? it.unitPrice?.baseAmountINR || it.unitPrice?.amount
               : it.unitPrice || it.rate || 0
           );
+          let revStr = String(it.revision || it.revisionNumber || '').trim();
+          let descStr = String(it.description || '').trim();
+          const revMatch = descStr.match(/\[((?:Rev\.?\s*)?[\w.\-]+)\]/i);
+          if (revMatch) {
+            if (!revStr) revStr = revMatch[1].trim();
+            descStr = descStr.replace(revMatch[0], '').trim();
+          }
           return {
             id: it.id || `item-${Date.now()}-${idx}`,
-            itemCode: it.itemCode || '',
-            itemName: it.itemName || it.name || '',
-            description: it.description || '',
+            itemCode: it.itemCode || it.itemName || '',
+            itemName: it.itemName || it.name || it.itemCode || '',
+            revision: revStr,
+            description: descStr,
             hsnCode: it.hsnCode || '84799090',
             uom: it.quantity?.baseUom || it.uom || 'Nos',
             quantity: qty,
@@ -217,11 +229,22 @@ export default function OutwardPurchaseOrderModal({
       const seeded = initialItems.map((item, idx) => {
         const qty = Number(item.quantity ?? item.qty ?? 1);
         const rate = Number(item.rate ?? item.unitPrice ?? 0);
+        const codeStr = String(item.itemCode || item.itemName || `ITEM-${idx + 1}`).trim();
+        const nameStr = String(item.itemName || item.name || codeStr || 'Sourced Component').trim();
+        const rawDesc = String(item.description || item.specification || '').trim();
+        const revStr = String(item.revision || item.revisionNumber || '').trim();
+        const cleanDesc =
+          rawDesc &&
+          rawDesc.toLowerCase() !== codeStr.toLowerCase() &&
+          rawDesc.toLowerCase() !== nameStr.toLowerCase()
+            ? rawDesc
+            : '';
         return {
           id: `item-${Date.now()}-${idx}`,
-          itemCode: item.itemCode || `ITEM-${idx + 1}`,
-          itemName: item.itemName || item.name || 'Sourced Component',
-          description: item.description || item.specification || '',
+          itemCode: codeStr,
+          itemName: nameStr,
+          revision: revStr,
+          description: cleanDesc,
           hsnCode: item.hsnCode || '84799090',
           count: Number(item.count || 0),
           uom: item.uom || 'Nos',
@@ -238,6 +261,7 @@ export default function OutwardPurchaseOrderModal({
           id: `item-${Date.now()}-0`,
           itemCode: '',
           itemName: '',
+          revision: '',
           description: '',
           hsnCode: '84799090',
           count: 0,
@@ -345,6 +369,7 @@ export default function OutwardPurchaseOrderModal({
         id: `item-${Date.now()}-${prev.length}`,
         itemCode: '',
         itemName: '',
+        revision: '',
         description: '',
         hsnCode: '84799090',
         count: 0,
@@ -384,6 +409,7 @@ export default function OutwardPurchaseOrderModal({
     const rms = rmItems.map((r: any) => ({
       code: r.itemCode,
       name: r.name,
+      revision: r.revision || r.revisionNumber || '',
       description: r.grade ? `${r.grade} • ${r.sizeOrThickness || ''}` : r.description || '',
       uom: r.uom || 'KG',
       hsn: r.hsnSac || '72083800',
@@ -393,6 +419,7 @@ export default function OutwardPurchaseOrderModal({
     const bos = boItems.map((b: any) => ({
       code: b.itemCode,
       name: b.name,
+      revision: b.revisionNumber || b.revision || '',
       description: b.make ? `Make: ${b.make} • Model: ${b.modelNumber || ''}` : b.description || '',
       uom: b.uom || 'Nos',
       hsn: b.hsnSac || '84799090',
@@ -415,6 +442,7 @@ export default function OutwardPurchaseOrderModal({
           ...item,
           itemCode: found.code,
           itemName: found.name,
+          revision: found.revision || item.revision || '',
           description: found.description || item.description,
           uom: found.uom || item.uom,
           hsnCode: found.hsn || item.hsnCode,
@@ -485,8 +513,9 @@ export default function OutwardPurchaseOrderModal({
         currency: 'INR',
         exchangeRate: 1.0,
         items: validItems.map((item) => ({
-          itemCode: item.itemCode,
-          itemName: item.itemName,
+          itemCode: item.itemCode || item.itemName,
+          itemName: item.itemName || item.itemCode,
+          revision: item.revision || '',
           description: item.description,
           itemType: poType,
           hsnCode: item.hsnCode,
@@ -614,7 +643,7 @@ export default function OutwardPurchaseOrderModal({
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Vendor / Supplier <span className="text-red-500">*</span>
                 </label>
-                <select
+                <SmartSelect
                   value={selectedVendorId}
                   onChange={(e) => setSelectedVendorId(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
@@ -626,7 +655,7 @@ export default function OutwardPurchaseOrderModal({
                       {v.name}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
                 {selectedVendor && (
                   <div className="text-[11px] text-slate-500 font-medium mt-1 truncate">
                     GSTIN: {selectedVendor.gstin || 'Unregistered'} • {selectedVendor.city || selectedVendor.paymentTerm || 'Standard'}
@@ -639,7 +668,7 @@ export default function OutwardPurchaseOrderModal({
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Linked Work Order (Optional)
                 </label>
-                <select
+                <SmartSelect
                   value={selectedProjectId}
                   onChange={(e) => setSelectedProjectId(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
@@ -650,7 +679,7 @@ export default function OutwardPurchaseOrderModal({
                       {p.projectId} — {p.customerName || p.title || 'Work Order'}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
             </div>
           </div>
@@ -687,7 +716,8 @@ export default function OutwardPurchaseOrderModal({
                 <thead className="bg-slate-100/70 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
                   <tr>
                     <th className="py-2.5 px-3 w-10 text-center">#</th>
-                    <th className="py-2.5 px-3 min-w-[320px]">Material Name &amp; Description *</th>
+                    <th className="py-2.5 px-3 min-w-[260px]">Item Name &amp; Revision *</th>
+                    <th className="py-2.5 px-3 min-w-[220px]">Description</th>
                     <th className="py-2.5 px-3 w-32">HSN / SAC</th>
                     <th className="py-2.5 px-3 w-28">UOM *</th>
                     <th className="py-2.5 px-3 w-32">Quantity *</th>
@@ -704,37 +734,51 @@ export default function OutwardPurchaseOrderModal({
                         {idx + 1}
                       </td>
 
-                      {/* Material Name & Description */}
+                      {/* Item Name & Revision */}
                       <td className="py-2.5 px-3 space-y-1.5">
                         <div className="flex items-center gap-1.5">
-                          {availableMasterItems.length > 0 && (
-                            <select
-                              value={item.itemCode}
-                              onChange={(e) => handleSelectMasterItem(item.id, e.target.value)}
-                              className="w-40 shrink-0 px-2 py-1 text-xs font-mono font-semibold rounded-lg border border-slate-200 bg-slate-50 focus:border-orange-500"
-                            >
-                              <option value="">Custom Item...</option>
-                              {availableMasterItems.map((m) => (
-                                <option key={m.code} value={m.code}>
-                                  [{m.type}] {m.code} — {m.name.slice(0, 22)}
-                                </option>
-                              ))}
-                            </select>
-                          )}
                           <input
                             type="text"
-                            placeholder="Material / Component Name"
+                            placeholder="Item Name"
                             value={item.itemName}
-                            onChange={(e) => handleUpdateItem(item.id, 'itemName', e.target.value)}
+                            onChange={(e) => {
+                              handleUpdateItem(item.id, 'itemName', e.target.value);
+                              handleUpdateItem(item.id, 'itemCode', e.target.value);
+                            }}
                             className="flex-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 focus:outline-hidden focus:border-orange-500"
                           />
+                          <input
+                            type="text"
+                            placeholder="Rev"
+                            value={item.revision || ''}
+                            onChange={(e) => handleUpdateItem(item.id, 'revision', e.target.value)}
+                            className="w-20 shrink-0 px-2 py-1 text-[11px] font-mono font-bold text-amber-800 bg-amber-50/60 rounded-lg border border-amber-200 focus:outline-hidden focus:border-orange-500"
+                          />
                         </div>
+                        {availableMasterItems.length > 0 && (
+                          <SmartSelect
+                            value={item.itemCode}
+                            onChange={(e) => handleSelectMasterItem(item.id, e.target.value)}
+                            className="w-full px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200/80 bg-slate-50/80 focus:border-orange-500"
+                          >
+                            <option value="">Pick from Master (Optional)...</option>
+                            {availableMasterItems.map((m) => (
+                              <option key={m.code} value={m.code}>
+                                [{m.type}] {m.name}{m.revision ? ` (${m.revision})` : ''}
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        )}
+                      </td>
+
+                      {/* Description */}
+                      <td className="py-2.5 px-3">
                         <input
                           type="text"
-                          placeholder="Description / Specification / Grade / Size..."
+                          placeholder="Description / Specification..."
                           value={item.description}
                           onChange={(e) => handleUpdateItem(item.id, 'description', e.target.value)}
-                          className="w-full px-2.5 py-1 text-[11px] text-slate-600 rounded-lg border border-slate-200/80 bg-slate-50/60 focus:outline-hidden focus:border-orange-500"
+                          className="w-full px-2.5 py-1.5 text-xs text-slate-700 rounded-lg border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
                         />
                       </td>
 
@@ -750,7 +794,7 @@ export default function OutwardPurchaseOrderModal({
 
                       {/* UOM */}
                       <td className="py-2.5 px-3">
-                        <select
+                        <SmartSelect
                           value={item.uom}
                           onChange={(e) => handleUpdateItem(item.id, 'uom', e.target.value)}
                           className="w-full px-2 py-1 text-xs font-semibold rounded-lg border border-slate-200 bg-white focus:border-orange-500"
@@ -760,7 +804,7 @@ export default function OutwardPurchaseOrderModal({
                               {u}
                             </option>
                           ))}
-                        </select>
+                        </SmartSelect>
                       </td>
 
                       {/* Quantity */}
@@ -966,21 +1010,21 @@ export default function OutwardPurchaseOrderModal({
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
                       GST Tax Type
                     </label>
-                    <select
+                    <SmartSelect
                       value={taxType}
                       onChange={(e) => setTaxType(e.target.value as any)}
                       className="w-full px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                     >
                       <option value="INTRA_STATE">Intra-State (CGST + SGST)</option>
                       <option value="INTER_STATE">Inter-State (IGST)</option>
-                    </select>
+                    </SmartSelect>
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
                       GST Tax Rate (%)
                     </label>
-                    <select
+                    <SmartSelect
                       value={gstRate}
                       onChange={(e) => setGstRate(Number(e.target.value) || 0)}
                       className="w-full px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
@@ -990,7 +1034,7 @@ export default function OutwardPurchaseOrderModal({
                       <option value={5}>5% GST</option>
                       <option value={28}>28% GST</option>
                       <option value={0}>0% GST (Exempted)</option>
-                    </select>
+                    </SmartSelect>
                   </div>
                 </div>
 

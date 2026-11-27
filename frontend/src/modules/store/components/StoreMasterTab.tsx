@@ -8,22 +8,24 @@ import {
   Building2,
   ShieldCheck,
   Hash,
-  Clock
+  Clock,
+  Sliders
 } from 'lucide-react';
 import VendorMasterSection from '../../purchase/components/VendorMasterSection';
 import StoreCompanyProfileSection from './StoreCompanyProfileSection';
 import { StoreLocationMasterSection } from './StoreLocationMasterSection';
-import StorePrefixPolicySection from './StorePrefixPolicySection';
-import StoreTimePolicySection from './StoreTimePolicySection';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import { useGetVendorsQuery } from '../../purchase/api/purchaseApi';
 import { useGetStoreLocationsQuery } from '../api/storeApi';
 
-export type MasterSubTab = 'vendors' | 'company' | 'locations' | 'prefix-policy' | 'time-policy';
+export type MasterSubTab = 'vendors' | 'company' | 'locations' | 'settings' | 'prefix-policy' | 'time-policy';
 
 export default function StoreMasterTab({
-  initialSubTab
+  initialSubTab,
+  settingsSubTab = 'prefix'
 }: {
   initialSubTab?: MasterSubTab;
+  settingsSubTab?: GovernanceSubTab;
 } = {}) {
   const pathname = usePathname();
   const { data: vendorData } = useGetVendorsQuery({});
@@ -32,23 +34,32 @@ export default function StoreMasterTab({
   const vendors = vendorData?.vendors || [];
   const locations = locationData?.locations || [];
 
+  const isSettingsRoute =
+    pathname?.includes('/store/master/settings') ||
+    pathname?.endsWith('/prefix-policy') ||
+    pathname?.endsWith('/time-policy');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
   const rawSubTab =
     initialSubTab ||
-    (pathname?.endsWith('/time-policy')
-      ? 'time-policy'
-      : pathname?.endsWith('/prefix-policy')
-      ? 'prefix-policy'
+    (isSettingsRoute
+      ? 'settings'
       : pathname?.endsWith('/company')
       ? 'company'
       : pathname?.endsWith('/locations')
       ? 'locations'
       : 'vendors');
 
-  const activeSubTab: 'vendors' | 'company' | 'locations' | 'prefix-policy' | 'time-policy' =
-    rawSubTab === 'time-policy'
-      ? 'time-policy'
-      : rawSubTab === 'prefix-policy'
-      ? 'prefix-policy'
+  const activeSubTab: 'vendors' | 'company' | 'locations' | 'settings' =
+    rawSubTab === 'settings' || rawSubTab === 'prefix-policy' || rawSubTab === 'time-policy'
+      ? 'settings'
       : rawSubTab === 'locations'
       ? 'locations'
       : rawSubTab === 'company'
@@ -116,27 +127,15 @@ export default function StoreMasterTab({
           </Link>
 
           <Link
-            href="/store/master/prefix-policy"
+            href="/store/master/settings/prefix"
             className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 ${
-              activeSubTab === 'prefix-policy'
+              activeSubTab === 'settings'
                 ? 'bg-orange-500 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
             }`}
           >
-            <Hash size={14} />
-            <span>Prefix Policy</span>
-          </Link>
-
-          <Link
-            href="/store/master/time-policy"
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all shrink-0 ${
-              activeSubTab === 'time-policy'
-                ? 'bg-orange-500 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-            }`}
-          >
-            <Clock size={14} />
-            <span>Time Policy</span>
+            <Sliders size={14} />
+            <span>Settings</span>
           </Link>
         </div>
       </div>
@@ -150,11 +149,15 @@ export default function StoreMasterTab({
       {/* SUB-VIEW 3: LOCATION MASTER (STRICT 3-FIELD FORM, RESEARCHED TYPES & AUDIT TRAIL) */}
       {activeSubTab === 'locations' && <StoreLocationMasterSection />}
 
-      {/* SUB-VIEW 4: STORE PREFIX & SEQUENCE POLICY */}
-      {activeSubTab === 'prefix-policy' && <StorePrefixPolicySection />}
-
-      {/* SUB-VIEW 5: STORE TIME POLICY & STOCK REVERSAL RULES */}
-      {activeSubTab === 'time-policy' && <StoreTimePolicySection />}
+      {/* SUB-VIEW 4: SETTINGS & GOVERNANCE */}
+      {activeSubTab === 'settings' && (
+        <ModuleGovernanceSettings
+          moduleKey="store"
+          moduleTitle="Store"
+          basePath="/store/master/settings"
+          activeSubTab={resolvedSettingsSubTab}
+        />
+      )}
     </div>
   );
 }

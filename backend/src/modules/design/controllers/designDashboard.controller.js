@@ -14,7 +14,10 @@ export const getEngineerPerformance = async (req, res, next) => {
   try {
     const { projectId, engineerId, month } = req.query;
 
-    const where = { departmentModule: 'design' };
+    const where = {
+      departmentModule: 'design',
+      milestone: { project: { status: { not: 'CREATED' } } }
+    };
     if (projectId) where.projectId = String(projectId).toUpperCase();
     if (engineerId) where.assignedToUserId = String(engineerId);
 
@@ -222,7 +225,11 @@ export const getActivityReports = async (req, res, next) => {
       prisma.drawing.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.eco.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.projectSubStage.findMany({
-        where: { departmentModule: 'design', ...(projectId ? { projectId: String(projectId).toUpperCase() } : {}) },
+        where: {
+          departmentModule: 'design',
+          milestone: { project: { status: { not: 'CREATED' } } },
+          ...(projectId ? { projectId: String(projectId).toUpperCase() } : {})
+        },
         orderBy: { baselineStartDate: 'desc' }
       }),
       prisma.drawingRevision.findMany({ orderBy: { createdAt: 'desc' } })

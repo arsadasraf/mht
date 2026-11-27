@@ -41,6 +41,7 @@ import {
   useGetAfterSalesTeamQuery
 } from '../api/afterSalesApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export type AfterSalesProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
 
@@ -660,7 +661,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Select Master Service Stage</label>
-                <select
+                <SmartSelect
                   value={selectedMasterSubStageId}
                   onChange={(e) => setSelectedMasterSubStageId(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-orange-500"
@@ -671,7 +672,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                       {m.subStageCode} • {m.subStageName || m.name} ({m.standardDays} days)
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div>
@@ -688,7 +689,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Assign Field Engineer</label>
-                  <select
+                  <SmartSelect
                     value={assignedEngineerId}
                     onChange={(e) => setAssignedEngineerId(e.target.value)}
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:border-orange-500"
@@ -699,7 +700,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                         {eng.fullName} ({eng.memberCode})
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 <div>

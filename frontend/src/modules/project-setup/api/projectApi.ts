@@ -44,11 +44,19 @@ export const projectApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['Project', 'Milestone', 'CustomerPo', { type: 'CustomerPo', id: 'LIST' }, 'Lead', { type: 'Lead', id: 'LIST' }]
     }),
-    approveProject: builder.mutation<{ success: boolean; message: string; project: any }, string>({
-      query: (id) => ({
-        url: `/project-setup/projects/${id}/approve`,
-        method: 'PATCH'
-      }),
+    approveProject: builder.mutation<
+      { success: boolean; message: string; project: any },
+      string | { id: string; approvalRemark?: string }
+    >({
+      query: (arg) => {
+        const id = typeof arg === 'string' ? arg : arg.id;
+        const approvalRemark = typeof arg === 'string' ? undefined : arg.approvalRemark;
+        return {
+          url: `/project-setup/projects/${id}/approve`,
+          method: 'PATCH',
+          body: approvalRemark ? { approvalRemark } : {}
+        };
+      },
       invalidatesTags: ['Project', 'Milestone']
     }),
     updateProject: builder.mutation<{ success: boolean; message: string; project: any }, { id: string; [key: string]: any }>({

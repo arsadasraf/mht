@@ -7,7 +7,8 @@ import {
   updateOrderAcceptanceStatus,
   generateOrderAcceptance,
   deleteCustomerPo,
-  convertCustomerPoToProject
+  convertCustomerPoToProject,
+  exportCustomerPosExcel
 } from '../controllers/customerPo.controller.js';
 import { authenticate } from '../../../middleware/auth.middleware.js';
 import { validateRequest } from '../../../middleware/validate.middleware.js';
@@ -22,6 +23,7 @@ const router = Router();
 router.use(authenticate);
 
 router.get('/', getCustomerPos);
+router.post('/export-excel', exportCustomerPosExcel);
 router.get('/:id', getCustomerPoById);
 router.post('/', validateRequest(createCustomerPoSchema), createCustomerPo);
 router.put('/:id', validateRequest(updateCustomerPoSchema), updateCustomerPo);

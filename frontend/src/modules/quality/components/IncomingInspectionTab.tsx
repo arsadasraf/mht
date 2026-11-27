@@ -1,364 +1,523 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useAppSelector } from '../../../store/hooks';
+import React, { useState, useMemo } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
-  CheckSquare,
   Search,
-  Plus,
   X,
-  Truck,
   CheckCircle2,
   Clock,
   AlertTriangle,
-  Send
+  ClipboardCheck,
+  FileWarning,
+  RotateCcw,
+  Printer,
+  Wrench,
+  Undo2,
+  CheckSquare
 } from 'lucide-react';
+import { useAppDispatch } from '../../../store/hooks';
+import { addToast } from '../../../store/uiSlice';
 import {
-  useGetGateEntriesQuery,
-  useCreateGateEntryMutation,
-  useGetInspectionsQuery,
-  useCreateInspectionMutation
+  useGetPendingGrnsForQcQuery,
+  useInspectGrnMutation,
+  useGetScnRecordsQuery,
+  useResolveScnCorrectiveActionMutation,
+  useGetInspectionsQuery
 } from '../api/qualityApi';
+import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
+
+type SubTab = 'pending-grns' | 'scn' | 'history';
+
+const formatDate = (dateStr?: string | null): string => {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+
+const formatDateTime = (dateStr?: string | null): string => {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+};
+
+const escapeHtml = (str?: string | null): string =>
+  String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+interface LineInspectionDraft {
+  itemCode: string;
+  itemName: string;
+  uom: string;
+  unitRate: number;
+  receivedQty: number;
+  approvedQty: number;
+  rejectedQty: number;
+  rejectionReason: string;
+  remarks: string;
+}
+
+const ACTION_OPTIONS: SearchableSelectOption[] = [
+  { value: 'OPEN_HOLD', label: 'Open (On Hold)' },
+  { value: 'CLOSED', label: 'Closed (Resolved)' }
+];
 
 export default function IncomingInspectionTab() {
-  const { activeProjectId } = useAppSelector((state) => state.ui);
-  const [activeSection, setActiveSection] = useState<'inspections' | 'gate-entries'>('inspections');
+  const dispatch = useAppDispatch();
+  const [activeSubTab, setActiveSubTab] = useState<SubTab>('pending-grns');
   const [searchTerm, setSearchTerm] = useState('');
+  const [scnStatusFilter, setScnStatusFilter] = useState('ALL');
 
-  const { data: gateData, isLoading: loadingGate } = useGetGateEntriesQuery({});
-  const { data: inspectionData, isLoading: loadingInspections } = useGetInspectionsQuery({});
+  // Queries
+  const { data: pendingData, isLoading: loadingPending, refetch: refetchPending } =
+    useGetPendingGrnsForQcQuery({});
+  const { data: scnData, isLoading: loadingScn, refetch: refetchScn } = useGetScnRecordsQuery({});
+  const { data: inspectionData, isLoading: loadingHistory, refetch: refetchHistory } =
+    useGetInspectionsQuery({}, { skip: activeSubTab !== 'history' });
 
-  const [createGateEntryMutation] = useCreateGateEntryMutation();
-  const [createInspectionMutation] = useCreateInspectionMutation();
+  const [inspectGrn, { isLoading: isSubmittingQc }] = useInspectGrnMutation();
+  const [resolveScn, { isLoading: isResolvingScn }] = useResolveScnCorrectiveActionMutation();
 
-  const gateEntries = gateData?.gateEntries || [];
-  const inspections = inspectionData?.inspections || [];
+  const pendingGrns = useMemo(() => pendingData?.grns || [], [pendingData]);
+  const scns = useMemo(() => scnData?.scns || [], [scnData]);
+  const inspections = useMemo(() => inspectionData?.inspections || [], [inspectionData]);
 
-  const [isGateModalOpen, setIsGateModalOpen] = useState(false);
-  const [isQcModalOpen, setIsQcModalOpen] = useState(false);
-
-  // Gate Entry Form State
-  const [gateForm, setGateForm] = useState({
-    poNumber: '',
-    projectId: activeProjectId || '',
-    vendorName: '',
-    challanOrInvoiceNumber: '',
-    vehicleNumber: '',
-    itemsCount: 1,
-    notes: ''
-  });
-
-  // Inspection Form State
-  const [qcForm, setQcForm] = useState({
-    gateEntryId: '',
-    projectId: activeProjectId || '',
-    poNumber: '',
-    itemCode: '',
-    itemName: '',
-    receivedQty: 1,
-    acceptedQty: 1,
-    rejectedQty: 0,
-    overallVerdict: 'ACCEPTED',
-    inspectorRemarks: ''
-  });
-
-  const handleCreateGateEntry = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!gateForm.poNumber || !gateForm.vendorName) return;
-
-    try {
-      await createGateEntryMutation({
-        ...gateForm,
-        projectId: gateForm.projectId || activeProjectId
-      }).unwrap();
-
-      setGateForm({
-        poNumber: '',
-        projectId: activeProjectId || '',
-        vendorName: '',
-        challanOrInvoiceNumber: '',
-        vehicleNumber: '',
-        itemsCount: 1,
-        notes: ''
-      });
-      setIsGateModalOpen(false);
-    } catch {
-      setIsGateModalOpen(false);
-    }
-  };
-
-  const handleCreateInspection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!qcForm.itemCode || !qcForm.poNumber) return;
-
-    try {
-      await createInspectionMutation({
-        ...qcForm,
-        projectId: qcForm.projectId || activeProjectId,
-        receivedQty: { baseQty: Number(qcForm.receivedQty), baseUom: 'NOS' },
-        acceptedQty: { baseQty: Number(qcForm.acceptedQty), baseUom: 'NOS' },
-        rejectedQty: { baseQty: Number(qcForm.rejectedQty), baseUom: 'NOS' }
-      }).unwrap();
-
-      setQcForm({
-        gateEntryId: '',
-        projectId: activeProjectId || '',
-        poNumber: '',
-        itemCode: '',
-        itemName: '',
-        receivedQty: 1,
-        acceptedQty: 1,
-        rejectedQty: 0,
-        overallVerdict: 'ACCEPTED',
-        inspectorRemarks: ''
-      });
-      setIsQcModalOpen(false);
-    } catch {
-      setIsQcModalOpen(false);
-    }
-  };
-
-  const quarantineHoldCount = gateEntries.filter(
-    (g: any) => g.status === 'QUARANTINE_HOLD'
-  ).length;
-  const acceptedQcCount = inspections.filter(
-    (i: any) => i.overallVerdict === 'ACCEPTED'
-  ).length;
-  const rejectedQcCount = inspections.filter(
-    (i: any) => i.overallVerdict === 'REJECTED'
-  ).length;
-
-  const filteredGateEntries = gateEntries.filter(
-    (g: any) =>
-      g.gateEntryNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      g.poNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      g.vendorName?.toLowerCase().includes(searchTerm.toLowerCase())
+  const openScnCount = useMemo(
+    () => scns.filter((s: any) => s.status === 'OPEN_HOLD').length,
+    [scns]
   );
 
-  const filteredInspections = inspections.filter(
-    (i: any) =>
-      i.inspectionNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      i.poNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      i.itemCode?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      i.itemName?.toLowerCase().includes(searchTerm.toLowerCase())
+  // Inspect GRN Modal State
+  const [inspectingGrn, setInspectingGrn] = useState<any | null>(null);
+  const [lineDrafts, setLineDrafts] = useState<LineInspectionDraft[]>([]);
+  const [globalInspectorRemarks, setGlobalInspectorRemarks] = useState('');
+
+  const handleOpenInspectModal = (grn: any) => {
+    const items = Array.isArray(grn.items) ? grn.items : [];
+    setLineDrafts(
+      items.map((it: any) => {
+        const rec = Number(it.receivedQty ?? it.quantity ?? 1);
+        return {
+          itemCode: String(it.itemCode || it.name || '').toUpperCase().trim(),
+          itemName: String(it.itemName || it.description || it.itemCode || '').trim(),
+          uom: String(it.baseUom || it.uom || 'Nos'),
+          unitRate: Number(it.unitRate ?? it.rate ?? 0),
+          receivedQty: rec,
+          approvedQty: rec,
+          rejectedQty: 0,
+          rejectionReason: '',
+          remarks: ''
+        };
+      })
+    );
+    setGlobalInspectorRemarks('');
+    setInspectingGrn(grn);
+  };
+
+  const handleUpdateLineApproved = (idx: number, rawVal: string) => {
+    setLineDrafts((prev) => {
+      const next = [...prev];
+      const rec = next[idx].receivedQty;
+      const app = Math.max(0, Math.min(rec, Number(rawVal) || 0));
+      const rej = Math.round((rec - app) * 1000) / 1000;
+      next[idx] = { ...next[idx], approvedQty: app, rejectedQty: rej };
+      return next;
+    });
+  };
+
+  const handleUpdateLineRejected = (idx: number, rawVal: string) => {
+    setLineDrafts((prev) => {
+      const next = [...prev];
+      const rec = next[idx].receivedQty;
+      const rej = Math.max(0, Math.min(rec, Number(rawVal) || 0));
+      const app = Math.round((rec - rej) * 1000) / 1000;
+      next[idx] = { ...next[idx], rejectedQty: rej, approvedQty: app };
+      return next;
+    });
+  };
+
+  const handleSubmitGrnInspection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectingGrn) return;
+
+    for (const lr of lineDrafts) {
+      if (lr.rejectedQty > 0 && !lr.rejectionReason.trim()) {
+        dispatch(
+          addToast({
+            type: 'warning',
+            message: `Please enter a rejection reason for ${lr.itemCode || lr.itemName} (rejected: ${lr.rejectedQty}).`
+          })
+        );
+        return;
+      }
+    }
+
+    try {
+      const res = await inspectGrn({
+        grnId: inspectingGrn.id || inspectingGrn._id,
+        grnNumber: inspectingGrn.grnNumber,
+        inspectorRemarks: globalInspectorRemarks.trim(),
+        lineResults: lineDrafts
+      }).unwrap();
+
+      dispatch(addToast({ type: 'success', message: res.message }));
+      setInspectingGrn(null);
+      if (res.scns && res.scns.length > 0) {
+        setActiveSubTab('scn');
+      }
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || 'We could not complete this inspection right now.'
+        })
+      );
+    }
+  };
+
+  // SCN Corrective Action Modal State
+  const [resolvingScn, setResolvingScn] = useState<any | null>(null);
+  const [selectedAction, setSelectedAction] = useState<
+    'RETURN_TO_VENDOR' | 'RETURN_FOR_REWORK' | 'DEVIATION'
+  >('RETURN_TO_VENDOR');
+  const [actionNotes, setActionNotes] = useState('');
+  const [autoCreateDoc, setAutoCreateDoc] = useState(true);
+
+  const handleOpenResolveScn = (scn: any) => {
+    setResolvingScn(scn);
+    setSelectedAction('RETURN_TO_VENDOR');
+    setActionNotes('');
+    setAutoCreateDoc(true);
+  };
+
+  const handleConfirmCorrectiveAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolvingScn) return;
+    try {
+      const res = await resolveScn({
+        id: resolvingScn.id || resolvingScn._id,
+        correctiveAction: selectedAction,
+        correctiveActionNotes: actionNotes.trim(),
+        autoCreateDocument: selectedAction === 'DEVIATION' ? false : autoCreateDoc
+      }).unwrap();
+
+      dispatch(addToast({ type: 'success', message: res.message }));
+      setResolvingScn(null);
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || 'We could not apply this corrective action right now.'
+        })
+      );
+    }
+  };
+
+  // Printable SCN PDF
+  const handlePrintScn = (scn: any) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const logoUrl = `${origin}/branding/mh_logo_plate.png`;
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(scn.scnNumber)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; font-size: 12px; margin: 0; }
+    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #FF6A00; padding-bottom: 10px; margin-bottom: 14px; }
+    .hdr img { height: 46px; object-fit: contain; }
+    .title { text-align: right; }
+    .title h1 { margin: 0; font-size: 16px; color: #b91c1c; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
+    th { background: #f8fafc; font-size: 11px; text-transform: uppercase; color: #475569; }
+    .box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <img src="${logoUrl}" alt="Machine House" />
+    <div class="title">
+      <h1>SUPPLIER CORRECTIVE NOTICE (SCN)</h1>
+      <div style="font-family:monospace;font-weight:800;font-size:13px;color:#0f172a;">${escapeHtml(scn.scnNumber)}</div>
+      <div style="font-size:11px;color:#64748b;">Date: ${escapeHtml(formatDate(scn.createdAt))}</div>
+    </div>
+  </div>
+  <table>
+    <tbody>
+      <tr><th style="width:22%;">Vendor</th><td>${escapeHtml(scn.vendorName || '—')}</td><th style="width:22%;">GRN Number</th><td style="font-family:monospace;">${escapeHtml(scn.grnNumber)}</td></tr>
+      <tr><th>PO Number</th><td style="font-family:monospace;">${escapeHtml(scn.poNumber || '—')}</td><th>Work Order</th><td style="font-family:monospace;">${escapeHtml(scn.projectId || '—')}</td></tr>
+      <tr><th>Item Code</th><td style="font-family:monospace;font-weight:700;">${escapeHtml(scn.itemCode)}</td><th>Item Name</th><td>${escapeHtml(scn.itemName)}</td></tr>
+      <tr><th>Received Qty</th><td style="font-family:monospace;font-weight:700;">${scn.receivedQty} ${escapeHtml(scn.uom)}</td><th>Approved / Rejected</th><td style="font-family:monospace;font-weight:700;">${scn.approvedQty} OK / <span style="color:#dc2626;">${scn.rejectedQty} REJECTED</span></td></tr>
+    </tbody>
+  </table>
+  <div class="box">
+    <div style="font-weight:800;color:#991b1b;margin-bottom:4px;">Rejection Reason:</div>
+    <div>${escapeHtml(scn.rejectionReason || '—')}</div>
+    ${scn.inspectorRemarks ? `<div style="margin-top:6px;font-size:11px;color:#475569;"><strong>Inspector Remarks:</strong> ${escapeHtml(scn.inspectorRemarks)}</div>` : ''}
+  </div>
+  <table style="margin-top:14px;">
+    <tbody>
+      <tr><th style="width:24%;">Corrective Action</th><td style="font-weight:700;">${escapeHtml(String(scn.correctiveAction || 'PENDING').replace(/_/g, ' '))}</td></tr>
+      <tr><th>Linked Document</th><td style="font-family:monospace;">${escapeHtml(scn.linkedDocNumber || '—')}</td></tr>
+      <tr><th>Action Notes</th><td>${escapeHtml(scn.correctiveActionNotes || '—')}</td></tr>
+      <tr><th>Inspected By / Resolved By</th><td>${escapeHtml(scn.createdByName || 'QC')} / ${escapeHtml(scn.resolvedByName || 'Pending')}</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>`;
+    const w = window.open('', '_blank', 'width=880,height=740');
+    if (!w) return;
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 300);
+  };
+
+  // Filtered Lists
+  const qLower = searchTerm.trim().toLowerCase();
+
+  const filteredPendingGrns = useMemo(
+    () =>
+      pendingGrns.filter((g: any) => {
+        if (!qLower) return true;
+        return (
+          String(g.grnNumber || '').toLowerCase().includes(qLower) ||
+          String(g.poNumber || '').toLowerCase().includes(qLower) ||
+          String(g.vendorName || '').toLowerCase().includes(qLower) ||
+          String(g.projectId || '').toLowerCase().includes(qLower)
+        );
+      }),
+    [pendingGrns, qLower]
+  );
+
+  const filteredScns = useMemo(
+    () =>
+      scns.filter((s: any) => {
+        if (scnStatusFilter !== 'ALL' && s.status !== scnStatusFilter) return false;
+        if (!qLower) return true;
+        return (
+          String(s.scnNumber || '').toLowerCase().includes(qLower) ||
+          String(s.grnNumber || '').toLowerCase().includes(qLower) ||
+          String(s.vendorName || '').toLowerCase().includes(qLower) ||
+          String(s.itemCode || '').toLowerCase().includes(qLower) ||
+          String(s.itemName || '').toLowerCase().includes(qLower) ||
+          String(s.rejectionReason || '').toLowerCase().includes(qLower)
+        );
+      }),
+    [scns, scnStatusFilter, qLower]
+  );
+
+  const filteredHistory = useMemo(
+    () =>
+      inspections.filter((i: any) => {
+        if (!qLower) return true;
+        return (
+          String(i.inspectionNumber || '').toLowerCase().includes(qLower) ||
+          String(i.grnNumber || '').toLowerCase().includes(qLower) ||
+          String(i.poNumber || '').toLowerCase().includes(qLower) ||
+          String(i.itemCode || '').toLowerCase().includes(qLower) ||
+          String(i.itemName || '').toLowerCase().includes(qLower)
+        );
+      }),
+    [inspections, qLower]
   );
 
   return (
-    <div className="space-y-4">
-      {/* KPI Counters */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-              Total Inward
-            </div>
-            <div className="text-base font-extrabold text-slate-900 mt-0.5">
-              {gateEntries.length}
-            </div>
-          </div>
-          <div className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center">
-            <Truck size={16} />
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-              Quarantine Hold
-            </div>
-            <div className="text-base font-extrabold text-amber-600 mt-0.5">
-              {quarantineHoldCount}
-            </div>
-          </div>
-          <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-            <Clock size={16} />
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-              QC Accepted
-            </div>
-            <div className="text-base font-extrabold text-emerald-600 mt-0.5">
-              {acceptedQcCount}
-            </div>
-          </div>
-          <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <ShieldCheck size={16} />
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-              QC Rejected
-            </div>
-            <div className="text-base font-extrabold text-red-600 mt-0.5">
-              {rejectedQcCount}
-            </div>
-          </div>
-          <div className="w-8 h-8 rounded-xl bg-red-50 text-red-600 flex items-center justify-center">
-            <AlertTriangle size={16} />
-          </div>
-        </div>
-      </div>
-
-      {/* Sub-View Switcher & Toolbar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-xl w-fit border border-slate-200">
+    <div className="space-y-5">
+      {/* Top Button-Type Sub-Tabs + Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => setActiveSection('inspections')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeSection === 'inspections'
-                ? 'bg-orange-500 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+            type="button"
+            onClick={() => setActiveSubTab('pending-grns')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeSubTab === 'pending-grns'
+                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            <CheckSquare size={13} />
-            <span>Inspection Reports</span>
+            <Clock size={14} />
+            <span>Pending GRN Inspection</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold ${
+                activeSubTab === 'pending-grns'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {pendingGrns.length}
+            </span>
           </button>
+
           <button
-            onClick={() => setActiveSection('gate-entries')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeSection === 'gate-entries'
-                ? 'bg-orange-500 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+            type="button"
+            onClick={() => setActiveSubTab('scn')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeSubTab === 'scn'
+                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            <ShieldAlert size={13} />
-            <span>Quarantine Gate Entry</span>
+            <FileWarning size={14} />
+            <span>SCN &amp; Corrective Actions</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold ${
+                activeSubTab === 'scn'
+                  ? 'bg-white/20 text-white'
+                  : openScnCount > 0
+                  ? 'bg-red-100 text-red-700'
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {openScnCount} Hold
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('history')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeSubTab === 'history'
+                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            <CheckSquare size={14} />
+            <span>Inspection History</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
-          <div className="relative flex-1">
-            <Search
-              size={15}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-            />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-56">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Search..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
+              placeholder="Search GRN, SCN, item, vendor..."
+              className="w-full pl-8 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
             />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
 
-          {activeSection === 'inspections' ? (
-            <button
-              onClick={() => {
-                setQcForm({
-                  gateEntryId: '',
-                  projectId: activeProjectId || '',
-                  poNumber: '',
-                  itemCode: '',
-                  itemName: '',
-                  receivedQty: 1,
-                  acceptedQty: 1,
-                  rejectedQty: 0,
-                  overallVerdict: 'ACCEPTED',
-                  inspectorRemarks: ''
-                });
-                setIsQcModalOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white shadow-xs shadow-orange-500/20 transition-all shrink-0"
-            >
-              <Plus size={15} /> Log Inspection
-            </button>
-          ) : (
-            <button
-              onClick={() => {
-                setGateForm({
-                  poNumber: '',
-                  projectId: activeProjectId || '',
-                  vendorName: '',
-                  challanOrInvoiceNumber: '',
-                  vehicleNumber: '',
-                  itemsCount: 1,
-                  notes: ''
-                });
-                setIsGateModalOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white shadow-xs shadow-orange-500/20 transition-all shrink-0"
-            >
-              <Plus size={15} /> Gate Entry
-            </button>
+          {activeSubTab === 'scn' && (
+            <div className="w-44">
+              <SearchableSelect
+                label="Status"
+                value={scnStatusFilter}
+                onChange={(val) => setScnStatusFilter(val || 'ALL')}
+                options={ACTION_OPTIONS}
+                allOptionLabel="All SCNs"
+                placeholder="Filter status..."
+                align="right"
+              />
+            </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              refetchPending();
+              refetchScn();
+              if (activeSubTab === 'history') refetchHistory();
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+          >
+            <RotateCcw size={13} />
+            <span>Refresh</span>
+          </button>
         </div>
       </div>
 
-      {/* SECTION 1: INSPECTION REPORTS TABLE */}
-      {activeSection === 'inspections' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      {/* TAB 1: PENDING GRN INSPECTION QUEUE */}
+      {activeSubTab === 'pending-grns' && (
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-extrabold uppercase tracking-wider text-[11px]">
-                  <th className="py-3 px-4">QC Report #</th>
-                  <th className="py-3 px-4">Project</th>
-                  <th className="py-3 px-4">PO Ref</th>
-                  <th className="py-3 px-4">Item Code</th>
-                  <th className="py-3 px-4">Description</th>
-                  <th className="py-3 px-4">Accepted / Total</th>
-                  <th className="py-3 px-4">Verdict</th>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
+                  <th className="py-3 px-4 w-10 text-center">#</th>
+                  <th className="py-3 px-4">GRN Number</th>
+                  <th className="py-3 px-4">Vendor</th>
+                  <th className="py-3 px-4">PO / Work Order</th>
+                  <th className="py-3 px-4 text-center">Items</th>
+                  <th className="py-3 px-4">Received Date</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {loadingInspections ? (
+                {loadingPending ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
-                      Loading...
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Loading pending GRNs...
                     </td>
                   </tr>
-                ) : filteredInspections.length === 0 ? (
+                ) : filteredPendingGrns.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
-                      No inspection reports found.
+                    <td colSpan={8} className="py-12 text-center text-slate-400 font-medium">
+                      No GRNs pending incoming quality inspection.
                     </td>
                   </tr>
                 ) : (
-                  filteredInspections.map((qc: any) => (
-                    <tr
-                      key={qc._id}
-                      className="hover:bg-slate-50/70 transition-colors"
-                    >
+                  filteredPendingGrns.map((grn: any, idx: number) => (
+                    <tr key={grn.id || idx} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
                       <td className="py-3 px-4 font-mono font-bold text-orange-600">
-                        {qc.inspectionNumber}
+                        {grn.grnNumber}
                       </td>
-                      <td className="py-3 px-4 font-mono font-semibold text-slate-900">
-                        {qc.projectId || '—'}
-                      </td>
+                      <td className="py-3 px-4 font-bold text-slate-900">{grn.vendorName || '—'}</td>
                       <td className="py-3 px-4 font-mono text-slate-600">
-                        {qc.poNumber}
-                      </td>
-                      <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                        {qc.itemCode}
-                      </td>
-                      <td className="py-3 px-4 font-semibold text-slate-900 max-w-xs truncate">
-                        {qc.itemName}
-                      </td>
-                      <td className="py-3 px-4 font-mono">
-                        <span className="text-emerald-700 font-bold">
-                          {qc.acceptedQty?.baseQty ?? 0}
-                        </span>
-                        <span className="text-slate-400"> / </span>
-                        <span>{qc.receivedQty?.baseQty ?? 0}</span>
-                      </td>
-                      <td className="py-3 px-4">
-                        {qc.overallVerdict === 'ACCEPTED' ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 size={11} /> Accepted
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200">
-                            <AlertTriangle size={11} /> {qc.overallVerdict}
-                          </span>
+                        <div>{grn.poNumber || 'Direct GRN'}</div>
+                        {grn.projectId && (
+                          <div className="text-[10px] text-slate-400">{grn.projectId}</div>
                         )}
                       </td>
+                      <td className="py-3 px-4 text-center font-mono font-bold text-slate-900">
+                        {Array.isArray(grn.items) ? grn.items.length : 0}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600">
+                        {formatDate(grn.receivedDate)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-50 text-amber-700 border border-amber-200">
+                          <Clock size={11} />
+                          <span>Pending IQC</span>
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInspectModal(grn)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 cursor-pointer transition-all"
+                        >
+                          <ClipboardCheck size={13} />
+                          <span>Inspect GRN</span>
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -368,66 +527,108 @@ export default function IncomingInspectionTab() {
         </div>
       )}
 
-      {/* SECTION 2: QUARANTINE GATE ENTRY TABLE */}
-      {activeSection === 'gate-entries' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      {/* TAB 2: SCN & CORRECTIVE ACTIONS */}
+      {activeSubTab === 'scn' && (
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-extrabold uppercase tracking-wider text-[11px]">
-                  <th className="py-3 px-4">Gate Entry #</th>
-                  <th className="py-3 px-4">Project</th>
-                  <th className="py-3 px-4">PO Ref</th>
-                  <th className="py-3 px-4">Vendor</th>
-                  <th className="py-3 px-4">Invoice / Challan</th>
-                  <th className="py-3 px-4">Vehicle #</th>
-                  <th className="py-3 px-4">State</th>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
+                  <th className="py-3 px-3.5">SCN No.</th>
+                  <th className="py-3 px-3.5">GRN / Vendor</th>
+                  <th className="py-3 px-3.5">Item</th>
+                  <th className="py-3 px-3.5 text-center">Rejected Hold Qty</th>
+                  <th className="py-3 px-3.5">Rejection Reason</th>
+                  <th className="py-3 px-3.5">Corrective Action</th>
+                  <th className="py-3 px-3.5">Linked Doc</th>
+                  <th className="py-3 px-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {loadingGate ? (
+                {loadingScn ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
-                      Loading...
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Loading SCN records...
                     </td>
                   </tr>
-                ) : filteredGateEntries.length === 0 ? (
+                ) : filteredScns.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
-                      No gate entries recorded.
+                    <td colSpan={8} className="py-12 text-center text-slate-400 font-medium">
+                      No Supplier Corrective Notices (SCNs) found.
                     </td>
                   </tr>
                 ) : (
-                  filteredGateEntries.map((entry: any) => (
-                    <tr
-                      key={entry._id}
-                      className="hover:bg-slate-50/70 transition-colors"
-                    >
-                      <td className="py-3 px-4 font-mono font-bold text-orange-600">
-                        {entry.gateEntryNumber}
-                      </td>
-                      <td className="py-3 px-4 font-mono font-semibold text-slate-900">
-                        {entry.projectId || '—'}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-600">
-                        {entry.poNumber}
-                      </td>
-                      <td className="py-3 px-4 font-semibold text-slate-900">
-                        {entry.vendorName}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-600">
-                        {entry.challanOrInvoiceNumber || '—'}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-600 uppercase">
-                        {entry.vehicleNumber || '—'}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                          <Clock size={11} /> {entry.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
+                  filteredScns.map((scn: any) => {
+                    const isOpen = scn.status === 'OPEN_HOLD';
+                    return (
+                      <tr key={scn.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3 px-3.5 font-mono font-extrabold text-red-700">
+                          <div>{scn.scnNumber}</div>
+                          <div className="text-[10px] font-normal text-slate-400">
+                            {formatDate(scn.createdAt)}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <div className="font-bold text-slate-900">{scn.vendorName || '—'}</div>
+                          <div className="text-[10px] font-mono text-slate-500">
+                            {scn.grnNumber} {scn.poNumber ? `• ${scn.poNumber}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          <div className="font-mono font-bold text-slate-900">{scn.itemCode}</div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                            {scn.itemName}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3.5 text-center">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono font-extrabold text-[11px] bg-red-50 text-red-700 border border-red-200">
+                            {scn.rejectedQty} {scn.uom}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3.5 text-slate-700 max-w-xs">
+                          <div className="line-clamp-2">{scn.rejectionReason || '—'}</div>
+                        </td>
+                        <td className="py-3 px-3.5">
+                          {isOpen ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-50 text-amber-700 border border-amber-200">
+                              <AlertTriangle size={11} />
+                              <span>On Hold</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <CheckCircle2 size={11} />
+                              <span>{String(scn.correctiveAction || '').replace(/_/g, ' ')}</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3.5 font-mono text-[11px] font-bold text-slate-700">
+                          {scn.linkedDocNumber || (scn.correctiveAction === 'DEVIATION' ? 'Stock Released' : '—')}
+                        </td>
+                        <td className="py-3 px-3.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handlePrintScn(scn)}
+                              title="Print / Download SCN PDF"
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Printer size={14} />
+                            </button>
+                            {isOpen && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenResolveScn(scn)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs cursor-pointer"
+                              >
+                                <Wrench size={12} />
+                                <span>Corrective Action</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -435,348 +636,345 @@ export default function IncomingInspectionTab() {
         </div>
       )}
 
-      {/* Log QC Inspection Modal */}
-      {isQcModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden my-8">
+      {/* TAB 3: INSPECTION HISTORY */}
+      {activeSubTab === 'history' && (
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">
+                  <th className="py-3 px-4">QC No.</th>
+                  <th className="py-3 px-4">GRN / PO</th>
+                  <th className="py-3 px-4">Item</th>
+                  <th className="py-3 px-4 text-center">Received</th>
+                  <th className="py-3 px-4 text-center">Approved</th>
+                  <th className="py-3 px-4 text-center">Rejected</th>
+                  <th className="py-3 px-4">Verdict</th>
+                  <th className="py-3 px-4">Inspected By</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {loadingHistory ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Loading inspection history...
+                    </td>
+                  </tr>
+                ) : filteredHistory.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      No completed inspections yet.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredHistory.map((ins: any) => {
+                    const rec = ins.receivedQty?.baseQty ?? ins.receivedQty ?? 0;
+                    const acc = ins.acceptedQty?.baseQty ?? ins.acceptedQty ?? 0;
+                    const rej = ins.rejectedQty?.baseQty ?? ins.rejectedQty ?? 0;
+                    const uom = ins.receivedQty?.baseUom || 'Nos';
+                    return (
+                      <tr key={ins.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                          {ins.inspectionNumber}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-600">
+                          <div>{ins.grnNumber || '—'}</div>
+                          <div className="text-[10px] text-slate-400">{ins.poNumber}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-mono font-bold text-slate-900">{ins.itemCode}</div>
+                          <div className="text-[11px] text-slate-500">{ins.itemName}</div>
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold">
+                          {rec} {uom}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-emerald-700">
+                          {acc}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-red-700">
+                          {rej}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                              ins.overallVerdict === 'ACCEPTED'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : ins.overallVerdict === 'PARTIALLY_ACCEPTED'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                            }`}
+                          >
+                            {String(ins.overallVerdict || '').replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-800">{ins.createdByName || 'QC'}</div>
+                          <div className="text-[10px] font-mono text-slate-400">
+                            {formatDateTime(ins.inspectedAt)}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 1: LINE-BY-LINE GRN INSPECTION MODAL */}
+      {inspectingGrn && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitGrnInspection}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden"
+          >
+            {/* Crisp White Header with Amber Accent Stripe */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <ShieldCheck size={18} />
                 </div>
-                <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
-                  Log QC Inspection
-                </h3>
+                <div>
+                  <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
+                    Incoming Quality Inspection — {inspectingGrn.grnNumber}
+                  </h3>
+                  <div className="text-[11px] text-slate-500 font-medium">
+                    {inspectingGrn.vendorName} • {inspectingGrn.poNumber || 'Direct GRN'}
+                  </div>
+                </div>
               </div>
               <button
-                onClick={() => setIsQcModalOpen(false)}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors"
+                type="button"
+                onClick={() => setInspectingGrn(null)}
+                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form
-              onSubmit={handleCreateInspection}
-              className="p-6 space-y-4 max-h-[75vh] overflow-y-auto"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    PO Number
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="PO number"
-                    value={qcForm.poNumber}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, poNumber: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Work Order No.
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="WO-2026-1001"
-                    value={qcForm.projectId}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, projectId: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Item Code
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Item code"
-                    value={qcForm.itemCode}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, itemCode: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono uppercase"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Item Name
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Item name"
-                    value={qcForm.itemName}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, itemName: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Received Quantity
-                  </label>
-                  <input
-                    type="number"
-                    value={qcForm.receivedQty}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, receivedQty: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Accepted Quantity
-                  </label>
-                  <input
-                    type="number"
-                    value={qcForm.acceptedQty}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, acceptedQty: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Rejected Quantity
-                  </label>
-                  <input
-                    type="number"
-                    value={qcForm.rejectedQty}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, rejectedQty: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Overall Verdict
-                  </label>
-                  <select
-                    value={qcForm.overallVerdict}
-                    onChange={(e) =>
-                      setQcForm({ ...qcForm, overallVerdict: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
-                  >
-                    <option value="ACCEPTED">ACCEPTED</option>
-                    <option value="REJECTED">REJECTED</option>
-                    <option value="REWORK">REWORK</option>
-                  </select>
-                </div>
+            <div className="p-6 overflow-y-auto flex-1 space-y-4">
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase">
+                      <th className="py-2.5 px-3">Item</th>
+                      <th className="py-2.5 px-3 text-center w-24">Received</th>
+                      <th className="py-2.5 px-3 text-center w-28">Approved (Stock)</th>
+                      <th className="py-2.5 px-3 text-center w-28">Rejected (Hold)</th>
+                      <th className="py-2.5 px-3">Rejection Reason (Required if Rejected &gt; 0)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {lineDrafts.map((lr, idx) => (
+                      <tr key={idx} className={lr.rejectedQty > 0 ? 'bg-red-50/30' : ''}>
+                        <td className="py-3 px-3">
+                          <div className="font-mono font-bold text-slate-900">{lr.itemCode}</div>
+                          <div className="text-[11px] text-slate-500">{lr.itemName}</div>
+                        </td>
+                        <td className="py-3 px-3 text-center font-mono font-bold text-slate-900">
+                          {lr.receivedQty} {lr.uom}
+                        </td>
+                        <td className="py-3 px-3">
+                          <input
+                            type="number"
+                            min={0}
+                            max={lr.receivedQty}
+                            step="any"
+                            value={lr.approvedQty}
+                            onChange={(e) => handleUpdateLineApproved(idx, e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50/40 text-center font-mono font-bold text-emerald-800 focus:bg-white focus:border-emerald-500 focus:outline-none"
+                          />
+                        </td>
+                        <td className="py-3 px-3">
+                          <input
+                            type="number"
+                            min={0}
+                            max={lr.receivedQty}
+                            step="any"
+                            value={lr.rejectedQty}
+                            onChange={(e) => handleUpdateLineRejected(idx, e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-xl border border-red-300 bg-red-50/40 text-center font-mono font-bold text-red-800 focus:bg-white focus:border-red-500 focus:outline-none"
+                          />
+                        </td>
+                        <td className="py-3 px-3">
+                          <input
+                            type="text"
+                            disabled={lr.rejectedQty <= 0}
+                            required={lr.rejectedQty > 0}
+                            value={lr.rejectionReason}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setLineDrafts((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx], rejectionReason: val };
+                                return next;
+                              });
+                            }}
+                            placeholder={
+                              lr.rejectedQty > 0
+                                ? 'Enter defect / rejection reason (generates SCN)...'
+                                : 'No rejection'
+                            }
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:border-orange-500 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Inspector Remarks
+                  Inspector Remarks (Optional)
                 </label>
-                <textarea
-                  rows={2}
-                  placeholder="Remarks"
-                  value={qcForm.inspectorRemarks}
-                  onChange={(e) =>
-                    setQcForm({ ...qcForm, inspectorRemarks: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
+                <input
+                  type="text"
+                  value={globalInspectorRemarks}
+                  onChange={(e) => setGlobalInspectorRemarks(e.target.value)}
+                  placeholder="Inspection notes..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:outline-none text-xs"
                 />
               </div>
+            </div>
 
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsQcModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold rounded-xl text-slate-600 hover:bg-slate-100 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-orange-500 text-white hover:bg-orange-600 transition-colors shadow-xs"
-                >
-                  <Send size={14} /> Submit Report
-                </button>
-              </div>
-            </form>
-          </div>
+            <div className="bg-white border-t border-slate-200 px-6 py-4 flex items-center justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setInspectingGrn(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingQc}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <ShieldCheck size={14} />
+                <span>{isSubmittingQc ? 'Saving Inspection...' : 'Complete QC Inspection'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* Record Gate Entry Modal */}
-      {isGateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden my-8">
+      {/* MODAL 2: SCN CORRECTIVE ACTION MODAL */}
+      {resolvingScn && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmCorrectiveAction}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl flex flex-col overflow-hidden"
+          >
+            {/* Crisp White Header with Amber Accent Stripe */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <ShieldAlert size={18} />
                 </div>
-                <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
-                  Quarantine Gate Entry
-                </h3>
+                <div>
+                  <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
+                    Corrective Action — {resolvingScn.scnNumber}
+                  </h3>
+                  <div className="text-[11px] font-mono text-slate-500">
+                    {resolvingScn.itemCode} • {resolvingScn.rejectedQty} {resolvingScn.uom} On Hold
+                  </div>
+                </div>
               </div>
               <button
-                onClick={() => setIsGateModalOpen(false)}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors"
+                type="button"
+                onClick={() => setResolvingScn(null)}
+                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form
-              onSubmit={handleCreateGateEntry}
-              className="p-6 space-y-4 max-h-[75vh] overflow-y-auto"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    PO Number
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="PO number"
-                    value={gateForm.poNumber}
-                    onChange={(e) =>
-                      setGateForm({ ...gateForm, poNumber: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono uppercase"
-                    required
-                  />
-                </div>
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-900">
+                <span className="font-bold">Rejection Reason: </span>
+                <span>{resolvingScn.rejectionReason}</span>
+              </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Work Order No.
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="WO-2026-1001"
-                    value={gateForm.projectId}
-                    onChange={(e) =>
-                      setGateForm({ ...gateForm, projectId: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Vendor Name
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Vendor name"
-                    value={gateForm.vendorName}
-                    onChange={(e) =>
-                      setGateForm({ ...gateForm, vendorName: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Invoice / Challan #
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Invoice or challan"
-                    value={gateForm.challanOrInvoiceNumber}
-                    onChange={(e) =>
-                      setGateForm({
-                        ...gateForm,
-                        challanOrInvoiceNumber: e.target.value
-                      })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Vehicle Number
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Vehicle number"
-                    value={gateForm.vehicleNumber}
-                    onChange={(e) =>
-                      setGateForm({ ...gateForm, vehicleNumber: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 uppercase font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Items Count
-                  </label>
-                  <input
-                    type="number"
-                    value={gateForm.itemsCount}
-                    onChange={(e) =>
-                      setGateForm({
-                        ...gateForm,
-                        itemsCount: Number(e.target.value) || 1
-                      })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono"
-                  />
+              <div className="space-y-2">
+                <label className="block font-bold text-slate-800">Select Corrective Action *</label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    { id: 'RETURN_TO_VENDOR', label: 'Return to Vendor', icon: Undo2 },
+                    { id: 'RETURN_FOR_REWORK', label: 'Return for Rework', icon: Wrench },
+                    { id: 'DEVIATION', label: 'Accept Deviation', icon: CheckCircle2 }
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    const active = selectedAction === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSelectedAction(opt.id as any)}
+                        className={`p-3 rounded-xl border text-left font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                          active
+                            ? 'bg-orange-500 text-white border-orange-500 shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon size={15} className="shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
+              {selectedAction !== 'DEVIATION' && (
+                <label className="flex items-center gap-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoCreateDoc}
+                    onChange={(e) => setAutoCreateDoc(e.target.checked)}
+                    className="rounded border-amber-400 text-orange-600 focus:ring-orange-500"
+                  />
+                  <span>
+                    {selectedAction === 'RETURN_FOR_REWORK'
+                      ? 'Auto-create Returnable Rework DC in Store'
+                      : 'Auto-create Vendor Return Bill / Debit Note in Purchase'}
+                  </span>
+                </label>
+              )}
+
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Notes
+                <label className="block font-bold text-slate-700 mb-1">
+                  Corrective Action Notes (Optional)
                 </label>
                 <textarea
                   rows={2}
-                  placeholder="Notes"
-                  value={gateForm.notes}
-                  onChange={(e) =>
-                    setGateForm({ ...gateForm, notes: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500"
+                  value={actionNotes}
+                  onChange={(e) => setActionNotes(e.target.value)}
+                  placeholder="Enter approval/deviation note, rework instruction, or return reference..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:outline-none text-xs"
                 />
               </div>
+            </div>
 
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsGateModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold rounded-xl text-slate-600 hover:bg-slate-100 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-orange-500 text-white hover:bg-orange-600 transition-colors shadow-xs"
-                >
-                  <Send size={14} /> Record Entry
-                </button>
-              </div>
-            </form>
-          </div>
+            <div className="bg-white border-t border-slate-200 px-6 py-4 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setResolvingScn(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isResolvingScn}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 size={14} />
+                <span>{isResolvingScn ? 'Applying...' : 'Confirm Corrective Action'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -6,716 +6,1029 @@ import {
   Users,
   FileSpreadsheet,
   PackageCheck,
-  Clock,
+  Wallet,
   Truck,
   Calendar,
-  FileText,
   Search,
   RotateCcw,
   Eye,
   X,
-  AlertCircle,
   ExternalLink,
   ChevronRight,
-  TrendingUp,
-  Building2,
-  Info
+  Layers,
+  AlertTriangle,
+  CheckCircle2,
+  Clock
 } from 'lucide-react';
-import {
-  useGetCustomerPosQuery,
-  useGetCustomersQuery,
-  useGetLeadsQuery
-} from '../api/crmApi';
+import { useGetCustomerPosQuery, useGetCustomersQuery } from '../api/crmApi';
+import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
+import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+
+type DateScope = 'all' | 'this_month' | 'last_month' | 'custom';
+
+const formatINR = (amount?: number | string): string => {
+  const num = Number(amount || 0);
+  if (num >= 10000000) return `₹${(num / 10000000).toFixed(2)} Cr`;
+  if (num >= 100000) return `₹${(num / 100000).toFixed(2)} L`;
+  return `₹${Math.round(num).toLocaleString('en-IN')}`;
+};
+
+const formatDateShort = (dateStr?: string | null): string => {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+
+const formatDateTime = (dateStr?: string | null): string => {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+};
+
+const getBarWidthClass = (pct: number): string => {
+  if (pct >= 98) return 'w-full';
+  if (pct >= 90) return 'w-11/12';
+  if (pct >= 80) return 'w-4/5';
+  if (pct >= 75) return 'w-3/4';
+  if (pct >= 66) return 'w-2/3';
+  if (pct >= 60) return 'w-3/5';
+  if (pct >= 50) return 'w-1/2';
+  if (pct >= 40) return 'w-2/5';
+  if (pct >= 33) return 'w-1/3';
+  if (pct >= 25) return 'w-1/4';
+  if (pct >= 20) return 'w-1/5';
+  if (pct >= 15) return 'w-1/6';
+  if (pct >= 8) return 'w-1/12';
+  if (pct > 0) return 'w-2';
+  return 'w-0';
+};
+
+const PO_STAGES = [
+  {
+    key: 'RECEIVED',
+    label: 'Received',
+    bar: 'bg-sky-500',
+    badge: 'bg-sky-50 text-sky-700 border-sky-200',
+    dot: 'bg-sky-500'
+  },
+  {
+    key: 'OA_ISSUED',
+    label: 'OA Issued',
+    bar: 'bg-indigo-500',
+    badge: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    dot: 'bg-indigo-500'
+  },
+  {
+    key: 'WORK_ORDER_CREATED',
+    label: 'WO Created',
+    bar: 'bg-amber-500',
+    badge: 'bg-amber-50 text-amber-700 border-amber-200',
+    dot: 'bg-amber-500'
+  },
+  {
+    key: 'IN_PROGRESS',
+    label: 'In Progress',
+    bar: 'bg-orange-500',
+    badge: 'bg-orange-50 text-orange-700 border-orange-200',
+    dot: 'bg-orange-500'
+  },
+  {
+    key: 'DISPATCHED',
+    label: 'Dispatched',
+    bar: 'bg-teal-500',
+    badge: 'bg-teal-50 text-teal-700 border-teal-200',
+    dot: 'bg-teal-500'
+  },
+  {
+    key: 'COMMISSIONED',
+    label: 'Commissioned',
+    bar: 'bg-emerald-500',
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    dot: 'bg-emerald-500'
+  }
+] as const;
+
+const STAGE_MAP: Record<string, { label: string; badge: string }> = {
+  RECEIVED: { label: 'Received', badge: 'bg-sky-50 text-sky-700 border-sky-200' },
+  PENDING_ADVANCE: { label: 'Received', badge: 'bg-sky-50 text-sky-700 border-sky-200' },
+  OA_ISSUED: { label: 'OA Issued', badge: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  WORK_ORDER_CREATED: { label: 'WO Created', badge: 'bg-amber-50 text-amber-700 border-amber-200' },
+  IN_PROGRESS: { label: 'In Progress', badge: 'bg-orange-50 text-orange-700 border-orange-200' },
+  DISPATCHED: { label: 'Dispatched', badge: 'bg-teal-50 text-teal-700 border-teal-200' },
+  COMMISSIONED: { label: 'Commissioned', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  CANCELLED: { label: 'Cancelled', badge: 'bg-red-50 text-red-700 border-red-200' }
+};
+
+const normalizeStageKey = (status?: string): string => {
+  const s = String(status || 'RECEIVED').toUpperCase();
+  if (s === 'PENDING_ADVANCE') return 'RECEIVED';
+  return s;
+};
+
+interface OrderLineRow {
+  id: string;
+  poId: string;
+  poNumber: string;
+  companyName: string;
+  productCode: string;
+  productDescription: string;
+  quantity: number;
+  uom: string;
+  poDate: string | null;
+  committedDate: string | null;
+  committedDateLabel: string;
+  stageKey: string;
+  stageLabel: string;
+  poValueINR: number;
+  rawPo: any;
+}
 
 export default function SalesDashboardSubTab() {
+  // Date Scope Filter (default: All Time)
+  const [dateScope, setDateScope] = useState<DateScope>('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+
+  // Table Filters & Sorting
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [columnFilters, setColumnFilters] = useState<Record<string, string[] | null>>({});
+  const [sortField, setSortField] = useState<string>('committedDate');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+
+  // Preview Dossier
   const [previewPo, setPreviewPo] = useState<any | null>(null);
 
-  // Queries
-  const { data: posData, isLoading: isLoadingPos } = useGetCustomerPosQuery({});
+  // Smart API calls (only Customer POs + Customers — no unnecessary full Leads fetch)
+  const { data: posData, isLoading: isLoadingPos, isFetching: isFetchingPos, refetch } = useGetCustomerPosQuery({});
   const { data: customersData, isLoading: isLoadingCustomers } = useGetCustomersQuery({});
-  const { data: leadsData, isLoading: isLoadingLeads } = useGetLeadsQuery({});
 
-  const customerPos = useMemo(() => posData?.customerPos || [], [posData]);
+  const allCustomerPos = useMemo(() => posData?.customerPos || [], [posData]);
   const customers = useMemo(() => customersData?.customers || [], [customersData]);
-  const leads = useMemo(() => leadsData?.leads || [], [leadsData]);
 
-  // Today's Date formatted
-  const reportingDateStr = useMemo(() => {
-    return new Date().toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric'
+  // Apply PO Date Scope Filter
+  const scopedPos = useMemo(() => {
+    if (dateScope === 'all') return allCustomerPos;
+
+    const now = new Date();
+    let start: Date | null = null;
+    let end: Date | null = null;
+
+    if (dateScope === 'this_month') {
+      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    } else if (dateScope === 'last_month') {
+      start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+    } else if (dateScope === 'custom') {
+      if (fromDate) {
+        start = new Date(fromDate);
+        start.setHours(0, 0, 0, 0);
+      }
+      if (toDate) {
+        end = new Date(toDate);
+        end.setHours(23, 59, 59, 999);
+      }
+    }
+
+    if (!start && !end) return allCustomerPos;
+
+    return allCustomerPos.filter((po: any) => {
+      const rawDate = po.poDate || po.createdAt;
+      if (!rawDate) return false;
+      const d = new Date(rawDate);
+      if (Number.isNaN(d.getTime())) return false;
+      if (start && d < start) return false;
+      if (end && d > end) return false;
+      return true;
     });
-  }, []);
+  }, [allCustomerPos, dateScope, fromDate, toDate]);
 
-  // Flatten PO line items into order tracking rows
-  const orderLines = useMemo(() => {
-    const lines: Array<{
+  // Active (non-cancelled) POs for KPI & Stage totals
+  const activeScopedPos = useMemo(
+    () => scopedPos.filter((po: any) => normalizeStageKey(po.status) !== 'CANCELLED'),
+    [scopedPos]
+  );
+
+  // KPI Metrics
+  const totalOrderValueINR = useMemo(() => {
+    return activeScopedPos.reduce((sum: number, po: any) => {
+      const amt = Number(po.totalAmount?.baseAmountINR ?? po.totalAmount?.amount ?? po.totalValue ?? 0);
+      return sum + (Number.isFinite(amt) ? amt : 0);
+    }, 0);
+  }, [activeScopedPos]);
+
+  const totalActivePos = activeScopedPos.length;
+
+  const totalMachinesOrdered = useMemo(() => {
+    return activeScopedPos.reduce((sum: number, po: any) => {
+      if (Array.isArray(po.items) && po.items.length > 0) {
+        return sum + po.items.reduce((s: number, it: any) => s + (Number(it.quantity) || 1), 0);
+      }
+      return sum + 1;
+    }, 0);
+  }, [activeScopedPos]);
+
+  const totalCustomerCount = useMemo(() => {
+    if (customers.length > 0) return customers.length;
+    const unique = new Set(allCustomerPos.map((p: any) => p.companyName || p.customerName).filter(Boolean));
+    return unique.size;
+  }, [customers, allCustomerPos]);
+
+  // 6-Stage Breakdown (PO-level counts & values)
+  const stageStats = useMemo(() => {
+    const map: Record<string, { count: number; value: number }> = {};
+    PO_STAGES.forEach((st) => {
+      map[st.key] = { count: 0, value: 0 };
+    });
+    activeScopedPos.forEach((po: any) => {
+      const key = normalizeStageKey(po.status);
+      if (!map[key]) return;
+      const amt = Number(po.totalAmount?.baseAmountINR ?? po.totalAmount?.amount ?? po.totalValue ?? 0);
+      map[key].count += 1;
+      map[key].value += Number.isFinite(amt) ? amt : 0;
+    });
+    return map;
+  }, [activeScopedPos]);
+
+  // Delivery & Dispatch Watchlist Metrics
+  const deliveryMetrics = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+    const monthEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0, 23, 59, 59, 999);
+
+    let dueThisMonth = 0;
+    let overdueCount = 0;
+    let dispatchedOrCommissioned = 0;
+
+    const watchlist: Array<{
       id: string;
-      poId: string;
       poNumber: string;
-      customerName: string;
       companyName: string;
-      productCode: string;
-      productDescription: string;
-      quantity: number;
-      uom: string;
-      dispatchDate: string | null;
-      status: string;
-      statusLabel: 'Dispatch planned' | 'Pending schedule' | 'PO awaited' | 'In Production' | 'Stock';
+      machineSummary: string;
+      committedDate: string;
+      daysDiff: number;
+      stageKey: string;
+      stageLabel: string;
       rawPo: any;
     }> = [];
 
-    customerPos.forEach((po: any) => {
-      const cust = po.companyName || po.customerName || 'Customer';
-      const dispDate = po.deliveryCommitmentDate || po.deliveryDueDate || null;
-
-      // Determine clean status label
-      let statusLabel: 'Dispatch planned' | 'Pending schedule' | 'PO awaited' | 'In Production' | 'Stock' =
-        'Pending schedule';
-
-      if (po.status === 'DISPATCHED' || (dispDate && po.status !== 'CANCELLED')) {
-        statusLabel = 'Dispatch planned';
-      } else if (po.status === 'RECEIVED' || po.status === 'PENDING_ADVANCE') {
-        statusLabel = 'PO awaited';
-      } else if (po.status === 'IN_PROGRESS' || po.status === 'WORK_ORDER_CREATED') {
-        statusLabel = 'In Production';
-      } else if (po.status === 'COMMISSIONED') {
-        statusLabel = 'Stock';
+    activeScopedPos.forEach((po: any) => {
+      const stageKey = normalizeStageKey(po.status);
+      if (stageKey === 'DISPATCHED' || stageKey === 'COMMISSIONED') {
+        dispatchedOrCommissioned += 1;
+        return;
       }
+
+      const rawCommitted = po.deliveryCommitmentDate || po.deliveryDueDate || null;
+      if (!rawCommitted) return;
+
+      const d = new Date(rawCommitted);
+      if (Number.isNaN(d.getTime())) return;
+      const dMid = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const daysDiff = Math.round((dMid.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+
+      if (daysDiff < 0) overdueCount += 1;
+      if (d >= monthStart && d <= monthEnd) dueThisMonth += 1;
+
+      const items = Array.isArray(po.items) ? po.items : [];
+      const firstItem = items[0];
+      const machineSummary = firstItem
+        ? `${firstItem.modelCode || firstItem.itemCode || ''} ${firstItem.description || ''}`.trim() +
+          (items.length > 1 ? ` +${items.length - 1} more` : '')
+        : po.technicalSpecifications || 'Machine Order';
+
+      watchlist.push({
+        id: po._id || po.id,
+        poNumber: po.poNumber || po.customerPoNumber || '—',
+        companyName: po.companyName || po.customerName || '—',
+        machineSummary,
+        committedDate: rawCommitted,
+        daysDiff,
+        stageKey,
+        stageLabel: STAGE_MAP[stageKey]?.label || stageKey,
+        rawPo: po
+      });
+    });
+
+    watchlist.sort((a, b) => a.daysDiff - b.daysDiff);
+
+    return {
+      dueThisMonth,
+      overdueCount,
+      dispatchedOrCommissioned,
+      watchlist: watchlist.slice(0, 6)
+    };
+  }, [activeScopedPos]);
+
+  // Flatten Scoped POs into Order Booking Tracker Rows
+  const orderLines = useMemo<OrderLineRow[]>(() => {
+    const rows: OrderLineRow[] = [];
+    scopedPos.forEach((po: any) => {
+      const stageKey = normalizeStageKey(po.status);
+      const stageLabel = STAGE_MAP[stageKey]?.label || stageKey;
+      const companyName = po.companyName || po.customerName || '—';
+      const poNumber = po.poNumber || po.customerPoNumber || '—';
+      const committedDate = po.deliveryCommitmentDate || po.deliveryDueDate || null;
+      const committedDateLabel = formatDateShort(committedDate);
+      const poValueINR = Number(po.totalAmount?.baseAmountINR ?? po.totalAmount?.amount ?? po.totalValue ?? 0);
 
       if (Array.isArray(po.items) && po.items.length > 0) {
         po.items.forEach((it: any, idx: number) => {
-          lines.push({
+          rows.push({
             id: `${po._id || po.id}-${idx}`,
             poId: po._id || po.id,
-            poNumber: po.poNumber || po.customerPoNumber || `PO-${idx + 1}`,
-            customerName: po.customerName || cust,
-            companyName: cust,
-            productCode: it.modelCode || it.itemCode || 'MHT-WND',
-            productDescription: it.description || it.specifications || 'Precision Coil Winding Machine',
+            poNumber,
+            companyName,
+            productCode: it.modelCode || it.itemCode || '—',
+            productDescription: it.description || it.specifications || '—',
             quantity: Number(it.quantity) || 1,
             uom: it.uom || 'Nos',
-            dispatchDate: dispDate,
-            status: po.status,
-            statusLabel,
+            poDate: po.poDate || po.createdAt || null,
+            committedDate,
+            committedDateLabel,
+            stageKey,
+            stageLabel,
+            poValueINR,
             rawPo: po
           });
         });
       } else {
-        lines.push({
+        rows.push({
           id: `${po._id || po.id}-0`,
           poId: po._id || po.id,
-          poNumber: po.poNumber || po.customerPoNumber || 'PO-RECORD',
-          customerName: po.customerName || cust,
-          companyName: cust,
-          productCode: 'MHT-AUTO',
-          productDescription: po.technicalSpecifications || 'Automated Winding Equipment System',
+          poNumber,
+          companyName,
+          productCode: '—',
+          productDescription: po.technicalSpecifications || '—',
           quantity: 1,
           uom: 'Nos',
-          dispatchDate: dispDate,
-          status: po.status,
-          statusLabel,
+          poDate: po.poDate || po.createdAt || null,
+          committedDate,
+          committedDateLabel,
+          stageKey,
+          stageLabel,
+          poValueINR,
           rawPo: po
         });
       }
     });
+    return rows;
+  }, [scopedPos]);
 
-    // Also include Won Leads awaiting formal PO as "PO awaited" rows
-    const wonLeadsAwaitingPo = leads.filter(
-      (l: any) => (l.stage === 'WON' || l.stage === 'QUOTE_PREPARED') && !l.convertedProjectId
-    );
-    wonLeadsAwaitingPo.forEach((lead: any, lIdx: number) => {
-      const cust = lead.companyName || lead.customerName || 'Prospective Customer';
-      const firstProd = lead.products?.[0];
-      lines.push({
-        id: `lead-await-${lead._id || lead.id || lIdx}`,
-        poId: lead._id || lead.id,
-        poNumber: lead.leadNumber || 'ENQ-WON',
-        customerName: lead.customerName || cust,
-        companyName: cust,
-        productCode: firstProd?.modelCode || 'MHT-EST',
-        productDescription: firstProd?.modelName || lead.notes || 'Quoted Precision Winding Machinery',
-        quantity: Number(firstProd?.quantity) || 1,
-        uom: 'Nos',
-        dispatchDate: null,
-        status: 'PO_AWAITED',
-        statusLabel: 'PO awaited',
-        rawPo: {
-          poNumber: 'Formal PO Awaited',
-          customerName: cust,
-          companyName: cust,
-          poDate: lead.createdAt,
-          leadRef: lead
-        }
-      });
+  // Status Dropdown Options with Live Counts
+  const statusOptions = useMemo<SearchableSelectOption[]>(() => {
+    const counts: Record<string, number> = {};
+    orderLines.forEach((l) => {
+      counts[l.stageKey] = (counts[l.stageKey] || 0) + 1;
     });
-
-    return lines;
-  }, [customerPos, leads]);
-
-  // Aggregated KPIs
-  const totalCustomerRecords = useMemo(() => {
-    if (customers.length > 0) return customers.length;
-    const uniqueCusts = new Set(customerPos.map((p: any) => p.companyName || p.customerName).filter(Boolean));
-    return uniqueCusts.size || 0;
-  }, [customers, customerPos]);
-
-  const totalOrderLines = orderLines.length;
-
-  const totalQuantity = useMemo(() => {
-    return orderLines.reduce((sum, line) => sum + (line.quantity || 1), 0);
+    return [
+      ...PO_STAGES.map((st) => ({
+        value: st.key,
+        label: st.label,
+        badge: String(counts[st.key] || 0)
+      })),
+      {
+        value: 'CANCELLED',
+        label: 'Cancelled',
+        badge: String(counts['CANCELLED'] || 0)
+      }
+    ];
   }, [orderLines]);
 
-  const countPoAwaited = useMemo(() => {
-    return orderLines.filter((l) => l.statusLabel === 'PO awaited').length;
-  }, [orderLines]);
-
-  const countDispatchPlanned = useMemo(() => {
-    return orderLines.filter((l) => l.statusLabel === 'Dispatch planned').length;
-  }, [orderLines]);
-
-  const countPendingSchedule = useMemo(() => {
-    return orderLines.filter((l) => l.statusLabel === 'Pending schedule' || l.statusLabel === 'In Production').length;
-  }, [orderLines]);
-
-  const countStock = useMemo(() => {
-    return orderLines.filter((l) => l.statusLabel === 'Stock').length;
-  }, [orderLines]);
-
-  // Upcoming Dispatches (Sorted by earliest dispatch date)
-  const upcomingDispatches = useMemo(() => {
-    const withDates = orderLines.filter((l) => l.dispatchDate);
-    withDates.sort((a, b) => {
-      const tA = new Date(a.dispatchDate!).getTime();
-      const tB = new Date(b.dispatchDate!).getTime();
-      return tA - tB;
+  // Distinct Values for ExcelColumnFilter
+  const getDistinctValues = (field: keyof OrderLineRow): DistinctValueItem[] => {
+    const freq: Record<string, number> = {};
+    orderLines.forEach((row) => {
+      const val = String(row[field] ?? '—').trim() || '—';
+      freq[val] = (freq[val] || 0) + 1;
     });
-    return withDates.slice(0, 5);
-  }, [orderLines]);
+    return Object.entries(freq)
+      .map(([value, count]) => ({ value, count }))
+      .sort((a, b) => a.value.localeCompare(b.value));
+  };
 
-  // Filtered Table Rows
+  const distinctPoNumbers = useMemo(() => getDistinctValues('poNumber'), [orderLines]);
+  const distinctCompanies = useMemo(() => getDistinctValues('companyName'), [orderLines]);
+  const distinctModels = useMemo(() => getDistinctValues('productCode'), [orderLines]);
+  const distinctDates = useMemo(() => getDistinctValues('committedDateLabel'), [orderLines]);
+  const distinctStages = useMemo(() => getDistinctValues('stageLabel'), [orderLines]);
+
+  // Filtered + Sorted Rows
   const filteredLines = useMemo(() => {
-    return orderLines.filter((line) => {
-      if (searchTerm) {
-        const term = searchTerm.toLowerCase();
-        const matches =
-          line.customerName?.toLowerCase().includes(term) ||
-          line.companyName?.toLowerCase().includes(term) ||
-          line.productCode?.toLowerCase().includes(term) ||
-          line.productDescription?.toLowerCase().includes(term) ||
-          line.poNumber?.toLowerCase().includes(term);
-        if (!matches) return false;
+    const list = orderLines.filter((row) => {
+      if (statusFilter !== 'ALL' && row.stageKey !== statusFilter) return false;
+
+      if (searchTerm.trim()) {
+        const term = searchTerm.toLowerCase().trim();
+        const hit =
+          row.poNumber.toLowerCase().includes(term) ||
+          row.companyName.toLowerCase().includes(term) ||
+          row.productCode.toLowerCase().includes(term) ||
+          row.productDescription.toLowerCase().includes(term) ||
+          row.stageLabel.toLowerCase().includes(term);
+        if (!hit) return false;
       }
 
-      if (statusFilter !== 'ALL') {
-        if (line.statusLabel !== statusFilter) return false;
+      for (const [colKey, selected] of Object.entries(columnFilters)) {
+        if (selected && selected.length > 0) {
+          const val = String(row[colKey as keyof OrderLineRow] ?? '—').trim() || '—';
+          if (!selected.includes(val)) return false;
+        }
       }
-
       return true;
     });
-  }, [orderLines, searchTerm, statusFilter]);
+
+    list.sort((a, b) => {
+      let cmp = 0;
+      if (sortField === 'committedDate') {
+        const tA = a.committedDate ? new Date(a.committedDate).getTime() : Number.MAX_SAFE_INTEGER;
+        const tB = b.committedDate ? new Date(b.committedDate).getTime() : Number.MAX_SAFE_INTEGER;
+        cmp = tA - tB;
+      } else if (sortField === 'quantity') {
+        cmp = a.quantity - b.quantity;
+      } else {
+        const vA = String(a[sortField as keyof OrderLineRow] ?? '');
+        const vB = String(b[sortField as keyof OrderLineRow] ?? '');
+        cmp = vA.localeCompare(vB);
+      }
+      return sortDirection === 'asc' ? cmp : -cmp;
+    });
+
+    return list;
+  }, [orderLines, statusFilter, searchTerm, columnFilters, sortField, sortDirection]);
+
+  const hasActiveTableFilters =
+    Boolean(searchTerm.trim()) ||
+    statusFilter !== 'ALL' ||
+    Object.values(columnFilters).some((v) => Array.isArray(v) && v.length > 0);
+
+  const resetTableFilters = () => {
+    setSearchTerm('');
+    setStatusFilter('ALL');
+    setColumnFilters({});
+  };
 
   return (
-    <div className="space-y-6">
-      {/* ======================================================== */}
-      {/* 1. MARKETING / SALES DEPARTMENT HEADER BAR              */}
-      {/* ======================================================== */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-            <span>Marketing Department</span>
-            <span className="text-slate-300 font-normal">|</span>
-            <span className="text-xs font-bold text-orange-600 bg-orange-50 px-2.5 py-0.5 rounded-lg border border-orange-200">
-              ERP Overview
+    <div className="space-y-5">
+      {/* 1. Compact PO Date Scope & Action Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-2.5 sm:p-3 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {(
+              [
+                { id: 'all', label: 'All Time' },
+                { id: 'this_month', label: 'This Month' },
+                { id: 'last_month', label: 'Last Month' },
+                { id: 'custom', label: 'Custom' }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDateScope(opt.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  dateScope === opt.id
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {dateScope === 'custom' && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-orange-50/70 border border-orange-200 rounded-xl text-xs">
+              <Calendar size={13} className="text-orange-500 shrink-0" />
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+                className="px-2 py-0.5 bg-white border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:border-orange-500"
+              />
+              <span className="text-slate-400 font-bold">→</span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                className="px-2 py-0.5 bg-white border border-slate-200 rounded-lg text-xs font-mono text-slate-800 focus:outline-none focus:border-orange-500"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all cursor-pointer"
+          >
+            <RotateCcw size={13} className={isFetchingPos ? 'animate-spin text-orange-500' : 'text-slate-500'} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+
+          <Link
+            href="/crm/customer-po"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all cursor-pointer"
+          >
+            <FileSpreadsheet size={14} />
+            <span>Customer POs</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* 2. Top 4 Executive KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs hover:border-orange-200 transition-colors flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Total Order Value
             </span>
-          </h2>
-          <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-            Machine House - Winding Technologies (&ldquo;House of Innovations.....&rdquo;)
-          </p>
+            <div className="text-2xl font-black text-slate-900 tracking-tight mt-1.5">
+              {isLoadingPos ? '—' : formatINR(totalOrderValueINR)}
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 border border-orange-200/60 flex items-center justify-center shrink-0">
+            <Wallet size={19} />
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-700">
-          <Calendar size={14} className="text-orange-500" />
-          <span>Reporting date: {reportingDateStr}</span>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs hover:border-orange-200 transition-colors flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Active Customer POs
+            </span>
+            <div className="text-2xl font-black text-slate-900 tracking-tight mt-1.5">
+              {isLoadingPos ? '—' : totalActivePos}
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 border border-sky-200/60 flex items-center justify-center shrink-0">
+            <FileSpreadsheet size={19} />
+          </div>
         </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs hover:border-orange-200 transition-colors flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Machines Ordered
+            </span>
+            <div className="text-2xl font-black text-slate-900 tracking-tight mt-1.5">
+              {isLoadingPos ? '—' : totalMachinesOrdered}
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-200/60 flex items-center justify-center shrink-0">
+            <PackageCheck size={19} />
+          </div>
+        </div>
+
+        <Link
+          href="/crm/masters/customers"
+          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs hover:border-orange-300 transition-colors flex items-center justify-between group"
+        >
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Customers
+            </span>
+            <div className="text-2xl font-black text-slate-900 tracking-tight mt-1.5">
+              {isLoadingCustomers ? '—' : totalCustomerCount}
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 border border-amber-200/60 flex items-center justify-center shrink-0 group-hover:bg-orange-500 group-hover:text-white transition-colors">
+            <Users size={19} />
+          </div>
+        </Link>
       </div>
 
-      {/* ======================================================== */}
-      {/* 2. TOP 4 EXECUTIVE KPI CARDS (Orange Circular Icons)     */}
-      {/* ======================================================== */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: CUSTOMER RECORDS */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition-all flex items-center justify-between group">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs shadow-orange-500/30">
-              <Users size={22} />
-            </div>
-            <div>
-              <span className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                Customer Records
-              </span>
-              <div className="text-2xl font-extrabold text-slate-900 leading-tight">
-                {isLoadingCustomers ? '...' : totalCustomerRecords}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">
-                Customer master entries supplied
-              </span>
-            </div>
-          </div>
-          <ChevronRight size={16} className="text-slate-300 group-hover:text-orange-500 transition-colors" />
-        </div>
-
-        {/* Card 2: ORDER / STOCK LINES */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition-all flex items-center justify-between group">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs shadow-orange-500/30">
-              <FileSpreadsheet size={22} />
-            </div>
-            <div>
-              <span className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                Order / Stock Lines
-              </span>
-              <div className="text-2xl font-extrabold text-slate-900 leading-tight">
-                {isLoadingPos ? '...' : totalOrderLines}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">
-                Listed tracking rows
-              </span>
-            </div>
-          </div>
-          <ChevronRight size={16} className="text-slate-300 group-hover:text-orange-500 transition-colors" />
-        </div>
-
-        {/* Card 3: TOTAL QUANTITY */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition-all flex items-center justify-between group">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs shadow-orange-500/30">
-              <PackageCheck size={22} />
-            </div>
-            <div>
-              <span className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                Total Quantity
-              </span>
-              <div className="text-2xl font-extrabold text-slate-900 leading-tight">
-                {isLoadingPos ? '...' : totalQuantity}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">
-                Units across listed rows
-              </span>
-            </div>
-          </div>
-          <ChevronRight size={16} className="text-slate-300 group-hover:text-orange-500 transition-colors" />
-        </div>
-
-        {/* Card 4: PO AWAITED */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition-all flex items-center justify-between group">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-full bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs shadow-orange-500/30">
-              <Clock size={22} />
-            </div>
-            <div>
-              <span className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                PO Awaited
-              </span>
-              <div className="text-2xl font-extrabold text-slate-900 leading-tight">
-                {isLoadingPos ? '...' : countPoAwaited}
-              </div>
-              <span className="text-[10px] text-slate-400 font-medium">
-                Marked &ldquo;Not Yet Received&rdquo;
-              </span>
-            </div>
-          </div>
-          <ChevronRight size={16} className="text-slate-300 group-hover:text-orange-500 transition-colors" />
-        </div>
-      </div>
-
-      {/* ======================================================== */}
-      {/* 3. MIDDLE SECTION: ORDER SNAPSHOT & DISPATCH PIPELINE    */}
-      {/* ======================================================== */}
+      {/* 3. Middle 12-Column Analytics Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left Column (5 Cols): Order Status Snapshot */}
-        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between space-y-4">
-          <div>
+        {/* Left (5 Cols): 6-Stage Customer PO Lifecycle */}
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between space-y-4">
+          <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-              <TrendingUp size={16} className="text-orange-500" />
-              <span>Order status snapshot</span>
+              <Layers size={16} className="text-orange-500" />
+              <span>PO Lifecycle Stages</span>
             </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Based on the supplied order-tracking records
-            </p>
+            {statusFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('ALL')}
+                className="text-[11px] font-bold text-orange-600 hover:underline cursor-pointer"
+              >
+                Show All
+              </button>
+            )}
           </div>
 
-          <div className="space-y-4 py-2">
-            {/* Row 1: Dispatch planned */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="text-slate-700">Dispatch planned</span>
-                <span className="font-mono font-bold text-slate-900">{countDispatchPlanned}</span>
-              </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-sky-500 rounded-full transition-all duration-300"
-                  style={{
-                    width: `${totalOrderLines > 0 ? (countDispatchPlanned / totalOrderLines) * 100 : 0}%`
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Row 2: Pending schedule */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="text-slate-700">Pending schedule</span>
-                <span className="font-mono font-bold text-slate-900">{countPendingSchedule}</span>
-              </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-orange-500 rounded-full transition-all duration-300"
-                  style={{
-                    width: `${totalOrderLines > 0 ? (countPendingSchedule / totalOrderLines) * 100 : 0}%`
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Row 3: PO awaited */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="text-slate-700">PO awaited</span>
-                <span className="font-mono font-bold text-slate-900">{countPoAwaited}</span>
-              </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-red-500 rounded-full transition-all duration-300"
-                  style={{
-                    width: `${totalOrderLines > 0 ? (countPoAwaited / totalOrderLines) * 100 : 0}%`
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Row 4: Stock */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="text-slate-700">Stock</span>
-                <span className="font-mono font-bold text-slate-900">{countStock}</span>
-              </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-amber-600 rounded-full transition-all duration-300"
-                  style={{
-                    width: `${totalOrderLines > 0 ? (countStock / totalOrderLines) * 100 : 0}%`
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Action note at bottom */}
-          <div className="bg-amber-50 border border-amber-200/80 rounded-xl p-3 flex items-center gap-2.5 text-xs text-amber-900 font-medium">
-            <Info size={16} className="text-amber-600 shrink-0" />
-            <span>Action: Confirm missing dispatch and handover dates.</span>
+          <div className="space-y-3">
+            {PO_STAGES.map((st) => {
+              const stat = stageStats[st.key] || { count: 0, value: 0 };
+              const pct = totalActivePos > 0 ? Math.round((stat.count / totalActivePos) * 100) : 0;
+              const isSelected = statusFilter === st.key;
+              return (
+                <button
+                  key={st.key}
+                  type="button"
+                  onClick={() => setStatusFilter(isSelected ? 'ALL' : st.key)}
+                  className={`w-full text-left p-2 rounded-xl border transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-orange-50/70 border-orange-300 shadow-xs'
+                      : 'border-transparent hover:bg-slate-50 hover:border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs mb-1.5">
+                    <span className="flex items-center gap-2 font-bold text-slate-800">
+                      <span className={`w-2 h-2 rounded-full ${st.dot}`} />
+                      <span>{st.label}</span>
+                    </span>
+                    <div className="flex items-center gap-2 font-mono">
+                      <span className="text-[11px] text-slate-500">{formatINR(stat.value)}</span>
+                      <span className="font-extrabold text-slate-900 min-w-[20px] text-right">
+                        {stat.count}
+                      </span>
+                      <span className="text-[10px] text-slate-400 w-8 text-right">{pct}%</span>
+                    </div>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div className={`h-full rounded-full transition-all duration-300 ${st.bar} ${getBarWidthClass(pct)}`} />
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Right Column (7 Cols): Dispatch & Handover Pipeline */}
-        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs flex flex-col justify-between space-y-4">
-          <div>
+        {/* Right (7 Cols): Delivery & Dispatch Watchlist */}
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between space-y-4">
+          <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
               <Truck size={16} className="text-orange-500" />
-              <span>Dispatch &amp; handover pipeline</span>
+              <span>Delivery &amp; Dispatch Watchlist</span>
             </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Planned dates currently present in the source
-            </p>
+            <Link
+              href="/crm/customer-po"
+              className="text-xs font-bold text-orange-600 hover:text-orange-700 inline-flex items-center gap-0.5"
+            >
+              <span>All POs</span>
+              <ChevronRight size={14} />
+            </Link>
           </div>
 
-          {/* 3 Metric Tiles Strip */}
+          {/* 3 Compact Summary Tiles */}
           <div className="grid grid-cols-3 gap-3">
-            <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl flex items-center justify-between">
+            <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between">
               <div>
-                <div className="text-2xl font-extrabold text-slate-900">{countDispatchPlanned}</div>
-                <div className="text-[10px] font-bold text-slate-500 uppercase">Dispatch planned</div>
+                <div className="text-xl font-black text-slate-900">{deliveryMetrics.dueThisMonth}</div>
+                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wide mt-0.5">
+                  Due This Month
+                </div>
               </div>
-              <Truck size={18} className="text-sky-500" />
+              <Clock size={17} className="text-amber-500 shrink-0" />
             </div>
 
-            <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl flex items-center justify-between">
+            <div className="bg-red-50/60 border border-red-200 p-3 rounded-xl flex items-center justify-between">
               <div>
-                <div className="text-2xl font-extrabold text-slate-900">{countPendingSchedule}</div>
-                <div className="text-[10px] font-bold text-slate-500 uppercase">Schedule pending</div>
+                <div className="text-xl font-black text-red-700">{deliveryMetrics.overdueCount}</div>
+                <div className="text-[10px] font-bold text-red-600 uppercase tracking-wide mt-0.5">
+                  Overdue
+                </div>
               </div>
-              <Calendar size={18} className="text-orange-500" />
+              <AlertTriangle size={17} className="text-red-500 shrink-0" />
             </div>
 
-            <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl flex items-center justify-between">
+            <div className="bg-emerald-50/60 border border-emerald-200 p-3 rounded-xl flex items-center justify-between">
               <div>
-                <div className="text-2xl font-extrabold text-slate-900">{countPoAwaited}</div>
-                <div className="text-[10px] font-bold text-slate-500 uppercase">PO awaited</div>
+                <div className="text-xl font-black text-emerald-700">
+                  {deliveryMetrics.dispatchedOrCommissioned}
+                </div>
+                <div className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide mt-0.5">
+                  Dispatched / Done
+                </div>
               </div>
-              <FileText size={18} className="text-red-500" />
+              <CheckCircle2 size={17} className="text-emerald-600 shrink-0" />
             </div>
           </div>
 
-          {/* Upcoming Dispatches List */}
-          <div className="space-y-2 pt-2">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <Calendar size={13} className="text-orange-500" />
-                <span>Upcoming dispatches</span>
-              </h4>
-              <Link
-                href="/crm/customer-po"
-                className="text-[11px] font-bold text-orange-600 hover:text-orange-700 flex items-center gap-1"
-              >
-                <span>View all</span>
-                <ChevronRight size={13} />
-              </Link>
-            </div>
-
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
-              {upcomingDispatches.length === 0 ? (
-                <div className="p-4 text-center text-xs text-slate-400">
-                  No upcoming dispatches with scheduled commitment dates.
-                </div>
-              ) : (
-                upcomingDispatches.map((item) => (
-                  <div
+          {/* Upcoming & Overdue Deliveries List */}
+          <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100 bg-slate-50/40">
+            {deliveryMetrics.watchlist.length === 0 ? (
+              <div className="p-6 text-center text-xs font-medium text-slate-400">
+                No scheduled deliveries found.
+              </div>
+            ) : (
+              deliveryMetrics.watchlist.map((item) => {
+                const isOverdue = item.daysDiff < 0;
+                const isDueSoon = item.daysDiff >= 0 && item.daysDiff <= 7;
+                return (
+                  <button
                     key={item.id}
+                    type="button"
                     onClick={() => setPreviewPo(item.rawPo)}
-                    className="p-3 flex items-center justify-between text-xs hover:bg-white transition-colors cursor-pointer"
+                    className="w-full p-3 flex items-center justify-between gap-3 text-left text-xs hover:bg-white transition-colors cursor-pointer"
                   >
-                    <div className="flex items-center gap-3 truncate">
-                      <span className="font-mono text-[11px] font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded border border-orange-200 shrink-0">
-                        {item.dispatchDate
-                          ? new Date(item.dispatchDate).toLocaleDateString('en-IN', {
-                              day: '2-digit',
-                              month: 'short',
-                              year: 'numeric'
-                            })
-                          : 'TBD'}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-lg border shrink-0 ${
+                          isOverdue
+                            ? 'bg-red-50 text-red-700 border-red-200'
+                            : isDueSoon
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-sky-50 text-sky-700 border-sky-200'
+                        }`}
+                      >
+                        {isOverdue
+                          ? `${Math.abs(item.daysDiff)}d late`
+                          : item.daysDiff === 0
+                          ? 'Today'
+                          : `${item.daysDiff}d left`}
                       </span>
-                      <span className="font-bold text-slate-900 truncate">
-                        {item.companyName}
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">{item.companyName}</div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          <span className="font-mono font-semibold text-orange-600">{item.poNumber}</span>
+                          <span className="mx-1.5 text-slate-300">•</span>
+                          <span>{item.machineSummary}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="font-mono text-[11px] font-bold text-slate-800">
+                        {formatDateShort(item.committedDate)}
+                      </div>
+                      <span
+                        className={`inline-block mt-0.5 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                          STAGE_MAP[item.stageKey]?.badge || 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {item.stageLabel}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-500 font-medium truncate max-w-xs text-right pl-2">
-                      {item.productCode} • {item.productDescription}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
       </div>
 
-      {/* ======================================================== */}
-      {/* 4. BOTTOM SECTION: ORDER BOOKING TRACKER — KEY LINES     */}
-      {/* ======================================================== */}
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs space-y-4 p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-              <FileSpreadsheet size={16} className="text-orange-500" />
-              <span>Order booking tracker — key lines</span>
-            </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Source: uploaded order tracker and live customer purchase orders
-            </p>
-          </div>
-
-          {/* In-Line Search & Status Filter */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-64">
+      {/* 4. Order Booking Tracker Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+        {/* Standardized Single-Row Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search customer, model, PO..."
+                placeholder="Search PO, customer, machine..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-8 pr-7 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
+                className="w-full pl-8 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
               />
               {searchTerm && (
                 <button
+                  type="button"
                   onClick={() => setSearchTerm('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
-                  <X size={12} />
+                  <X size={13} />
                 </button>
               )}
             </div>
 
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none"
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="Dispatch planned">Dispatch planned</option>
-              <option value="Pending schedule">Pending schedule</option>
-              <option value="In Production">In Production</option>
-              <option value="PO awaited">PO awaited</option>
-              <option value="Stock">Stock</option>
-            </select>
+            <div className="w-48 shrink-0">
+              <SearchableSelect
+                label="Stage"
+                value={statusFilter}
+                onChange={(val) => setStatusFilter(val || 'ALL')}
+                options={statusOptions}
+                allOptionLabel={`All Stages (${orderLines.length})`}
+                placeholder="Filter stage..."
+              />
+            </div>
 
-            {(searchTerm || statusFilter !== 'ALL') && (
+            {hasActiveTableFilters && (
               <button
-                onClick={() => {
-                  setSearchTerm('');
-                  setStatusFilter('ALL');
-                }}
-                className="p-1.5 rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50"
-                title="Reset filters"
+                type="button"
+                onClick={resetTableFilters}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
               >
-                <RotateCcw size={14} />
+                <RotateCcw size={13} />
+                <span>Reset</span>
               </button>
             )}
           </div>
+
+          <span className="text-xs font-mono font-bold text-slate-500">
+            {filteredLines.length} {filteredLines.length === 1 ? 'line' : 'lines'}
+          </span>
         </div>
 
-        {/* Data Table */}
-        <div className="border border-slate-200 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
-                  <th className="py-3 px-4">Customer</th>
-                  <th className="py-3 px-4">Product Code</th>
-                  <th className="py-3 px-4">Product Description</th>
-                  <th className="py-3 px-4 text-center">Qty</th>
-                  <th className="py-3 px-4">Dispatch Date</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">View</th>
+        {/* Table Container */}
+        <div className="border border-slate-200 rounded-xl overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                <th className="py-3 px-3.5 w-10 text-center">#</th>
+                <th className="py-3 px-3.5">
+                  <ExcelColumnFilter
+                    title="PO Number"
+                    columnKey="poNumber"
+                    distinctValues={distinctPoNumbers}
+                    selectedValues={columnFilters.poNumber || null}
+                    onFilterChange={(vals) => setColumnFilters((p) => ({ ...p, poNumber: vals }))}
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={(f, d) => {
+                      setSortField(f);
+                      setSortDirection(d);
+                    }}
+                  />
+                </th>
+                <th className="py-3 px-3.5">
+                  <ExcelColumnFilter
+                    title="Customer"
+                    columnKey="companyName"
+                    distinctValues={distinctCompanies}
+                    selectedValues={columnFilters.companyName || null}
+                    onFilterChange={(vals) => setColumnFilters((p) => ({ ...p, companyName: vals }))}
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={(f, d) => {
+                      setSortField(f);
+                      setSortDirection(d);
+                    }}
+                  />
+                </th>
+                <th className="py-3 px-3.5">
+                  <ExcelColumnFilter
+                    title="Model"
+                    columnKey="productCode"
+                    distinctValues={distinctModels}
+                    selectedValues={columnFilters.productCode || null}
+                    onFilterChange={(vals) => setColumnFilters((p) => ({ ...p, productCode: vals }))}
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={(f, d) => {
+                      setSortField(f);
+                      setSortDirection(d);
+                    }}
+                  />
+                </th>
+                <th className="py-3 px-3.5">Description</th>
+                <th className="py-3 px-3.5 text-center">Qty</th>
+                <th className="py-3 px-3.5">
+                  <ExcelColumnFilter
+                    title="Committed Date"
+                    columnKey="committedDateLabel"
+                    distinctValues={distinctDates}
+                    selectedValues={columnFilters.committedDateLabel || null}
+                    onFilterChange={(vals) => setColumnFilters((p) => ({ ...p, committedDateLabel: vals }))}
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={(f, d) => {
+                      setSortField(f === 'committedDateLabel' ? 'committedDate' : f);
+                      setSortDirection(d);
+                    }}
+                    align="right"
+                  />
+                </th>
+                <th className="py-3 px-3.5">
+                  <ExcelColumnFilter
+                    title="Stage"
+                    columnKey="stageLabel"
+                    distinctValues={distinctStages}
+                    selectedValues={columnFilters.stageLabel || null}
+                    onFilterChange={(vals) => setColumnFilters((p) => ({ ...p, stageLabel: vals }))}
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={(f, d) => {
+                      setSortField(f);
+                      setSortDirection(d);
+                    }}
+                    align="right"
+                  />
+                </th>
+                <th className="py-3 px-3.5 text-right">View</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
+              {isLoadingPos ? (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-slate-400">
+                    Loading orders...
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
-                {isLoadingPos ? (
-                  <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">
-                      Loading order booking tracker...
+              ) : filteredLines.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-slate-400">
+                    No customer orders match the selected filters.
+                  </td>
+                </tr>
+              ) : (
+                filteredLines.map((row, idx) => (
+                  <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-3 px-3.5 text-center font-mono text-[11px] text-slate-400">
+                      {idx + 1}
+                    </td>
+                    <td className="py-3 px-3.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPo(row.rawPo)}
+                        className="font-mono font-bold text-orange-600 hover:underline cursor-pointer"
+                      >
+                        {row.poNumber}
+                      </button>
+                    </td>
+                    <td className="py-3 px-3.5 font-bold text-slate-900 max-w-[200px] truncate">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPo(row.rawPo)}
+                        className="text-left hover:text-orange-600 transition-colors cursor-pointer truncate max-w-full block"
+                      >
+                        {row.companyName}
+                      </button>
+                    </td>
+                    <td className="py-3 px-3.5">
+                      <span className="font-mono text-[11px] font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                        {row.productCode}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3.5 text-slate-600 max-w-xs truncate">
+                      {row.productDescription}
+                    </td>
+                    <td className="py-3 px-3.5 text-center font-mono font-bold text-slate-900">
+                      {row.quantity}
+                    </td>
+                    <td className="py-3 px-3.5 font-mono text-slate-800 whitespace-nowrap">
+                      {row.committedDateLabel}
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                          STAGE_MAP[row.stageKey]?.badge || 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {row.stageLabel}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPo(row.rawPo)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-orange-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                        title="Preview Order"
+                      >
+                        <Eye size={15} />
+                      </button>
                     </td>
                   </tr>
-                ) : filteredLines.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">
-                      No order booking lines found matching your filters.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLines.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-4 font-bold text-slate-900">
-                        <button
-                          onClick={() => setPreviewPo(row.rawPo)}
-                          className="text-left font-bold text-slate-900 hover:text-orange-600 transition-colors cursor-pointer truncate max-w-xs block"
-                        >
-                          {row.companyName}
-                        </button>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span className="font-mono text-xs font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded border border-orange-200">
-                          {row.productCode}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-700 max-w-sm truncate">
-                        {row.productDescription}
-                      </td>
-
-                      <td className="py-3 px-4 text-center font-mono font-bold text-slate-900">
-                        {row.quantity}
-                      </td>
-
-                      <td className="py-3 px-4 font-mono text-slate-800">
-                        {row.dispatchDate ? (
-                          new Date(row.dispatchDate).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric'
-                          })
-                        ) : (
-                          <span className="text-slate-300 font-bold">—</span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                            row.statusLabel === 'Dispatch planned'
-                              ? 'bg-sky-50 text-sky-700 border-sky-300'
-                              : row.statusLabel === 'PO awaited'
-                              ? 'bg-red-50 text-red-700 border-red-300'
-                              : row.statusLabel === 'In Production'
-                              ? 'bg-orange-50 text-orange-700 border-orange-300'
-                              : row.statusLabel === 'Stock'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                              : 'bg-slate-100 text-slate-700 border-slate-300'
-                          }`}
-                        >
-                          {row.statusLabel}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => setPreviewPo(row.rawPo)}
-                          className="p-1 rounded-lg text-slate-400 hover:text-orange-600 hover:bg-slate-100 transition-colors"
-                          title="Preview Order Details"
-                        >
-                          <Eye size={15} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Footer Note */}
-        <div className="flex items-center gap-2 text-xs text-slate-400 italic pt-1">
-          <Info size={13} className="shrink-0" />
-          <span>Blank dates remain unassigned in source. Please verify before operational use.</span>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* ======================================================== */}
-      {/* 5. CLICKABLE ROW PREVIEW DOSSIER MODAL                   */}
-      {/* ======================================================== */}
+      {/* 5. Clickable Row Preview Dossier Modal (Crisp White + Amber Top Stripe) */}
       {previewPo && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            {/* Crisp White Ribbon Header with Amber Stripe */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl lg:max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <FileSpreadsheet size={18} />
                 </div>
-                <div>
-                  <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
+                <div className="min-w-0">
+                  <h3 className="text-slate-900 text-base font-extrabold tracking-tight truncate">
                     {previewPo.companyName || previewPo.customerName}
                   </h3>
-                  <p className="text-[11px] font-mono text-orange-600 font-bold">
+                  <div className="text-[11px] font-mono text-orange-600 font-bold">
                     {previewPo.poNumber || previewPo.customerPoNumber}
-                  </p>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <Link
                   href="/crm/customer-po"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
                 >
                   <ExternalLink size={13} />
-                  <span>Customer POs</span>
+                  <span>Open in POs</span>
                 </Link>
                 <button
+                  type="button"
                   onClick={() => setPreviewPo(null)}
                   className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
                 >
@@ -724,82 +1037,60 @@ export default function SalesDashboardSubTab() {
               </div>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-6 text-xs">
-              {/* Properties Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50/70 p-4 rounded-xl border border-slate-200">
+            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">PO Date</span>
+                  <div className="font-mono font-bold text-slate-900 mt-0.5">{formatDateShort(previewPo.poDate)}</div>
+                </div>
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">
-                    PO Date
+                    Committed Date
                   </span>
-                  <div className="text-xs font-mono font-bold text-slate-900 mt-0.5">
-                    {previewPo.poDate
-                      ? new Date(previewPo.poDate).toLocaleDateString('en-IN', {
-                          day: '2-digit',
-                          month: 'short',
-                          year: 'numeric'
-                        })
-                      : '—'}
+                  <div className="font-mono font-bold text-orange-600 mt-0.5">
+                    {formatDateShort(previewPo.deliveryCommitmentDate || previewPo.deliveryDueDate)}
                   </div>
                 </div>
-
                 <div>
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">
-                    Commitment Date
-                  </span>
-                  <div className="text-xs font-mono font-bold text-orange-600 mt-0.5">
-                    {previewPo.deliveryCommitmentDate
-                      ? new Date(previewPo.deliveryCommitmentDate).toLocaleDateString('en-IN', {
-                          day: '2-digit',
-                          month: 'short',
-                          year: 'numeric'
-                        })
-                      : 'Not Scheduled'}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">
-                    Status
-                  </span>
-                  <div className="text-xs font-bold mt-0.5">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-200">
-                      {previewPo.status || 'RECEIVED'}
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Stage</span>
+                  <div className="mt-1">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                        STAGE_MAP[normalizeStageKey(previewPo.status)]?.badge ||
+                        'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {STAGE_MAP[normalizeStageKey(previewPo.status)]?.label || previewPo.status}
                     </span>
                   </div>
                 </div>
-
                 <div>
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">
-                    Total Value
-                  </span>
-                  <div className="text-xs font-mono font-bold text-slate-900 mt-0.5">
-                    {previewPo.totalAmount?.amount
-                      ? `₹${Number(previewPo.totalAmount.amount).toLocaleString('en-IN')}`
-                      : '—'}
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Total Value</span>
+                  <div className="font-mono font-bold text-slate-900 mt-0.5">
+                    {formatINR(previewPo.totalAmount?.baseAmountINR ?? previewPo.totalAmount?.amount ?? 0)}
                   </div>
                 </div>
               </div>
 
-              {/* Items List */}
               {Array.isArray(previewPo.items) && previewPo.items.length > 0 && (
                 <div className="space-y-2">
-                  <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                    Machine Order Line Items
-                  </h4>
+                  <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Machine Line Items</h4>
                   <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
                     {previewPo.items.map((it: any, idx: number) => (
-                      <div key={idx} className="p-3 bg-white flex items-center justify-between text-xs">
-                        <div>
+                      <div key={idx} className="p-3 bg-white flex items-center justify-between gap-3">
+                        <div className="min-w-0">
                           <div className="font-bold text-slate-900">
-                            {it.modelCode && <span className="font-mono text-orange-600 mr-2">{it.modelCode}</span>}
-                            <span>{it.description}</span>
+                            {it.modelCode && (
+                              <span className="font-mono text-orange-600 mr-2">{it.modelCode}</span>
+                            )}
+                            <span>{it.description || '—'}</span>
                           </div>
                           {it.specifications && (
-                            <p className="text-[11px] text-slate-500 mt-0.5">{it.specifications}</p>
+                            <div className="text-[11px] text-slate-500 mt-0.5">{it.specifications}</div>
                           )}
                         </div>
-                        <div className="text-right font-mono font-bold text-slate-900 pl-4 shrink-0">
-                          {it.quantity} {it.uom || 'Nos'}
+                        <div className="font-mono font-bold text-slate-900 shrink-0">
+                          {it.quantity || 1} {it.uom || 'Nos'}
                         </div>
                       </div>
                     ))}
@@ -807,50 +1098,24 @@ export default function SalesDashboardSubTab() {
                 </div>
               )}
 
-              {/* Audit Trail */}
-              <div className="border-t border-slate-200 pt-4 space-y-2">
-                <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                  Audit Trail
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
-                    <div className="text-[10px] font-bold text-slate-400 uppercase">
-                      Created By
-                    </div>
-                    <div className="text-xs font-bold text-slate-900">
-                      {previewPo.createdByName || 'Marketing & Sales User'}
-                    </div>
-                    <div className="text-[10px] text-slate-500 font-mono">
-                      {previewPo.createdAt
-                        ? new Date(previewPo.createdAt).toLocaleString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit'
-                          })
-                        : 'Initial Registration'}
-                    </div>
+              {/* Mandatory Audit Trail Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Created By</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {previewPo.createdByName || previewPo.createdBy?.name || 'System'}
                   </div>
-
-                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
-                    <div className="text-[10px] font-bold text-slate-400 uppercase">
-                      Last Updated By
-                    </div>
-                    <div className="text-xs font-bold text-slate-900">
-                      {previewPo.updatedByName || previewPo.createdByName || 'Marketing & Sales User'}
-                    </div>
-                    <div className="text-[10px] text-slate-500 font-mono">
-                      {previewPo.updatedAt
-                        ? new Date(previewPo.updatedAt).toLocaleString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit'
-                          })
-                        : 'No updates yet'}
-                    </div>
+                  <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    {formatDateTime(previewPo.createdAt)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Last Updated By</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {previewPo.updatedByName || previewPo.updatedBy?.name || previewPo.createdByName || 'System'}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    {formatDateTime(previewPo.updatedAt || previewPo.createdAt)}
                   </div>
                 </div>
               </div>
@@ -861,4 +1126,3 @@ export default function SalesDashboardSubTab() {
     </div>
   );
 }
-

@@ -57,3 +57,51 @@ model QcInspection {
   @@map("quality_inspections")
 }
 
+model SupplierCorrectiveNotice {
+  id                    String    @id @default(uuid()) @db.Uuid
+  scnNumber             String    @unique
+  inspectionId          String?   @db.Uuid
+  inspectionNumber      String    @default("")
+  grnNumber             String    @default("")
+  poNumber              String    @default("")
+  projectId             String    @default("")
+  vendorId              String?   @db.Uuid
+  vendorName            String    @default("")
+
+  itemCode              String
+  itemName              String
+  uom                   String    @default("Nos")
+  unitRate              Float     @default(0)
+
+  receivedQty           Float     @default(0)
+  approvedQty           Float     @default(0)
+  rejectedQty           Float     @default(0)
+
+  rejectionReason       String    @default("")
+  inspectorRemarks      String    @default("")
+
+  status                String    @default("OPEN_HOLD") // OPEN_HOLD, CLOSED
+  correctiveAction      String    @default("PENDING") // PENDING, RETURN_TO_VENDOR, RETURN_FOR_REWORK, DEVIATION
+  correctiveActionNotes String    @default("")
+  linkedDocType         String    @default("") // RETURN_BILL, REWORK_DC, DEVIATION_STOCK
+  linkedDocNumber       String    @default("")
+  stockReleased         Boolean   @default(false)
+  resolvedById          String?   @db.Uuid
+  resolvedByName        String    @default("")
+  resolvedAt            DateTime?
+
+  // Universal Action Tracking
+  createdById           String?   @db.Uuid
+  createdByName         String    @default("")
+  updatedById           String?   @db.Uuid
+  updatedByName         String    @default("")
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([grnNumber])
+  @@index([poNumber])
+  @@index([itemCode])
+  @@index([status])
+  @@map("quality_scn_records")
+}
+

@@ -24,6 +24,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import ProductionKanbanTab from './ProductionKanbanTab';
 import ProductionGanttTab from './ProductionGanttTab';
+import WorkOrderExcelButton from '../../project-setup/components/WorkOrderExcelButton';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import {
@@ -37,6 +38,7 @@ import {
   useGetProductionTeamQuery
 } from '../api/productionTrialApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export type ProductionProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
 export type ProductionLineKey = 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION';
@@ -466,6 +468,13 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                 <FolderGit2 className="w-3.5 h-3.5 text-orange-600" />
                 <span>{filteredProjects.length} Work Orders</span>
               </div>
+
+              <WorkOrderExcelButton
+                modulePrefix="production-trial"
+                search={searchTerm}
+                label="Export Excel"
+                title="Download Excel tracker (1 tab per Work Order)"
+              />
             </div>
           </div>
 
@@ -631,17 +640,26 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                           </td>
 
                           <td className="py-3.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedProject(p);
-                                setActiveLineFilter('ALL');
-                              }}
-                              className="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
-                            >
-                              <Workflow size={13} />
-                              <span>3 Parallel Lines</span>
-                            </button>
+                            <div className="inline-flex items-center gap-1.5">
+                              <WorkOrderExcelButton
+                                variant="icon"
+                                modulePrefix="production-trial"
+                                projectId={p.id || p.projectId}
+                                fileNameHint={p.workOrderNumber || p.projectId}
+                                title={`Download Excel Tracker (${p.workOrderNumber || p.projectId})`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedProject(p);
+                                  setActiveLineFilter('ALL');
+                                }}
+                                className="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
+                              >
+                                <Workflow size={13} />
+                                <span>3 Parallel Lines</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -972,7 +990,7 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   Select from Master Sub-Stages ({selectedLineForAdd})
                 </label>
-                <select
+                <SmartSelect
                   value={selectedMasterSubStageId}
                   onChange={(e) => setSelectedMasterSubStageId(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
@@ -990,7 +1008,7 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                         {m.subStageCode} — {m.subStageName || m.name} ({m.standardDays}d)
                       </option>
                     ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div>
@@ -1016,7 +1034,7 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   Assign Production Technician / Engineer
                 </label>
-                <select
+                <SmartSelect
                   value={assignedTechnicianId}
                   onChange={(e) => setAssignedTechnicianId(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
@@ -1027,7 +1045,7 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                       {t.fullName} — {t.designation} ({t.skillSpecialty})
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div className="grid grid-cols-2 gap-3.5">

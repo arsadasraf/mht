@@ -224,9 +224,20 @@ export const updateMilestoneStatus = async (req, res, next) => {
       });
     }
 
-    const existing = await prisma.milestone.findUnique({ where: { id } });
+    const existing = await prisma.milestone.findUnique({
+      where: { id },
+      include: { project: { select: { id: true, status: true, workOrderNumber: true } } }
+    });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Stage milestone not found.' });
+    }
+
+    // Enforce approval gate before any stage status execution/sign-off
+    if (existing.project && existing.project.status === 'CREATED') {
+      return res.status(403).json({
+        success: false,
+        message: `Just a heads up: Work Order ${existing.project.workOrderNumber} needs approval in Project Setup before stages can be started or updated.`
+      });
     }
 
     const actorName = getActorName(req.user);

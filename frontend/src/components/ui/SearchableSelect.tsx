@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Search, ChevronDown, Check, X, LucideIcon } from 'lucide-react';
+import { smartMatch } from '../../utils/smartSearch';
 
 export interface SearchableSelectOption {
   value: string;
@@ -55,16 +56,12 @@ export default function SearchableSelect({
     return value;
   }, [isFiltered, allOptionLabel, selectedOption, value]);
 
-  // Filter options based on live search query
+  // Filter options using Universal Smart Search (case-insensitive, space-removed, separator-tolerant)
   const filteredOptions = useMemo(() => {
     if (!searchQuery.trim()) return options;
-    const q = searchQuery.toLowerCase().trim();
-    return options.filter((opt) => {
-      const matchLabel = opt.label.toLowerCase().includes(q);
-      const matchSub = opt.subLabel ? opt.subLabel.toLowerCase().includes(q) : false;
-      const matchBadge = opt.badge ? opt.badge.toLowerCase().includes(q) : false;
-      return matchLabel || matchSub || matchBadge;
-    });
+    return options.filter((opt) =>
+      smartMatch(searchQuery, opt.label, opt.subLabel, opt.badge, opt.value)
+    );
   }, [options, searchQuery]);
 
   // Click outside listener to close popover

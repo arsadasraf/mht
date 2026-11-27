@@ -11,9 +11,10 @@ model InventoryItem {
   itemType         String   @default("RM_BO") // RM_BO or DRAWING
   minSafetyStock   Float    @default(0)
 
-  // 4-Bucket Inventory Ledger
+  // 5-Bucket Inventory Ledger
   orderedQty       Float    @default(0)
   inQcQty          Float    @default(0)
+  rejectedHoldQty  Float    @default(0)
   acceptedQty      Float    @default(0)
   issuedQty        Float    @default(0)
   reservedQuantity Float    @default(0)
@@ -105,25 +106,43 @@ model StoreMaterialRequest {
 }
 
 model StoreDeliveryChallan {
-  id            String   @id @default(uuid()) @db.Uuid
-  dcNumber      String   @unique
-  dcType        String   @default("RETURNABLE") // RETURNABLE, NON_RETURNABLE
-  projectId     String   @default("")
-  vendorName    String
-  purpose       String   @default("Job Work / Coating")
-  status        String   @default("DISPATCHED") // DISPATCHED, RETURNED
-  items         Json     @default("[]")
-  returnNotes   String   @default("")
+  id                 String    @id @default(uuid()) @db.Uuid
+  dcNumber           String    @unique
+  dcType             String    @default("RETURNABLE") // RETURNABLE, NON_RETURNABLE
+  challanDate        DateTime  @default(now())
+  projectId          String    @default("")
+  consigneeType      String    @default("VENDOR") // VENDOR, CUSTOMER
+  vendorId           String?   @db.Uuid
+  vendorCode         String    @default("")
+  vendorName         String
+  vendorGstin        String    @default("")
+  vendorAddress      String    @default("")
+  purpose            String    @default("EXTERNAL_JOBWORK")
+  expectedReturnDate DateTime?
+  transporterName    String    @default("")
+  vehicleNumber      String    @default("")
+  eWayBillNumber     String    @default("")
+  deductFromStock    Boolean   @default(false)
+  stockDeducted      Boolean   @default(false)
+  totalValueINR      Float     @default(0)
+  status             String    @default("DISPATCHED") // DISPATCHED, PARTIALLY_RETURNED, CLOSED
+  items              Json      @default("[]")
+  returnHistory      Json      @default("[]")
+  returnNotes        String    @default("")
+  returnedAt         DateTime?
+  notes              String    @default("")
 
   // Universal Action Tracking
-  createdById   String?  @db.Uuid
-  createdByName String   @default("")
-  updatedById   String?  @db.Uuid
-  updatedByName String   @default("")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdById        String?   @db.Uuid
+  createdByName      String    @default("")
+  updatedById        String?   @db.Uuid
+  updatedByName      String    @default("")
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   @@index([dcNumber])
+  @@index([dcType])
+  @@index([status])
   @@map("store_delivery_challans")
 }
 

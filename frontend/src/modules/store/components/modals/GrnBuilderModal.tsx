@@ -32,6 +32,7 @@ import {
   useGetStoreLocationsQuery
 } from '../../api/storeApi';
 import { useGetVendorsQuery } from '../../../purchase/api/purchaseApi';
+import SmartSelect from '../../../../components/ui/SmartSelect';
 
 interface GrnLineItem {
   id: string;
@@ -676,7 +677,7 @@ export function GrnBuilderModal({
               <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
                 Vendor / Supplier <span className="text-red-500">*</span>
               </label>
-              <select
+              <SmartSelect
                 required
                 value={selectedVendorName}
                 onChange={(e) => handleSelectVendor(e.target.value)}
@@ -688,7 +689,7 @@ export function GrnBuilderModal({
                     {v.vendorName || v.name} {v.city ? `(${v.city})` : ''}
                   </option>
                 ))}
-              </select>
+              </SmartSelect>
               <p className="text-[10px] text-slate-400 mt-1">Sourced live from Vendor Master</p>
             </div>
 
@@ -738,7 +739,7 @@ export function GrnBuilderModal({
                   <button
                     type="button"
                     onClick={() => setQcGate(qcGate === 'IN_QC' ? 'DIRECT_ACCEPTED' : 'IN_QC')}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
                       qcGate === 'IN_QC' ? 'bg-amber-500' : 'bg-slate-200'
                     }`}
                   >
@@ -769,7 +770,7 @@ export function GrnBuilderModal({
                       No open POs found for this vendor. Direct inwarding active without PO linkage.
                     </div>
                   ) : (
-                    <select
+                    <SmartSelect
                       value={selectedPoNumber}
                       onChange={(e) => {
                         const poNum = e.target.value;
@@ -791,7 +792,7 @@ export function GrnBuilderModal({
                           {po.poNumber} {po.projectId ? `• Project ${po.projectId}` : ''} • ({po.totalItemsCount || po.items?.length || 0} line items)
                         </option>
                       ))}
-                    </select>
+                    </SmartSelect>
                   )}
                 </div>
 
@@ -1055,7 +1056,7 @@ export function GrnBuilderModal({
                   <span>Apply Global Tax Rate to All:</span>
                 </label>
 
-                <select
+                <SmartSelect
                   disabled={!isGlobalTaxActive}
                   value={globalTaxRate}
                   onChange={(e) => handleApplyGlobalTax(true, Number(e.target.value))}
@@ -1066,7 +1067,7 @@ export function GrnBuilderModal({
                       {r}% GST
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
             </div>
 
@@ -1122,7 +1123,7 @@ export function GrnBuilderModal({
                                   className="font-mono font-bold text-orange-600 text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white focus:border-orange-500 w-36"
                                   required
                                 />
-                                <select
+                                <SmartSelect
                                   value={item.itemType || (item.itemCode.startsWith('DWG-') ? 'DRAWING' : 'RM_BO')}
                                   onChange={(e) => {
                                     const newType = e.target.value as 'RM_BO' | 'DRAWING';
@@ -1138,7 +1139,7 @@ export function GrnBuilderModal({
                                 >
                                   <option value="RM_BO">RM / BO</option>
                                   <option value="DRAWING">Drawing</option>
-                                </select>
+                                </SmartSelect>
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200">
                                   {item.revision || 'Rev 1.0'}
                                 </span>
@@ -1192,7 +1193,7 @@ export function GrnBuilderModal({
 
                           {/* Tax % */}
                           <td className="py-3 px-3 text-center">
-                            <select
+                            <SmartSelect
                               disabled={isGlobalTaxActive}
                               value={item.taxPercent}
                               onChange={(e) => handleUpdateLine(item.id, 'taxPercent', e.target.value)}
@@ -1203,7 +1204,7 @@ export function GrnBuilderModal({
                                   {r}%
                                 </option>
                               ))}
-                            </select>
+                            </SmartSelect>
                             <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
                               +₹{Math.round(item.taxAmount * 100) / 100}
                             </div>
@@ -1268,7 +1269,7 @@ export function GrnBuilderModal({
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
                       Transportation Tax Rate
                     </label>
-                    <select
+                    <SmartSelect
                       value={transportationGstPercent}
                       onChange={(e) => setTransportationGstPercent(Number(e.target.value))}
                       className="w-full px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 cursor-pointer"
@@ -1278,7 +1279,7 @@ export function GrnBuilderModal({
                       <option value={12}>12% GST</option>
                       <option value={18}>18% GST (Forward Charge)</option>
                       <option value={28}>28% GST</option>
-                    </select>
+                    </SmartSelect>
                     {transportationGstPercent > 0 && transportationCharges > 0 && (
                       <p className="text-[10px] text-slate-500 font-mono mt-0.5">
                         Tax: +₹{Math.round(transportationGstAmount * 100) / 100}
@@ -1308,7 +1309,7 @@ export function GrnBuilderModal({
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
                       Packing Tax Rate
                     </label>
-                    <select
+                    <SmartSelect
                       value={packingGstPercent}
                       onChange={(e) => setPackingGstPercent(Number(e.target.value))}
                       className="w-full px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 cursor-pointer"
@@ -1318,7 +1319,7 @@ export function GrnBuilderModal({
                       <option value={12}>12% GST</option>
                       <option value={18}>18% GST</option>
                       <option value={28}>28% GST</option>
-                    </select>
+                    </SmartSelect>
                     {packingGstPercent > 0 && packingCharges > 0 && (
                       <p className="text-[10px] text-slate-500 font-mono mt-0.5">
                         Tax: +₹{Math.round(packingGstAmount * 100) / 100}

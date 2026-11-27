@@ -1,11 +1,19 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import * as XLSX from 'xlsx';
 import RmBoBulkImportModal from './RmBoBulkImportModal';
 import FgBulkImportModal from './FgBulkImportModal';
+import FgBomEditorPanel, { BomLineItem } from './FgBomEditorPanel';
+import FgEcnHistoryTab from './FgEcnHistoryTab';
+import {
+  downloadFgTemplateExcel,
+  exportFgItemsExcel,
+  downloadRmBoTemplateExcel,
+  exportRmBoItemsExcel
+} from '../utils/designExcelTemplates';
 import {
   Layers,
   Package,
@@ -81,20 +89,34 @@ import {
   useDeleteSubStageMasterMutation
 } from '../../project-setup/api/projectApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
-export type DesignMasterSubTab = 'rm-bo' | 'fg' | 'categories' | 'sub-stages' | 'prefix-policy' | 'team';
+export type DesignMasterSubTab = 'rm-bo' | 'fg' | 'categories' | 'sub-stages' | 'prefix-policy' | 'settings' | 'team';
 
 interface DesignMastersTabProps {
   initialSubTab?: DesignMasterSubTab;
+  settingsSubTab?: GovernanceSubTab;
 }
 
-export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMastersTabProps) {
+export default function DesignMastersTab({
+  initialSubTab = 'rm-bo',
+  settingsSubTab = 'prefix'
+}: DesignMastersTabProps) {
   const pathname = usePathname();
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
 
   // Determine active sub-tab from URL pathname or initial prop
   const currentSubTab: DesignMasterSubTab = useMemo(() => {
     if (pathname?.includes('/design/masters/team')) return 'team';
-    if (pathname?.includes('/design/masters/prefix-policy')) return 'prefix-policy';
+    if (pathname?.includes('/design/masters/settings') || pathname?.includes('/design/masters/prefix-policy')) return 'settings';
     if (pathname?.includes('/design/masters/sub-stages')) return 'sub-stages';
     if (pathname?.includes('/design/masters/categories') || pathname?.includes('/design/masters/category')) return 'categories';
     if (pathname?.includes('/design/masters/fg')) return 'fg';
@@ -110,12 +132,22 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // 1. Fetch RM & BO Items from dedicated rm_item_masters API (also available when on FG for BOM selection)
+  // FG Modal & Preview State (declared above queries so RM items lazy-load only when needed)
+  const [fgModal, setFgModal] = useState<{
+    isOpen: boolean;
+    mode: 'CREATE' | 'EDIT' | 'REVISION';
+    item?: any;
+  } | null>(null);
+  const [previewFgItem, setPreviewFgItem] = useState<any | null>(null);
+
+  // 1. Fetch RM & BO Items from dedicated rm_item_masters API (lazy-loaded on FG tab only when modal/preview opens)
   const {
     data: rmData,
     isLoading: isRmLoading,
     refetch: refetchRm
-  } = useGetRmItemsQuery(undefined, { skip: currentSubTab !== 'rm-bo' && currentSubTab !== 'fg' });
+  } = useGetRmItemsQuery(undefined, {
+    skip: currentSubTab !== 'rm-bo' && !(currentSubTab === 'fg' && (Boolean(fgModal?.isOpen) || Boolean(previewFgItem)))
+  });
 
   // 1.1 Fetch FG Items from dedicated fg_item_masters API
   const {
@@ -163,16 +195,12 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     setFgSortDirection(direction);
   };
 
-  // FG Modal State
-  const [fgModal, setFgModal] = useState<{
-    isOpen: boolean;
-    mode: 'CREATE' | 'EDIT' | 'REVISION';
-    item?: any;
-  } | null>(null);
-
-  // FG Preview Dossier State
-  const [previewFgItem, setPreviewFgItem] = useState<any | null>(null);
-  const [activeFgPreviewTab, setActiveFgPreviewTab] = useState<'details' | 'bom'>('details');
+  const [activeFgPreviewTab, setActiveFgPreviewTab] = useState<'details' | 'bom' | 'ecn'>('details');
+  const [fgEcnForm, setFgEcnForm] = useState({
+    changeCategory: 'BOM_UPDATE',
+    impactScope: 'INTERCHANGEABLE',
+    revisionChangeNotes: ''
+  });
   const [showBomCostingSection, setShowBomCostingSection] = useState(false);
   const [fgCostingMode, setFgCostingMode] = useState<'L2' | 'EXPLODED_RM_BO'>('L2');
   const [fgBomViewMode, setFgBomViewMode] = useState<'consolidated' | 'tree'>('consolidated');
@@ -318,12 +346,17 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     { skip: currentSubTab !== 'fg' }
   );
 
-  // 3. Fetch Design Categories (Always available for selection in RM/FG modal & categories sub-tab)
+  // 3. Fetch Design Categories (lazy-loaded on FG tab only when Add/Edit modal opens)
   const {
     data: categoriesData,
     isLoading: isCategoriesLoading,
     refetch: refetchCategories
-  } = useGetDesignCategoriesQuery(currentSubTab === 'categories' ? { includeInactive: true } : undefined);
+  } = useGetDesignCategoriesQuery(
+    currentSubTab === 'categories' ? { includeInactive: true } : undefined,
+    {
+      skip: currentSubTab !== 'categories' && currentSubTab !== 'rm-bo' && !fgModal?.isOpen
+    }
+  );
 
   const [createCategory, { isLoading: isCreatingCategory }] = useCreateDesignCategoryMutation();
   const [updateCategory, { isLoading: isUpdatingCategory }] = useUpdateDesignCategoryMutation();
@@ -1128,124 +1161,24 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // RM Export & Template Handlers
+  // RM Export & Template Handlers (single source of truth via designExcelTemplates)
   const handleExportRmExcel = () => {
     setIsRmExcelMenuOpen(false);
-    const exportData = filteredAndSortedRmItems.map((it: any, idx: number) => ({
-      '#': idx + 1,
-      'Part Number / Item Name': it.name || '',
-      'Revision': it.revision || 'Rev 1.0',
-      'Description': it.description || '',
-      'Make / Brand': it.make || '',
-      'Category': it.categoryName || it.categoryCode || '',
-      'UOM': it.uom || 'Nos',
-      'HSN Code': it.hsnCode || '',
-      'Standard Rate (INR)': it.standardRateINR || 0,
-      'Status': it.isActive ? 'Active' : 'Deactivated'
-    }));
-    const ws = XLSX.utils.json_to_sheet(exportData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'RM_BO_Items');
-    XLSX.writeFile(wb, `MH_RM_BO_Items_${new Date().toISOString().split('T')[0]}.xlsx`);
+    exportRmBoItemsExcel(filteredAndSortedRmItems);
   };
 
   const handleDownloadRmTemplate = () => {
-    const headers = [
-      'Part Number / Item Name *',
-      'Revision',
-      'Description',
-      'Make / Brand',
-      'Category',
-      'UOM',
-      'HSN Code',
-      'Standard Rate (INR)'
-    ];
-    const sampleRows = [
-      headers,
-      [
-        'EN8 Bright Round Bar 40mm',
-        'Rev 1.0',
-        'High carbon steel shafting material for winding arbor',
-        'Tata Steel',
-        'Raw Material - Steel',
-        'Kg',
-        '7228',
-        85
-      ],
-      [
-        'Deep Groove Ball Bearing 6205-2RS',
-        'Rev 1.0',
-        'Sealed radial bearing for high-speed flyer guide',
-        'SKF',
-        'Bought Out - Bearings',
-        'Nos',
-        '8482',
-        340
-      ]
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(sampleRows);
-    ws['!cols'] = [{ wch: 35 }, { wch: 12 }, { wch: 45 }, { wch: 20 }, { wch: 26 }, { wch: 10 }, { wch: 12 }, { wch: 20 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'RM_BO_Items_Template');
-    XLSX.writeFile(wb, 'MH_RM_BO_Items_Template.xlsx');
+    downloadRmBoTemplateExcel();
   };
 
-  // FG Export & Template Handlers
+  // FG Export & Template Handlers (single source of truth via designExcelTemplates)
   const handleExportFgExcel = () => {
     setIsFgExcelMenuOpen(false);
-    const exportData = filteredAndSortedFgItems.map((it: any, idx: number) => ({
-      '#': idx + 1,
-      'Part Number / Item Name': it.name || '',
-      'Revision': it.revision || 'Rev 1.0',
-      'Classification': it.classification || 'COMPONENT',
-      'Description': it.description || '',
-      'Category': it.categoryName || it.categoryCode || '',
-      'UOM': it.uom || 'Nos',
-      'HSN Code': it.hsnCode || '',
-      'Status': it.isActive ? 'Active' : 'Deactivated'
-    }));
-    const ws = XLSX.utils.json_to_sheet(exportData);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'FG_Items');
-    XLSX.writeFile(wb, `MH_FG_Items_${new Date().toISOString().split('T')[0]}.xlsx`);
+    exportFgItemsExcel(filteredAndSortedFgItems);
   };
 
   const handleDownloadFgTemplate = () => {
-    const headers = [
-      'Part Number / Item Name *',
-      'Revision',
-      'Classification *',
-      'Description',
-      'Category',
-      'UOM',
-      'HSN Code'
-    ];
-    const sampleRows = [
-      headers,
-      [
-        'RRO420-01-02-00-01',
-        'Rev 1.0',
-        'COMPONENT',
-        'Hardened precision flyer shaft for winding unit',
-        'Flyer Components',
-        'Nos',
-        '8479'
-      ],
-      [
-        'RRO420-01-02-00-00',
-        'Rev 1.0',
-        'SUB_ASSEMBLY',
-        'Complete flyer spindle sub-assembly with bearings',
-        'Spindle Assemblies',
-        'Nos',
-        '8479'
-      ]
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(sampleRows);
-    ws['!cols'] = [{ wch: 28 }, { wch: 12 }, { wch: 18 }, { wch: 45 }, { wch: 24 }, { wch: 10 }, { wch: 12 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'FG_Items_Template');
-    XLSX.writeFile(wb, 'MH_FG_Items_Template.xlsx');
+    downloadFgTemplateExcel();
   };
 
   // FG Photo & PDF Handlers
@@ -1301,47 +1234,58 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     }));
   };
 
-  // FG BOM Line Item Handlers
-  const handleAddBomItem = () => {
+  // FG BOM Line Item Handlers (memoized for fast FgBomEditorPanel rendering; default type = Design Drawing 'FG')
+  const handleAddBomItem = useCallback(() => {
     setFgForm((prev) => ({
       ...prev,
       bomItems: [
         ...prev.bomItems,
         {
-          itemType: 'RM-BO',
+          itemType: 'FG',
           itemName: '',
           quantity: 1,
-          uom: 'Nos',
+          uom: 'NOS',
           description: ''
         }
       ]
     }));
-  };
+  }, []);
 
-  const handleRemoveBomItem = (index: number) => {
+  const handleRemoveBomItem = useCallback((index: number) => {
     setFgForm((prev) => ({
       ...prev,
       bomItems: prev.bomItems.filter((_, i) => i !== index)
     }));
-  };
+  }, []);
 
-  const handleUpdateBomItem = (
-    index: number,
-    updates: Partial<{
-      itemType: 'RM-BO' | 'FG';
-      itemId?: string;
-      itemName: string;
-      quantity: number;
-      uom: string;
-      description?: string;
-    }>
-  ) => {
+  const handleUpdateBomItem = useCallback((index: number, updates: Partial<BomLineItem>) => {
     setFgForm((prev) => {
       const updated = [...prev.bomItems];
       updated[index] = { ...updated[index], ...updates };
       return { ...prev, bomItems: updated };
     });
-  };
+  }, []);
+
+  const handleBulkApplyBomItems = useCallback(
+    (newItems: BomLineItem[], increments: Array<{ index: number; addQty: number }>) => {
+      setFgForm((prev) => {
+        const nextBom = prev.bomItems.map((row) => ({ ...row }));
+        increments.forEach(({ index, addQty }) => {
+          if (nextBom[index]) {
+            nextBom[index] = {
+              ...nextBom[index],
+              quantity: Math.round((Number(nextBom[index].quantity || 0) + addQty) * 1000) / 1000
+            };
+          }
+        });
+        return {
+          ...prev,
+          bomItems: [...nextBom, ...newItems]
+        };
+      });
+    },
+    []
+  );
 
   // Open Create FG Modal
   const handleOpenCreateFg = () => {
@@ -1435,6 +1379,11 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     setFgPhotoPreviews([]);
     setFgSelectedPdfFile(null);
     setFgPdfPreviewName(it.pdfName || '');
+    setFgEcnForm({
+      changeCategory: 'BOM_UPDATE',
+      impactScope: 'INTERCHANGEABLE',
+      revisionChangeNotes: ''
+    });
     setFgFormError('');
     setFgModal({ isOpen: true, mode: 'REVISION', item: it });
   };
@@ -1465,6 +1414,16 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
     }
     if (!fgForm.revision.trim()) {
       setFgFormError('Revision code is compulsory.');
+      return;
+    }
+
+    const isRevisionChanging =
+      fgModal?.mode === 'REVISION' ||
+      (fgModal?.mode === 'EDIT' &&
+        fgForm.revision.trim().toLowerCase() !== String(fgModal?.item?.revision || '').trim().toLowerCase());
+
+    if (isRevisionChanging && !fgEcnForm.revisionChangeNotes.trim()) {
+      setFgFormError('Please enter Revision Change Notes / ECN details for this revision change.');
       return;
     }
 
@@ -1547,14 +1506,23 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
       } else if (fgModal?.mode === 'REVISION') {
         const res: any = await createFgRevision({
           id: fgModal?.item?.id || fgModal?.item?._id,
-          revision: fgForm.revision.trim(),
-          changeNotes: fgForm.description
+          ...payload,
+          changeCategory: fgEcnForm.changeCategory,
+          impactScope: fgEcnForm.impactScope,
+          revisionChangeNotes: fgEcnForm.revisionChangeNotes.trim()
         }).unwrap();
         showToast(res?.message || `All set! New revision ${fgForm.revision} created.`, 'success');
       } else {
         const res: any = await updateFgItem({
           id: fgModal?.item?.id || fgModal?.item?._id,
-          ...payload
+          ...payload,
+          ...(isRevisionChanging
+            ? {
+                changeCategory: fgEcnForm.changeCategory,
+                impactScope: fgEcnForm.impactScope,
+                revisionChangeNotes: fgEcnForm.revisionChangeNotes.trim()
+              }
+            : {})
         }).unwrap();
         showToast(res?.message || 'All set! Design Drawing updated.', 'success');
       }
@@ -2514,17 +2482,17 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
             )}
           </Link>
 
-          {/* Prefix & Lock Policy */}
+          {/* Settings */}
           <Link
-            href="/design/masters/prefix-policy"
+            href="/design/masters/settings/prefix"
             className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'prefix-policy'
+              currentSubTab === 'settings'
                 ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
             }`}
           >
             <Settings size={14} />
-            <span>Prefix &amp; Lock Policy</span>
+            <span>Settings</span>
           </Link>
 
           {/* Design Team */}
@@ -3261,11 +3229,21 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                             </div>
                           </td>
 
-                          {/* Revision Pill */}
+                          {/* Revision Pill & ECN Badge */}
                           <td className="py-3 px-4 text-center">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-100 text-slate-800 border border-slate-300">
-                              {item.revision || 'Rev 1.0'}
-                            </span>
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-100 text-slate-800 border border-slate-300">
+                                {item.revision || 'Rev 1.0'}
+                              </span>
+                              {item.ecnNumber && (
+                                <span
+                                  title={item.revisionChangeNotes || item.ecnNumber}
+                                  className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-orange-50 text-orange-700 border border-orange-200"
+                                >
+                                  {item.ecnNumber}
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           {/* Description */}
@@ -3834,189 +3812,14 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
         </div>
       )}
 
-      {/* SUB-TAB 5: PREFIX & LOCK POLICY */}
-      {currentSubTab === 'prefix-policy' && (
-        <form onSubmit={handleSavePolicy} className="space-y-4">
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-                <Settings size={16} className="text-orange-500" />
-                <span>Design Prefixes &amp; Automated Lock Policy</span>
-              </h3>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                disabled={isSavingPolicy}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-all disabled:opacity-50"
-              >
-                <Save size={13} />
-                <span>{isSavingPolicy ? 'Saving Policy...' : 'Save Design Policy'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-              <Sparkles size={14} className="text-orange-500" />
-              <span>Standard Engineering Item Prefixes</span>
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Raw Material (RM) Prefix
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.rmPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, rmPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Bought-Out (BO) Prefix
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.boPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, boPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Component (CMP) Prefix
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.componentPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, componentPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Sub-Assembly (SUB) Prefix
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.subAssemblyPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, subAssemblyPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Assembly / Machine Model (ASM)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.assemblyPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, assemblyPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  BOM Identifier Prefix
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.bomPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, bomPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  ECO / Freeze Order Prefix
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={policyForm.ecoPrefix}
-                  onChange={(e) => setPolicyForm({ ...policyForm, ecoPrefix: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-              <Lock size={14} className="text-orange-500" />
-              <span>Automated Locking &amp; Sourcing Governance</span>
-            </span>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <span className="text-xs font-bold text-slate-900 block">
-                    Lock BOM Lines on ECO / Freeze Approval
-                  </span>
-                  <p className="text-[11px] text-slate-500 leading-snug">
-                    When an Engineering Change Order (ECO) is approved, automatically freezes linked active BOM items and blocks direct edits without an ECO revision.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPolicyForm({ ...policyForm, lockBomOnFreeze: !policyForm.lockBomOnFreeze })}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                    policyForm.lockBomOnFreeze ? 'bg-orange-500' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                      policyForm.lockBomOnFreeze ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <span className="text-xs font-bold text-slate-900 block">
-                    Auto-Send Net Shortage Demand to Purchase
-                  </span>
-                  <p className="text-[11px] text-slate-500 leading-snug">
-                    On final BOM baseline approval, automatically deducts unreserved stock in store and dispatches net purchase demand directly to Purchase &amp; Sourcing module.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPolicyForm({
-                      ...policyForm,
-                      autoSendNetDemandToPurchase: !policyForm.autoSendNetDemandToPurchase
-                    })
-                  }
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                    policyForm.autoSendNetDemandToPurchase ? 'bg-orange-500' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                      policyForm.autoSendNetDemandToPurchase ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-          </div>
-        </form>
+      {/* SUB-TAB 5: SETTINGS & GOVERNANCE */}
+      {currentSubTab === 'settings' && (
+        <ModuleGovernanceSettings
+          moduleKey="design"
+          moduleTitle="Design & CAD"
+          basePath="/design/masters/settings"
+          activeSubTab={resolvedSettingsSubTab}
+        />
       )}
 
       {/* SUB-TAB 6: DESIGN TEAM (Work Assignment Roster) */}
@@ -4327,7 +4130,7 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                     <label className="block text-[11px] font-bold text-slate-800 mb-1">
                       Unit of Measurement (UOM) *
                     </label>
-                    <select
+                    <SmartSelect
                       value={rmForm.uom}
                       onChange={(e) => setRmForm({ ...rmForm, uom: e.target.value })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:border-orange-500"
@@ -4339,7 +4142,7 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                       <option value="Bar">Bar</option>
                       <option value="Feet">Feet</option>
                       <option value="Roll">Roll</option>
-                    </select>
+                    </SmartSelect>
                   </div>
 
                   {/* HSN Code */}
@@ -5023,7 +4826,7 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                           <label className="block text-[11px] font-bold text-slate-800 mb-1">
                             Classification *
                           </label>
-                          <select
+                          <SmartSelect
                             value={fgForm.classification}
                             onChange={(e) =>
                               setFgForm({
@@ -5036,7 +4839,7 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                             <option value="COMPONENT">Component</option>
                             <option value="SUB_ASSEMBLY">Sub-Assembly</option>
                             <option value="ASSEMBLY">Assembly</option>
-                          </select>
+                          </SmartSelect>
                         </div>
 
                         {/* Category */}
@@ -5044,7 +4847,7 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                           <label className="block text-[11px] font-bold text-slate-800 mb-1">
                             Category
                           </label>
-                          <select
+                          <SmartSelect
                             value={fgForm.categoryName}
                             onChange={(e) => {
                               setFgForm({
@@ -5061,7 +4864,7 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                                 {c.name}
                               </option>
                             ))}
-                          </select>
+                          </SmartSelect>
                         </div>
 
                         {/* Revision */}
@@ -5128,6 +4931,84 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500"
                         />
                       </div>
+
+                      {/* Mandatory ECN / Revision Change Notes Panel (shown on REVISION or when Revision changes in EDIT) */}
+                      {(fgModal.mode === 'REVISION' ||
+                        (fgModal.mode === 'EDIT' &&
+                          fgForm.revision.trim().toLowerCase() !==
+                            String(fgModal.item?.revision || '').trim().toLowerCase())) && (
+                        <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-300 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
+                              <GitBranch size={13} className="text-orange-600" />
+                              <span>Engineering Change Notice (ECN)</span>
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-[10px] font-mono font-bold text-orange-700">
+                              Auto ECN-{new Date().getFullYear()}-XXXX
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-700 mb-1">
+                                Change Category
+                              </label>
+                              <SmartSelect
+                                value={fgEcnForm.changeCategory}
+                                onChange={(e) =>
+                                  setFgEcnForm((prev) => ({ ...prev, changeCategory: e.target.value }))
+                                }
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                              >
+                                <option value="DIMENSIONAL_CHANGE">Dimensional / Tolerance</option>
+                                <option value="MATERIAL_CHANGE">Material / Make Change</option>
+                                <option value="BOM_UPDATE">BOM Update</option>
+                                <option value="CUSTOMER_REQUEST">Customer Request</option>
+                                <option value="MANUFACTURABILITY_DFM">DFM / Manufacturing</option>
+                                <option value="COST_OPTIMIZATION">Cost Optimization</option>
+                                <option value="DEFECT_CORRECTION">Defect / QC Correction</option>
+                              </SmartSelect>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-700 mb-1">
+                                Stock / Shopfloor Impact
+                              </label>
+                              <SmartSelect
+                                value={fgEcnForm.impactScope}
+                                onChange={(e) =>
+                                  setFgEcnForm((prev) => ({ ...prev, impactScope: e.target.value }))
+                                }
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                              >
+                                <option value="INTERCHANGEABLE">Interchangeable (Use Existing Stock)</option>
+                                <option value="DRAWING_ONLY">Drawing Update Only</option>
+                                <option value="STOCK_REWORK">Rework Existing Stock</option>
+                                <option value="NEW_PROCUREMENT">Scrap Old &amp; Procure New</option>
+                              </SmartSelect>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-800 mb-1">
+                              Revision Change Notes *
+                            </label>
+                            <textarea
+                              rows={2}
+                              required
+                              value={fgEcnForm.revisionChangeNotes}
+                              onChange={(e) =>
+                                setFgEcnForm((prev) => ({
+                                  ...prev,
+                                  revisionChangeNotes: e.target.value
+                                }))
+                              }
+                              placeholder="Describe what changed in this revision and why..."
+                              className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* CARD 2: UNITS & TAX CLASSIFICATION */}
@@ -5319,230 +5200,18 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                     </div>
                   </div>
 
-                  {/* RIGHT COLUMN: BILL OF MATERIALS (BOM) EDITOR */}
+                  {/* RIGHT COLUMN: FAST SEARCHABLE BILL OF MATERIALS (BOM) EDITOR */}
                   <div className="lg:col-span-7 space-y-4">
-                    <div className="p-4 rounded-2xl border border-slate-200 bg-white shadow-2xs space-y-4">
-                      {/* BOM Header */}
-                      <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                        <div className="flex items-center gap-2">
-                          <div className="w-1.5 h-4 bg-purple-500 rounded-full" />
-                          <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
-                            Bill of Materials (BOM)
-                          </h4>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                            {fgForm.bomItems.length} {fgForm.bomItems.length === 1 ? 'item' : 'items'}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={handleAddBomItem}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500 hover:bg-purple-600 text-white text-xs font-bold shadow-2xs cursor-pointer transition-all"
-                        >
-                          <Plus size={13} />
-                          <span>+ Add Material</span>
-                        </button>
-                      </div>
-
-                      {/* BOM Items List */}
-                      {fgForm.bomItems.length === 0 ? (
-                        <div className="py-12 px-4 rounded-xl border-2 border-dashed border-slate-200 text-center">
-                          <div className="flex flex-col items-center justify-center space-y-2">
-                            <Layers size={28} className="text-slate-300" />
-                            <span className="text-xs font-bold text-slate-600">
-                              No materials attached to this BOM yet
-                            </span>
-                            <p className="text-[11px] text-slate-400 max-w-sm">
-                              Attach RM-BO items (raw stocks, bought-out hardware) or Design Drawings (child components and sub-assemblies).
-                            </p>
-                            <button
-                              type="button"
-                              onClick={handleAddBomItem}
-                              className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
-                            >
-                              <Plus size={13} />
-                              <span>Add First BOM Item</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {fgForm.bomItems.map((line, lIdx) => {
-                            const isRmBo = line.itemType === 'RM-BO';
-
-                            return (
-                              <div
-                                key={lIdx}
-                                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-orange-300 transition-all space-y-2.5 shadow-2xs"
-                              >
-                                {/* Row Top Toolbar */}
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2">
-                                    <span className="w-5 h-5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-mono font-bold flex items-center justify-center">
-                                      #{lIdx + 1}
-                                    </span>
-
-                                    {/* Two-Type Switcher Pill (RM-BO vs FG) */}
-                                    <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 border border-slate-300">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleUpdateBomItem(lIdx, {
-                                            itemType: 'RM-BO',
-                                            itemName: '',
-                                            uom: 'Nos'
-                                          })
-                                        }
-                                        className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                                          isRmBo
-                                            ? 'bg-orange-500 text-white shadow-xs'
-                                            : 'text-slate-600 hover:text-slate-900'
-                                        }`}
-                                      >
-                                        RM-BO
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleUpdateBomItem(lIdx, {
-                                            itemType: 'FG',
-                                            itemName: '',
-                                            uom: 'NOS'
-                                          })
-                                        }
-                                        className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                                          !isRmBo
-                                            ? 'bg-indigo-600 text-white shadow-xs'
-                                            : 'text-slate-600 hover:text-slate-900'
-                                        }`}
-                                      >
-                                        Design Drawing
-                                      </button>
-                                    </div>
-
-                                    <span
-                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase font-mono ${
-                                        isRmBo
-                                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                          : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                      }`}
-                                    >
-                                      {isRmBo ? 'Raw Material / Bought-Out' : 'Component / Sub-Assembly'}
-                                    </span>
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveBomItem(lIdx)}
-                                    className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                                    title="Delete BOM Item"
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                </div>
-
-                                {/* Item Selector & Quantity Grid */}
-                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-                                  {/* Item Dropdown */}
-                                  <div className="sm:col-span-8">
-                                    <select
-                                      value={line.itemName}
-                                      onChange={(e) => {
-                                        const selectedName = e.target.value;
-                                        if (isRmBo) {
-                                          const matched = rmItems.find((r: any) => r.name === selectedName);
-                                          handleUpdateBomItem(lIdx, {
-                                            itemName: selectedName,
-                                            itemId: matched?.id || matched?._id,
-                                            uom: matched?.uom || 'Nos',
-                                            description: matched?.description || ''
-                                          });
-                                        } else {
-                                          const matched = fgItems.find((f: any) => f.name === selectedName);
-                                          handleUpdateBomItem(lIdx, {
-                                            itemName: selectedName,
-                                            itemId: matched?.id || matched?._id,
-                                            uom: matched?.uom || 'NOS',
-                                            description: matched?.description || ''
-                                          });
-                                        }
-                                      }}
-                                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:border-orange-500 truncate"
-                                      required
-                                    >
-                                      <option value="">
-                                        {isRmBo ? '— Select RM & BO Item —' : '— Select Child Design Drawing —'}
-                                      </option>
-                                      {isRmBo
-                                        ? rmItems.map((r: any) => (
-                                            <option key={r.id || r._id} value={r.name}>
-                                              {r.name} ({r.uom || 'Nos'}) — {r.make || 'Standard'}
-                                            </option>
-                                          ))
-                                        : fgItems
-                                            .filter((f: any) => f.name !== fgForm.name)
-                                            .map((f: any) => (
-                                              <option key={f.id || f._id} value={f.name}>
-                                                {f.name} ({f.revision}) — {f.classification}
-                                              </option>
-                                            ))}
-                                    </select>
-                                  </div>
-
-                                  {/* Quantity */}
-                                  <div className="sm:col-span-2">
-                                    <input
-                                      type="number"
-                                      min={0.001}
-                                      step="any"
-                                      value={line.quantity}
-                                      onChange={(e) =>
-                                        handleUpdateBomItem(lIdx, {
-                                          quantity: Number(e.target.value)
-                                        })
-                                      }
-                                      className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 text-center focus:border-orange-500"
-                                      placeholder="Qty"
-                                      required
-                                    />
-                                  </div>
-
-                                  {/* Primary UOM Badge */}
-                                  <div className="sm:col-span-2">
-                                    <div className="px-2.5 py-2 bg-slate-100 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-700 text-center truncate">
-                                      {line.uom || 'NOS'}
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {/* Optional Line Description / Tolerance */}
-                                <div>
-                                  <input
-                                    type="text"
-                                    value={line.description || ''}
-                                    onChange={(e) =>
-                                      handleUpdateBomItem(lIdx, { description: e.target.value })
-                                    }
-                                    placeholder="Line notes, cutting length, tolerance or assembly note (optional)..."
-                                    className="w-full px-3 py-1.5 bg-white/70 border border-slate-200 rounded-lg text-[11px] text-slate-700 placeholder-slate-400 focus:bg-white focus:border-orange-500"
-                                  />
-                                </div>
-                              </div>
-                            );
-                          })}
-
-                          {/* + Add Another BOM Item button */}
-                          <button
-                            type="button"
-                            onClick={handleAddBomItem}
-                            className="w-full py-2.5 border-2 border-dashed border-slate-300 hover:border-purple-400 rounded-xl text-slate-600 hover:text-purple-600 hover:bg-purple-50/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                          >
-                            <Plus size={14} />
-                            <span>+ Add Another BOM Item</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <FgBomEditorPanel
+                      parentDrawingName={fgForm.name}
+                      bomItems={fgForm.bomItems}
+                      rmItems={rmItems}
+                      fgItems={fgItems}
+                      onAddBomItem={handleAddBomItem}
+                      onRemoveBomItem={handleRemoveBomItem}
+                      onUpdateBomItem={handleUpdateBomItem}
+                      onBulkApplyBomItems={handleBulkApplyBomItems}
+                    />
                   </div>
                 </div>
               </div>
@@ -5718,10 +5387,31 @@ export default function DesignMastersTab({ initialSubTab = 'rm-bo' }: DesignMast
                   {multiLevelBomData.consolidated.length} Items
                 </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveFgPreviewTab('ecn')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  activeFgPreviewTab === 'ecn'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <GitBranch size={14} />
+                <span>Revision &amp; ECN History</span>
+              </button>
             </div>
 
             {/* Modal Body */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+              {/* TAB 3: REVISION & ECN HISTORY */}
+              {activeFgPreviewTab === 'ecn' && (
+                <FgEcnHistoryTab
+                  item={previewFgItem}
+                  onSelectRevision={(rev) => setPreviewFgItem(rev)}
+                />
+              )}
+
               {/* TAB 1: BASIC DETAILS */}
               {activeFgPreviewTab === 'details' && (
                 <div className="space-y-5 animate-in fade-in duration-150">

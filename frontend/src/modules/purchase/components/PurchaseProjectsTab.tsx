@@ -39,7 +39,8 @@ import {
   ArrowLeft,
   ExternalLink,
   Kanban,
-  Boxes
+  Boxes,
+  Edit2
 } from 'lucide-react';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
 import {
@@ -59,13 +60,15 @@ import {
   useCreateVendorPriceAgreementMutation,
   useUpdateVendorPriceAgreementMutation,
   useCreateRfqMutation,
-  useCreatePurchaseOrderMutation
+  useCreatePurchaseOrderMutation,
+  useUpdatePurchaseItemMakeMutation
 } from '../api/purchaseApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import OutwardPurchaseOrderModal from './OutwardPurchaseOrderModal';
 import PurchaseKanbanTab from './PurchaseKanbanTab';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export interface PurchaseProjectsTabProps {
   initialSubTab?: 'work-orders' | 'material-planning' | 'kanban';
@@ -122,6 +125,47 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   const [bomSearchTerm, setBomSearchTerm] = useState('');
   const [bomColumnFilters, setBomColumnFilters] = useState<Record<string, string[] | null>>({});
   const [bomSortConfig, setBomSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+  // Inline Make / Brand editing in BOM & Material Planning
+  const [updatePurchaseItemMake, { isLoading: isUpdatingBomMake }] = useUpdatePurchaseItemMakeMutation();
+  const [editingBomMakeKey, setEditingBomMakeKey] = useState<string | null>(null);
+  const [editingBomMakeValue, setEditingBomMakeValue] = useState<string>('');
+
+  const handleStartBomMakeEdit = (key: string, currentMake?: string) => {
+    setEditingBomMakeKey(key);
+    const cleaned = String(currentMake || '').trim();
+    setEditingBomMakeValue(cleaned === '-' || cleaned === 'Standard' ? '' : cleaned);
+  };
+
+  const handleSaveBomMake = async (item: {
+    classification?: string;
+    itemCode?: string;
+    itemName?: string;
+    masterId?: string;
+  }, projectId?: string) => {
+    try {
+      const cls = String(item.classification || '').toUpperCase();
+      const itemType: 'RM_BO' | 'FG' =
+        cls === 'ASSEMBLY' || cls === 'SUB_ASSEMBLY' || cls === 'COMPONENT' || cls === 'FG'
+          ? 'FG'
+          : 'RM_BO';
+      const res = await updatePurchaseItemMake({
+        itemType,
+        itemId: item.masterId,
+        itemCode: item.itemCode || item.itemName || '',
+        itemName: item.itemName || item.itemCode || '',
+        make: editingBomMakeValue.trim(),
+        projectId
+      }).unwrap();
+      setToastMessage(res.message || 'All set! Make updated.');
+      setTimeout(() => setToastMessage(null), 4000);
+      setEditingBomMakeKey(null);
+      setEditingBomMakeValue('');
+    } catch (err: any) {
+      setToastMessage(err?.data?.message || 'We could not update the Make right now.');
+      setTimeout(() => setToastMessage(null), 4000);
+    }
+  };
   const [selectedItemKeys, setSelectedItemKeys] = useState<Record<string, boolean>>({});
 
   // Global Price List Form Modal State
@@ -646,40 +690,51 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
 
     const projectKey = (activeTargetProject.workOrderNumber || activeTargetProject.projectId || '').toUpperCase().trim();
 
-    // 1. Check Outward RFQs for this project
-    rfqs.forEach((rfq: any) => {
+    // 1. Check Outward RFQs for this project (oldest -> newest so latest RFQ shows)
+    const sortedRfqs = [...rfqs].sort(
+      (a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    );
+    sortedRfqs.forEach((rfq: any) => {
       const rfqProj = String(rfq.projectId || '').toUpperCase().trim();
       if (!rfqProj || rfqProj === projectKey) {
         if (Array.isArray(rfq.items)) {
           rfq.items.forEach((it: any) => {
-            const code = String(it.itemCode || it.code || it.itemName || '').toUpperCase().trim();
-            if (code) {
-              map.set(code, {
+            const keys = [it.itemCode, it.code, it.itemName]
+              .map((v) => String(v || '').toUpperCase().trim())
+              .filter(Boolean);
+            keys.forEach((k) => {
+              map.set(k, {
                 status: 'RFQ_RAISED',
                 documentNumber: rfq.rfqNumber || 'RFQ-SENT',
                 date: rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString('en-IN') : ''
               });
-            }
+            });
           });
         }
       }
     });
 
-    // 2. Check Purchase Orders for this project (PO takes precedence over RFQ)
-    purchaseOrders.forEach((po: any) => {
+    // 2. Check Purchase Orders for this project (oldest -> newest so NEWEST active PO wins & always overrides RFQ)
+    const sortedPos = [...purchaseOrders]
+      .filter((po: any) => String(po.status || '').toUpperCase() !== 'CANCELLED')
+      .sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+
+    sortedPos.forEach((po: any) => {
       const poProj = String(po.projectId || '').toUpperCase().trim();
       if (!poProj || poProj === projectKey) {
         if (Array.isArray(po.items)) {
           po.items.forEach((it: any) => {
-            const code = String(it.itemCode || it.code || it.itemName || '').toUpperCase().trim();
-            if (code) {
-              map.set(code, {
+            const keys = [it.itemCode, it.code, it.itemName]
+              .map((v) => String(v || '').toUpperCase().trim())
+              .filter(Boolean);
+            keys.forEach((k) => {
+              map.set(k, {
                 status: 'PO_SENT',
                 documentNumber: po.poNumber || 'PO-ISSUED',
                 vendorName: po.vendorName || po.vendorId?.name || '',
                 date: po.createdAt ? new Date(po.createdAt).toLocaleDateString('en-IN') : ''
               });
-            }
+            });
           });
         }
       }
@@ -1526,6 +1581,24 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       return;
     }
 
+    const buildProcurementDescription = (it: SourcingNode) => {
+      const codeNorm = String(it.itemCode || '').trim().toLowerCase();
+      const nameNorm = String(it.itemName || '').trim().toLowerCase();
+      const rawDesc = String(it.description || '').trim();
+      const rev = String(it.revision || '').trim();
+
+      const parts: string[] = [];
+      if (rawDesc && rawDesc.toLowerCase() !== codeNorm && rawDesc.toLowerCase() !== nameNorm) {
+        parts.push(rawDesc);
+      } else if (nameNorm && nameNorm !== codeNorm) {
+        parts.push(it.itemName.trim());
+      }
+      if (rev && !parts.join(' ').toLowerCase().includes(rev.toLowerCase())) {
+        parts.push(`[${rev}]`);
+      }
+      return parts.join(' ').trim() || (rev ? `[${rev}]` : '');
+    };
+
     try {
       await createRfqMutation({
         title: rfqTitle.trim(),
@@ -1534,7 +1607,9 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         vendors: rfqSelectedVendors,
         items: selectedItemsList.map((it) => ({
           itemCode: it.itemCode,
-          description: it.itemName,
+          itemName: it.itemName,
+          revision: it.revision || '',
+          description: buildProcurementDescription(it) || it.itemName,
           qty: it.effectiveQty,
           uom: it.uom,
           make: it.make,
@@ -1551,12 +1626,24 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     }
   };
 
+  // Duplicate PO warning confirmation state
+  const [duplicatePoWarningItems, setDuplicatePoWarningItems] = useState<SourcingNode[] | null>(null);
+
   // PO Action Handlers (Multi-Vendor Split Review)
-  const handleOpenPoModal = () => {
-    if (selectedItemsList.length === 0) return;
+  const proceedOpenPoModal = () => {
     setPoNotes(`Procurement for ${activeTargetProject?.workOrderNumber}`);
     setUnassignedVendorOverrides({});
     setIsPoModalOpen(true);
+  };
+
+  const handleOpenPoModal = () => {
+    if (selectedItemsList.length === 0) return;
+    const alreadyOrdered = selectedItemsList.filter((it) => it.procurementStatus === 'PO_SENT');
+    if (alreadyOrdered.length > 0) {
+      setDuplicatePoWarningItems(alreadyOrdered);
+      return;
+    }
+    proceedOpenPoModal();
   };
 
   const poVendorGroups = useMemo(() => {
@@ -1605,14 +1692,26 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           vendorId: grp.vendor.id,
           vendorCode: grp.vendor.vendorCode || '',
           vendorName: grp.vendor.name || '',
-          items: grp.items.map((it) => ({
-            itemCode: it.itemCode,
-            description: it.itemName,
-            quantity: it.effectiveQty,
-            uom: it.uom,
-            unitPrice: it.unitPrice,
-            totalPrice: it.extendedCost
-          })),
+          items: grp.items.map((it) => {
+            const codeNorm = String(it.itemCode || '').trim().toLowerCase();
+            const nameNorm = String(it.itemName || '').trim().toLowerCase();
+            const rawDesc = String(it.description || '').trim();
+            const rev = String(it.revision || '').trim();
+            const cleanDesc =
+              rawDesc && rawDesc.toLowerCase() !== codeNorm && rawDesc.toLowerCase() !== nameNorm
+                ? rawDesc
+                : '';
+            return {
+              itemCode: it.itemCode,
+              itemName: it.itemName,
+              revision: rev,
+              description: cleanDesc,
+              quantity: it.effectiveQty,
+              uom: it.uom,
+              unitPrice: it.unitPrice,
+              totalPrice: it.extendedCost
+            };
+          }),
           notes: poNotes
         }).unwrap();
       }
@@ -1665,8 +1764,13 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                 )}
 
                 <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-bold text-slate-900 text-xs">{node.itemName}</span>
+                    {node.revision && (
+                      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                        {node.revision}
+                      </span>
+                    )}
                     <span
                       className={`px-1.5 py-0.2 rounded-md text-[9px] font-mono font-bold uppercase ${
                         node.classification === 'ASSEMBLY'
@@ -1690,12 +1794,64 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
               </div>
             </td>
 
-            {/* Make / Brand */}
-            <td className="py-2.5 px-3 min-w-[120px]">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                <Tag size={10} className="text-slate-400" />
-                <span>{node.make}</span>
-              </span>
+            {/* Make / Brand (Inline Editable) */}
+            <td className="py-2.5 px-3 min-w-[140px]" onClick={(e) => e.stopPropagation()}>
+              {editingBomMakeKey === `tree-${node.key}` ? (
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={editingBomMakeValue}
+                    onChange={(e) => setEditingBomMakeValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveBomMake(
+                          node,
+                          activePlanningProject?.workOrderNumber || activePlanningProject?.projectId
+                        );
+                      } else if (e.key === 'Escape') {
+                        setEditingBomMakeKey(null);
+                      }
+                    }}
+                    placeholder="Make / Brand"
+                    className="w-full px-2 py-1 text-[11px] bg-white border border-orange-400 rounded-lg focus:outline-none text-slate-900 font-semibold"
+                  />
+                  <button
+                    type="button"
+                    disabled={isUpdatingBomMake}
+                    onClick={() =>
+                      handleSaveBomMake(
+                        node,
+                        activePlanningProject?.workOrderNumber || activePlanningProject?.projectId
+                      )
+                    }
+                    className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                    title="Save Make"
+                  >
+                    <Check size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingBomMakeKey(null)}
+                    className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                    title="Cancel"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleStartBomMakeEdit(`tree-${node.key}`, node.make)}
+                  title="Click to edit Make / Brand"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-700 border border-slate-200 hover:border-orange-300 transition-colors cursor-pointer group/make"
+                >
+                  <Tag size={10} className="text-slate-400 group-hover/make:text-orange-500" />
+                  <span>{node.make || 'Standard'}</span>
+                  <Edit2 size={10} className="text-slate-400 group-hover/make:text-orange-600 ml-0.5" />
+                </button>
+              )}
             </td>
 
             {/* Category */}
@@ -2192,7 +2348,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                               onClick={handleOpenPoModal}
                               className="px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
                             >
-                              <Receipt size={13} />
+                              <IndianRupee size={13} />
                               <span>Generate Outward PO</span>
                             </button>
                           </div>
@@ -2434,11 +2590,20 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                         {iIdx + 1}
                                       </td>
 
-                                      {/* Item Description & Code */}
+                                      {/* Item Description, Revision & Code */}
                                       <td className="py-2.5 px-3 min-w-[190px]">
-                                        <div className="font-bold text-slate-900 text-xs">{item.itemName}</div>
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="font-bold text-slate-900 text-xs">{item.itemName}</span>
+                                          {item.revision && (
+                                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                              {item.revision}
+                                            </span>
+                                          )}
+                                        </div>
                                         <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono mt-0.5">
-                                          <span>{item.itemCode}</span>
+                                          {item.itemCode && item.itemCode !== item.itemName && (
+                                            <span>{item.itemCode}</span>
+                                          )}
                                           {item.parentName &&
                                             item.parentName !== p.workOrderNumber && (
                                               <span className="text-slate-500">• In: {item.parentName}</span>
@@ -2446,12 +2611,64 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                         </div>
                                       </td>
 
-                                      {/* Make / Brand */}
-                                      <td className="py-2.5 px-3 min-w-[110px]">
-                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                                          <Tag size={10} className="text-slate-400" />
-                                          <span>{item.make}</span>
-                                        </span>
+                                      {/* Make / Brand (Inline Editable) */}
+                                      <td className="py-2.5 px-3 min-w-[140px]" onClick={(e) => e.stopPropagation()}>
+                                        {editingBomMakeKey === `flat-${item.key}` ? (
+                                          <div className="flex items-center gap-1">
+                                            <input
+                                              type="text"
+                                              autoFocus
+                                              value={editingBomMakeValue}
+                                              onChange={(e) => setEditingBomMakeValue(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                  e.preventDefault();
+                                                  handleSaveBomMake(
+                                                    item,
+                                                    p?.workOrderNumber || p?.projectId
+                                                  );
+                                                } else if (e.key === 'Escape') {
+                                                  setEditingBomMakeKey(null);
+                                                }
+                                              }}
+                                              placeholder="Make / Brand"
+                                              className="w-full px-2 py-1 text-[11px] bg-white border border-orange-400 rounded-lg focus:outline-none text-slate-900 font-semibold"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={isUpdatingBomMake}
+                                              onClick={() =>
+                                                handleSaveBomMake(
+                                                  item,
+                                                  p?.workOrderNumber || p?.projectId
+                                                )
+                                              }
+                                              className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                                              title="Save Make"
+                                            >
+                                              <Check size={12} />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingBomMakeKey(null)}
+                                              className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                                              title="Cancel"
+                                            >
+                                              <X size={12} />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartBomMakeEdit(`flat-${item.key}`, item.make)}
+                                            title="Click to edit Make / Brand"
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-700 border border-slate-200 hover:border-orange-300 transition-colors cursor-pointer group/make"
+                                          >
+                                            <Tag size={10} className="text-slate-400 group-hover/make:text-orange-500" />
+                                            <span>{item.make || 'Standard'}</span>
+                                            <Edit2 size={10} className="text-slate-400 group-hover/make:text-orange-600 ml-0.5" />
+                                          </button>
+                                        )}
                                       </td>
 
                                       {/* Category */}
@@ -3103,7 +3320,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                       <label className="block text-[11px] font-bold text-slate-700 mb-1">
                         Select from Purchase Masters
                       </label>
-                      <select
+                      <SmartSelect
                         value={selectedMasterSubStageId}
                         onChange={(e) => {
                           setSelectedMasterSubStageId(e.target.value);
@@ -3117,7 +3334,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                             {m.name || m.subStageName || m.title}
                           </option>
                         ))}
-                      </select>
+                      </SmartSelect>
                     </div>
 
                     {/* Custom Title (if not picking from master) */}
@@ -3140,7 +3357,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                       <label className="block text-[11px] font-bold text-slate-700 mb-1">
                         Assign Purchase Executive
                       </label>
-                      <select
+                      <SmartSelect
                         value={assignedUserId}
                         onChange={(e) => setAssignedUserId(e.target.value)}
                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-hidden focus:border-orange-500"
@@ -3151,7 +3368,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                             {`${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name || u.email}
                           </option>
                         ))}
-                      </select>
+                      </SmartSelect>
                     </div>
 
                     {/* Target End Date */}
@@ -3243,7 +3460,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
 
                             {/* Assigned Executive */}
                             <td className="py-2.5 px-3">
-                              <select
+                              <SmartSelect
                                 value={sub.assignedToUserId || ''}
                                 onChange={(e) => handleAssignSubStageUser(sub, e.target.value)}
                                 className="px-2 py-1 bg-slate-50 hover:bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-hidden focus:border-orange-500"
@@ -3254,7 +3471,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                     {`${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name}
                                   </option>
                                 ))}
-                              </select>
+                              </SmartSelect>
                             </td>
 
                             {/* Target Date */}
@@ -3982,16 +4199,26 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         initialProjectId={activeTargetProject?.workOrderNumber || activeTargetProject?.projectId || ''}
         initialVendorId={selectedItemsList[0]?.assignedVendorId || ''}
         initialVendorName={selectedItemsList[0]?.assignedVendorName || ''}
-        initialItems={selectedItemsList.map((item) => ({
-          itemCode: item.itemCode,
-          itemName: item.itemName || item.itemCode,
-          description: item.drawingNumber ? `Drawing: ${item.drawingNumber} • ${item.description || item.category || ''}` : (item.description || item.category || ''),
-          hsnCode: item.itemType === 'RM-BO' ? '72083800' : '84799090',
-          uom: item.uom || (item.itemType === 'RM-BO' ? 'KG' : 'Nos'),
-          quantity: item.effectiveQty || item.quantity || 1,
-          rate: item.unitPrice || 0,
-          count: 0
-        }))}
+        initialItems={selectedItemsList.map((item) => {
+          const codeNorm = String(item.itemCode || '').trim().toLowerCase();
+          const nameNorm = String(item.itemName || item.itemCode || '').trim().toLowerCase();
+          const rawDesc = String(item.description || '').trim();
+          const cleanDesc =
+            rawDesc && rawDesc.toLowerCase() !== codeNorm && rawDesc.toLowerCase() !== nameNorm
+              ? rawDesc
+              : '';
+          return {
+            itemCode: item.itemCode,
+            itemName: item.itemName || item.itemCode,
+            revision: item.revision || '',
+            description: cleanDesc,
+            hsnCode: item.itemType === 'RM-BO' ? '72083800' : '84799090',
+            uom: item.uom || (item.itemType === 'RM-BO' ? 'KG' : 'Nos'),
+            quantity: item.effectiveQty || item.quantity || 1,
+            rate: item.unitPrice || 0,
+            count: 0
+          };
+        })}
         existingPos={purchaseOrdersData?.purchaseOrders || []}
         onPoCreated={() => {
           setSelectedItemKeys({});
@@ -4092,7 +4319,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
                     Tax Rate (%) (GST) *
                   </label>
-                  <select
+                  <SmartSelect
                     value={priceListModal.taxRatePercent}
                     onChange={(e) =>
                       setPriceListModal({ ...priceListModal, taxRatePercent: Number(e.target.value) })
@@ -4104,7 +4331,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                     <option value={12}>12%</option>
                     <option value={18}>18% (Standard)</option>
                     <option value={28}>28%</option>
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 {/* Vendor / Supplier */}
@@ -4115,7 +4342,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                     </label>
                     <span className="text-[10px] text-slate-400">Leave blank for internal base rate</span>
                   </div>
-                  <select
+                  <SmartSelect
                     value={priceListModal.vendorCode}
                     onChange={(e) => {
                       const code = e.target.value;
@@ -4134,7 +4361,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                         {v.name} ({v.vendorCode})
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
               </div>
 
@@ -4192,6 +4419,28 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           </div>
         </div>
       )}
+
+      {/* Duplicate PO Warning Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(duplicatePoWarningItems && duplicatePoWarningItems.length > 0)}
+        title="PO Already Created"
+        message={
+          duplicatePoWarningItems
+            ? `PO already exists for ${duplicatePoWarningItems.length} selected item(s): ${duplicatePoWarningItems
+                .slice(0, 4)
+                .map((it) => `${it.itemName} (${it.procurementDocNumber || 'PO'})`)
+                .join(', ')}${duplicatePoWarningItems.length > 4 ? ` +${duplicatePoWarningItems.length - 4} more` : ''}. Do you want to generate a new PO anyway?`
+            : ''
+        }
+        confirmText="Yes, generate new PO"
+        cancelText="Keep existing"
+        variant="warning"
+        onClose={() => setDuplicatePoWarningItems(null)}
+        onConfirm={() => {
+          setDuplicatePoWarningItems(null);
+          proceedOpenPoModal();
+        }}
+      />
     </div>
   );
 }

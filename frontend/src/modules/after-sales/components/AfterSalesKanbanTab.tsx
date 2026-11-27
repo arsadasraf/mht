@@ -29,6 +29,7 @@ import { useGetAfterSalesTeamQuery } from '../api/afterSalesApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type KanbanColumnKey = 'NOT_STARTED' | 'IN_PROGRESS' | 'ON_HOLD' | 'COMPLETED';
 
@@ -317,7 +318,7 @@ export default function AfterSalesKanbanTab() {
           />
 
           {/* Priority Filter */}
-          <select
+          <SmartSelect
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
             className="px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:border-orange-500"
@@ -327,7 +328,7 @@ export default function AfterSalesKanbanTab() {
             <option value="HIGH">High</option>
             <option value="MEDIUM">Medium</option>
             <option value="LOW">Low</option>
-          </select>
+          </SmartSelect>
 
           {hasActiveFilters && (
             <button

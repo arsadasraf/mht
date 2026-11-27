@@ -285,20 +285,22 @@ export const getProjects = async (req, res, next) => {
     if (stage) where.currentStage = String(stage);
     if (departmentModule) {
       const mod = String(departmentModule).trim().toLowerCase();
-      // For approved projects, department modules should see all active/approved Work Orders.
-      // If approvedOnly is true, or if department is production/purchase/dispatch,
-      // include projects whose milestones match OR projects that are active/approved in the system.
-      if (approvedOnly !== 'true' && mod !== 'production' && mod !== 'purchase' && mod !== 'dispatch') {
-        where.milestones = {
-          some: {
-            OR: [
-              { departmentModule: { equals: mod, mode: 'insensitive' } },
-              { stageCode: { contains: mod, mode: 'insensitive' } },
-              { title: { contains: mod, mode: 'insensitive' } }
-            ]
-          }
-        };
-      }
+      // Normalize production aliases so 'production' and 'production-trial' match each other
+      const moduleAliases =
+        mod === 'production' || mod === 'production-trial'
+          ? ['production', 'production-trial']
+          : [mod];
+
+      // Strictly show approved projects ONLY to departments that actually have an assigned stage
+      where.milestones = {
+        some: {
+          OR: moduleAliases.flatMap((alias) => [
+            { departmentModule: { equals: alias, mode: 'insensitive' } },
+            { stageCode: { contains: alias, mode: 'insensitive' } },
+            { title: { contains: alias, mode: 'insensitive' } }
+          ])
+        }
+      };
     }
     if (search) {
       const q = String(search).trim();
@@ -722,8 +724,29 @@ export const createProject = async (req, res, next) => {
       : (resolvedCommitmentDate || new Date(parsedStartDate.getTime() + 90 * 24 * 60 * 60 * 1000));
 
     const stageTemplates = Array.isArray(stages) ? stages : [];
-    const approverIds = Array.isArray(policy.approverUserIds) ? policy.approverUserIds.filter(Boolean) : [];
-    const requiresApproval = approverIds.length > 0;
+
+    // Check BOTH Project Setup > Masters > Settings > Approval Workflow (ModuleGovernanceConfig)
+    // AND legacy Stage Master prefixLockPolicy.approverUserIds so projects NEVER auto-approve
+    // when approval authority is configured in Master.
+    const govRecord = await prisma.moduleGovernanceConfig
+      .findUnique({ where: { moduleKey: 'project-setup' } })
+      .catch(() => null);
+    const kickoffRule = govRecord?.approvalPolicy?.workOrderKickoff || null;
+    const govApproverIds = Array.isArray(kickoffRule?.approverIds)
+      ? kickoffRule.approverIds.filter(Boolean)
+      : [];
+    const legacyApproverIds = Array.isArray(policy.approverUserIds)
+      ? policy.approverUserIds.filter(Boolean)
+      : [];
+    const combinedApproverIds = Array.from(new Set([...govApproverIds, ...legacyApproverIds]));
+
+    const explicitlyDisabled =
+      Boolean(kickoffRule) &&
+      kickoffRule.enabled === false &&
+      legacyApproverIds.length === 0;
+
+    // Default to requiring approval whenever approval workflow is enabled or any approver is configured
+    const requiresApproval = !explicitlyDisabled && (combinedApproverIds.length > 0 || kickoffRule?.enabled !== false);
     const initialStatus = requiresApproval
       ? 'CREATED'
       : stageTemplates.length > 0
@@ -920,37 +943,69 @@ export const approveProject = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Work Order not found.' });
     }
 
-    const config = await ensureProjectSetupConfig(req.user);
+    const [config, govRecord] = await Promise.all([
+      ensureProjectSetupConfig(req.user),
+      prisma.moduleGovernanceConfig.findUnique({ where: { moduleKey: 'project-setup' } }).catch(() => null)
+    ]);
+
     const policy = {
       ...DEFAULT_PROJECT_SETUP_POLICY,
       ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
     };
 
-    const approverIds = Array.isArray(policy.approverUserIds)
+    const kickoffRule = govRecord?.approvalPolicy?.workOrderKickoff || null;
+    const govApproverIds = Array.isArray(kickoffRule?.approverIds)
+      ? kickoffRule.approverIds.filter(Boolean)
+      : [];
+    const legacyApproverIds = Array.isArray(policy.approverUserIds)
       ? policy.approverUserIds.filter(Boolean)
       : [];
 
-    if (approverIds.length > 0 && !approverIds.includes(req.user?.id)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Just a heads up: only users assigned in Project Setup > Masters > Approval are authorized to approve this Work Order.'
-      });
+    const combinedApproverIds = Array.from(new Set([...govApproverIds, ...legacyApproverIds]));
+    const allowAllUsers =
+      kickoffRule &&
+      (kickoffRule.enabled === false || kickoffRule.mode === 'ALL_USERS') &&
+      legacyApproverIds.length === 0;
+
+    if (!allowAllUsers) {
+      if (combinedApproverIds.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'No approval authority is configured yet. Please assign an authorized approver in Project Setup > Masters > Settings > Approval Workflow.'
+        });
+      }
+      if (!combinedApproverIds.includes(req.user?.id)) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'Just a heads up: only users with approval authority in Project Setup > Masters can approve this project.'
+        });
+      }
     }
+
+    const approvalRemark =
+      typeof req.body?.approvalRemark === 'string' ? req.body.approvalRemark.trim() : '';
 
     const actorName = getActorName(req.user);
     const milestonesCount = existing.milestones?.length || 0;
     const nextStatus = milestonesCount > 0 ? 'ASSIGNED_TO_DEPARTMENT' : 'APPROVED';
-    const approvedAtIso = new Date().toISOString();
+    const approvedAtDate = new Date();
+    const approvedAtIso = approvedAtDate.toISOString();
 
     const updated = await prisma.project.update({
       where: { id: existing.id },
       data: {
         status: nextStatus,
+        approvedById: req.user?.id || null,
+        approvedByName: actorName,
+        approvedAt: approvedAtDate,
         contractValue: {
           ...(typeof existing.contractValue === 'object' ? existing.contractValue : {}),
           approvedById: req.user?.id || null,
           approvedByName: actorName,
-          approvedAt: approvedAtIso
+          approvedAt: approvedAtIso,
+          ...(approvalRemark ? { approvalRemark } : {})
         },
         updatedById: req.user?.id || null,
         updatedByName: actorName

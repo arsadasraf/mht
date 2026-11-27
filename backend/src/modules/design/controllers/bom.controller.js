@@ -555,8 +555,35 @@ export const attachDrawingToProject = async (req, res, next) => {
       attachedDrawings: currentDrawings
     };
 
-    // Approval Policy Check
-    const approvalRequired = policy.approvalRequired !== false;
+    // Check Design > Masters > Settings > Approval Workflow (ModuleGovernanceConfig)
+    const govRecord = await prisma.moduleGovernanceConfig
+      .findUnique({ where: { moduleKey: 'design' } })
+      .catch(() => null);
+    const bomReleaseRule = govRecord?.approvalPolicy?.bomRelease || null;
+    const drawingStampRule = govRecord?.approvalPolicy?.drawingStamp || null;
+    const govApproverIds = Array.from(
+      new Set([
+        ...(Array.isArray(bomReleaseRule?.approverIds) ? bomReleaseRule.approverIds : []),
+        ...(Array.isArray(drawingStampRule?.approverIds) ? drawingStampRule.approverIds : [])
+      ].filter(Boolean))
+    );
+    const legacyApproverIds = Array.isArray(policy.approverUserIds)
+      ? policy.approverUserIds.filter(Boolean)
+      : [];
+
+    const explicitlyDisabledInGov =
+      bomReleaseRule &&
+      bomReleaseRule.enabled === false &&
+      (!drawingStampRule || drawingStampRule.enabled === false) &&
+      legacyApproverIds.length === 0;
+
+    // Approval Policy Check (never auto-approve when Master approval is enabled or approvers are configured)
+    const approvalRequired =
+      !explicitlyDisabledInGov &&
+      (govApproverIds.length > 0 ||
+        legacyApproverIds.length > 0 ||
+        bomReleaseRule?.enabled !== false ||
+        policy.approvalRequired !== false);
     let nextApprovalStatus = 'PENDING_APPROVAL';
     let isFrozen = false;
     let approvedAt = null;
@@ -761,11 +788,70 @@ export const removeAttachedDrawing = async (req, res, next) => {
  * Transitions status to LOCKED_FREEZE, sets isFrozen=true, records approver,
  * and permanently locks the tree (changes strictly require ECO/ECR).
  */
+const verifyDesignMasterApprovalAuthority = async (user) => {
+  const [govRecord, designConfig] = await Promise.all([
+    prisma.moduleGovernanceConfig.findUnique({ where: { moduleKey: 'design' } }).catch(() => null),
+    prisma.designMasterConfig.findFirst({ orderBy: { createdAt: 'asc' } }).catch(() => null)
+  ]);
+
+  const bomReleaseRule = govRecord?.approvalPolicy?.bomRelease || null;
+  const drawingStampRule = govRecord?.approvalPolicy?.drawingStamp || null;
+  const legacyApproverIds = Array.isArray(designConfig?.prefixLockPolicy?.approverUserIds)
+    ? designConfig.prefixLockPolicy.approverUserIds.filter(Boolean)
+    : [];
+
+  const govApproverIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(bomReleaseRule?.approverIds) ? bomReleaseRule.approverIds : []),
+        ...(Array.isArray(drawingStampRule?.approverIds) ? drawingStampRule.approverIds : [])
+      ].filter(Boolean)
+    )
+  );
+
+  const combinedApproverIds = Array.from(new Set([...govApproverIds, ...legacyApproverIds]));
+
+  const allowAllUsers =
+    legacyApproverIds.length === 0 &&
+    ((bomReleaseRule && (bomReleaseRule.enabled === false || bomReleaseRule.mode === 'ALL_USERS')) ||
+      (drawingStampRule && (drawingStampRule.enabled === false || drawingStampRule.mode === 'ALL_USERS')));
+
+  if (allowAllUsers && combinedApproverIds.length === 0) {
+    return { allowed: true };
+  }
+
+  if (combinedApproverIds.length === 0) {
+    return {
+      allowed: false,
+      message:
+        'No approval authority is configured yet. Please assign an authorized approver in Design > Masters > Settings > Approval Workflow.'
+    };
+  }
+
+  if (!user?.id || !combinedApproverIds.includes(user.id)) {
+    return {
+      allowed: false,
+      message:
+        'Just a heads up: only users with approval authority in Design > Masters > Settings > Approval Workflow can approve or reject drawings & BOM.'
+    };
+  }
+
+  return { allowed: true };
+};
+
 export const approveBom = async (req, res, next) => {
   try {
     const { projectId } = req.params;
     const cleanPrj = String(projectId).toUpperCase().trim();
     const actorName = getActorName(req.user);
+
+    const authCheck = await verifyDesignMasterApprovalAuthority(req.user);
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: authCheck.message
+      });
+    }
 
     const existing = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
     if (!existing) {
@@ -776,7 +862,16 @@ export const approveBom = async (req, res, next) => {
     }
 
     const items = Array.isArray(existing.items) ? existing.items : [];
-    const summary = calculateBomSummary(items);
+    const existingDrawings =
+      Array.isArray(existing.attachedDrawings) && existing.attachedDrawings.length > 0
+        ? existing.attachedDrawings
+        : Array.isArray(existing.summary?.attachedDrawings)
+        ? existing.summary.attachedDrawings
+        : [];
+    const summary = {
+      ...calculateBomSummary(items),
+      attachedDrawings: existingDrawings
+    };
 
     const updated = await prisma.bom.update({
       where: { projectId: cleanPrj },
@@ -822,6 +917,14 @@ export const rejectBom = async (req, res, next) => {
     const { rejectionReason } = req.body;
     const cleanPrj = String(projectId).toUpperCase().trim();
     const actorName = getActorName(req.user);
+
+    const authCheck = await verifyDesignMasterApprovalAuthority(req.user);
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: authCheck.message
+      });
+    }
 
     const existing = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
     if (!existing) {

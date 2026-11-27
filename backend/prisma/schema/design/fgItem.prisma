@@ -19,9 +19,18 @@ model FgItemMaster {
   pdfName          String?
 
   // Attached BOM Line Items: [{ itemType: 'RM-BO' | 'FG', itemId: string, itemName: string, quantity: number, uom: string, description?: string }]
-  bomItems         Json         @default("[]")
+  bomItems            Json         @default("[]")
 
-  isActive         Boolean      @default(true)
+  // Engineering Change Notice (ECN) & Revision Control
+  ecnNumber           String       @default("")
+  previousRevision    String       @default("")
+  parentRevisionId    String?      @db.Uuid
+  changeCategory      String       @default("")
+  revisionChangeNotes String       @default("")
+  impactScope         String       @default("")
+  revisionHistory     Json         @default("[]")
+
+  isActive            Boolean      @default(true)
 
   // Universal Action Tracking
   createdById      String?      @db.Uuid

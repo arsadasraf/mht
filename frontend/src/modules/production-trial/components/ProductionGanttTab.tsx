@@ -24,6 +24,7 @@ import {
 } from '../../project-setup/api/projectApi';
 import { useGetProductionTeamQuery } from '../api/productionTrialApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
+import WorkOrderExcelButton from '../../project-setup/components/WorkOrderExcelButton';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import {
@@ -31,6 +32,7 @@ import {
   ProductionLineKey,
   resolveSubStageLine
 } from './ProductionProjectsTab';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type ViewMode = 'PROJECT' | 'TECHNICIAN';
 type TimeScale = 'DAY' | 'WEEK' | 'MONTH';
@@ -370,8 +372,17 @@ export default function ProductionGanttTab() {
           </div>
         </div>
 
-        {/* Right Side: Timeline Navigation */}
+        {/* Right Side: Timeline Navigation & Excel Export */}
         <div className="flex items-center gap-2 w-full md:w-auto justify-end">
+          <WorkOrderExcelButton
+            modulePrefix="production-trial"
+            projectId={selectedProjectId}
+            search={searchTerm}
+            fileNameHint={selectedProjectId !== 'ALL' ? selectedProjectId : undefined}
+            label="Download Excel"
+            title="Download Excel tracker with attached stages & parallel line sub-stages"
+          />
+
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
             <button
               type="button"
@@ -581,7 +592,7 @@ export default function ProductionGanttTab() {
                 <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                   Status
                 </label>
-                <select
+                <SmartSelect
                   value={editForm.status}
                   onChange={(e) =>
                     setEditForm({
@@ -596,7 +607,7 @@ export default function ProductionGanttTab() {
                   <option value="IN_PROGRESS">In Assembly</option>
                   <option value="ON_HOLD">On Hold</option>
                   <option value="COMPLETED">Completed / Gate Passed</option>
-                </select>
+                </SmartSelect>
               </div>
 
               <div>
@@ -618,7 +629,7 @@ export default function ProductionGanttTab() {
                 <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                   Assign Assembly Technician
                 </label>
-                <select
+                <SmartSelect
                   value={editForm.assignedToUserId}
                   onChange={(e) => setEditForm({ ...editForm, assignedToUserId: e.target.value })}
                   className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:outline-none cursor-pointer"
@@ -629,7 +640,7 @@ export default function ProductionGanttTab() {
                       {t.fullName} ({t.designation})
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div>

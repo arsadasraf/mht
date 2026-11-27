@@ -363,11 +363,13 @@ export interface CompanyBillingInfo {
   ifscCode: string;
   swiftCode: string;
   authorizedSignatory: string;
+  signatoryPhone?: string;
   standardTerms: string;
   logoIconUrl?: string;
   logoPlateUrl?: string;
   pdfHeaderBannerUrl?: string;
   pdfPhotos?: string[];
+  pdfBannerPhotos?: string[];
 }
 
 export interface CrmPrefixLockPolicy {

@@ -5,6 +5,7 @@ import { useAppSelector, useAppDispatch } from '../../../store/hooks';
 import { LifeBuoy, Plus, Wrench, ShieldCheck, Clock, CheckCircle2, X } from 'lucide-react';
 import { useGetServiceTicketsQuery, useCreateServiceTicketMutation } from '../api/afterSalesApi';
 import { addToast } from '../../../store/uiSlice';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function WarrantyAndTicketsTab() {
   const dispatch = useAppDispatch();
@@ -174,7 +175,7 @@ export default function WarrantyAndTicketsTab() {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Service Category
                 </label>
-                <select
+                <SmartSelect
                   value={serviceType}
                   onChange={(e) => setServiceType(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-none"
@@ -183,7 +184,7 @@ export default function WarrantyAndTicketsTab() {
                   <option value="BREAKDOWN">Emergency Breakdown</option>
                   <option value="SPARE_PARTS">Spare Parts Request</option>
                   <option value="WARRANTY_INSPECTION">Warranty Annual Inspection</option>
-                </select>
+                </SmartSelect>
               </div>
 
               <div>

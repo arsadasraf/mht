@@ -163,7 +163,12 @@ export const getCrmOverview = async (req, res, next) => {
     const leadWhere = {};
     const quoteWhere = { isLatestRevision: true };
 
-    if (assignedTo && assignedTo !== 'ALL' && UUID_REGEX.test(assignedTo)) {
+    if (assignedTo === 'SELF' && req.user?.id) {
+      leadWhere.assignedToId = req.user.id;
+      quoteWhere.createdById = req.user.id;
+    } else if (assignedTo === 'UNASSIGNED') {
+      leadWhere.assignedToId = null;
+    } else if (assignedTo && assignedTo !== 'ALL' && UUID_REGEX.test(assignedTo)) {
       leadWhere.assignedToId = assignedTo;
       quoteWhere.createdById = assignedTo;
     }
@@ -175,25 +180,44 @@ export const getCrmOverview = async (req, res, next) => {
     const now = new Date();
     let start, end;
 
-    if (fromDate && toDate) {
-      start = new Date(fromDate);
-      end = new Date(toDate);
-      end.setHours(23, 59, 59, 999);
+    if (fromDate || toDate) {
+      if (fromDate) {
+        start = new Date(fromDate);
+        start.setHours(0, 0, 0, 0);
+      }
+      if (toDate) {
+        end = new Date(toDate);
+        end.setHours(23, 59, 59, 999);
+      }
     } else if (dateScope === 'today') {
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
       end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    } else if (dateScope === 'yesterday') {
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
+      end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
     } else if (dateScope === 'this_week') {
       const day = now.getDay() || 7;
-      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day + 1, 0, 0, 0);
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day + 1, 0, 0, 0, 0);
       end = new Date();
     } else if (dateScope === 'this_month') {
-      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
+      start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
       end = new Date();
+    } else if (dateScope === 'last_month') {
+      start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
     }
 
-    if (start && end) {
-      leadWhere.createdAt = { gte: start, lte: end };
-      quoteWhere.createdAt = { gte: start, lte: end };
+    if (start || end) {
+      leadWhere.createdAt = {};
+      quoteWhere.createdAt = {};
+      if (start) {
+        leadWhere.createdAt.gte = start;
+        quoteWhere.createdAt.gte = start;
+      }
+      if (end) {
+        leadWhere.createdAt.lte = end;
+        quoteWhere.createdAt.lte = end;
+      }
     }
 
     const [allLeads, allQuotations] = await Promise.all([
@@ -208,15 +232,13 @@ export const getCrmOverview = async (req, res, next) => {
     let totalLost = 0;
     let indiaMartCount = 0;
 
-    const stageDistribution = {
-      NEW: 0,
-      TECHNICAL_REVIEW: 0,
-      QUOTE_PREPARED: 0,
-      NEGOTIATION: 0,
-      WON: 0,
-      IN_PRODUCTION: 0,
-      DISPATCHED: 0,
-      LOST: 0
+    const stageStats = {
+      NEW: { count: 0, value: 0 },
+      TECHNICAL_REVIEW: { count: 0, value: 0 },
+      QUOTE_PREPARED: { count: 0, value: 0 },
+      NEGOTIATION: { count: 0, value: 0 },
+      WON: { count: 0, value: 0 },
+      LOST: { count: 0, value: 0 }
     };
 
     const sourceDistribution = {};
@@ -226,14 +248,19 @@ export const getCrmOverview = async (req, res, next) => {
     const stalledAlerts = [];
 
     allLeads.forEach((ld) => {
-      const st = ld.stage === 'QUOTATION_PREPARED' ? 'QUOTE_PREPARED' : ld.stage;
-      if (stageDistribution[st] !== undefined) {
-        stageDistribution[st]++;
-      } else {
-        stageDistribution.NEW++;
+      const val = Number(ld.estimatedValue?.baseAmountINR ?? ld.estimatedValue?.amount ?? 0);
+      let bucket = 'NEW';
+      if (ld.stage === 'QUOTATION_PREPARED' || ld.stage === 'QUOTE_PREPARED') {
+        bucket = 'QUOTE_PREPARED';
+      } else if (['WON', 'IN_PRODUCTION', 'DISPATCHED'].includes(ld.stage)) {
+        bucket = 'WON';
+      } else if (stageStats[ld.stage]) {
+        bucket = ld.stage;
       }
 
-      const val = Number(ld.estimatedValue?.baseAmountINR ?? ld.estimatedValue?.amount ?? 0);
+      stageStats[bucket].count += 1;
+      stageStats[bucket].value += val;
+
       if (['NEW', 'CONTACTED', 'TECHNICAL_REVIEW', 'QUOTE_PREPARED', 'QUOTATION_PREPARED', 'NEGOTIATION'].includes(ld.stage)) {
         openPipelineValueINR += val;
       }
@@ -252,8 +279,19 @@ export const getCrmOverview = async (req, res, next) => {
       sourceDistribution[src] = (sourceDistribution[src] || 0) + 1;
       if (src === 'INDIAMART') indiaMartCount++;
 
-      const model = ld.machineModel || 'MHT-2100';
-      machinePopularity[model] = (machinePopularity[model] || 0) + 1;
+      // Dynamic machine popularity from actual lead products or machineModel (zero hardcoded fallback)
+      const leadProducts = Array.isArray(ld.products) ? ld.products : [];
+      if (leadProducts.length > 0) {
+        leadProducts.forEach((p) => {
+          const code = (p?.modelCode || p?.modelName || '').trim();
+          if (code) {
+            machinePopularity[code] = (machinePopularity[code] || 0) + (Number(p?.quantity) || 1);
+          }
+        });
+      } else if (ld.machineModel && ld.machineModel.trim()) {
+        const model = ld.machineModel.trim();
+        machinePopularity[model] = (machinePopularity[model] || 0) + 1;
+      }
 
       if (new Date(ld.createdAt) < thirtyDaysAgo && !['WON', 'IN_PRODUCTION', 'DISPATCHED', 'LOST'].includes(ld.stage)) {
         stalledAlerts.push({
@@ -266,6 +304,15 @@ export const getCrmOverview = async (req, res, next) => {
           estimatedValueINR: val
         });
       }
+    });
+
+    const stageDistribution = {};
+    Object.entries(stageStats).forEach(([key, stat]) => {
+      stageDistribution[key] = {
+        count: stat.count,
+        value: Math.round(stat.value),
+        percentage: totalLeads > 0 ? Math.round((stat.count / totalLeads) * 100) : 0
+      };
     });
 
     const closedDeals = totalWon + totalLost;

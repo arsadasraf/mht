@@ -31,6 +31,7 @@ import {
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface VendorMasterSectionProps {
   className?: string;
@@ -846,7 +847,7 @@ export default function VendorMasterSection({ className = '' }: VendorMasterSect
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Type <span className="text-red-500">*</span>
                   </label>
-                  <select
+                  <SmartSelect
                     value={vendorForm.type}
                     onChange={(e) => setVendorForm({ ...vendorForm, type: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
@@ -856,13 +857,13 @@ export default function VendorMasterSection({ className = '' }: VendorMasterSect
                     <option value="FABRICATOR">Fabricator / Machine Shop</option>
                     <option value="SERVICE">Service Provider</option>
                     <option value="OEM">Original Equipment Manufacturer (OEM)</option>
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 {/* 3. Priority */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Priority</label>
-                  <select
+                  <SmartSelect
                     value={vendorForm.priority}
                     onChange={(e) => setVendorForm({ ...vendorForm, priority: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
@@ -870,7 +871,7 @@ export default function VendorMasterSection({ className = '' }: VendorMasterSect
                     <option value="P1 - High">P1 - High (Primary Strategic)</option>
                     <option value="P2 - Medium">P2 - Medium (Standard Regular)</option>
                     <option value="P3 - Low">P3 - Low (Backup / Spot Vendor)</option>
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 {/* 4. Nature of Work */}

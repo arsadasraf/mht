@@ -22,6 +22,7 @@ import {
   useDeleteStoreLocationMutation
 } from '../api/storeApi';
 import { ExcelColumnFilter } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export const INDUSTRIAL_LOCATION_TYPES = [
   'Rack',
@@ -470,7 +471,7 @@ export function StoreLocationMasterSection() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Storage Location Type <span className="text-red-500">*</span>
                 </label>
-                <select
+                <SmartSelect
                   value={formType}
                   onChange={(e) => setFormType(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition-all"
@@ -481,7 +482,7 @@ export function StoreLocationMasterSection() {
                       {type}
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               {/* Field 3: Description */}

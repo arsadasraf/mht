@@ -77,6 +77,7 @@ model CustomerPo {
 
   // Project Spine Handover Status
   status                   CustomerPoStatus      @default(RECEIVED)
+  statusHistory            Json                  @default("{}")
   convertedProjectId       String?
   convertedAt              DateTime?
 

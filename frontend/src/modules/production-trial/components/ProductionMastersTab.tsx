@@ -27,6 +27,8 @@ import {
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
+import { Settings } from 'lucide-react';
 import {
   useGetProductionTeamQuery,
   useCreateProductionTeamMemberMutation,
@@ -42,11 +44,13 @@ import {
   ProductionLineKey,
   resolveSubStageLine
 } from './ProductionProjectsTab';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
-export type ProductionMasterSubTab = 'team' | 'sub-stages';
+export type ProductionMasterSubTab = 'team' | 'sub-stages' | 'settings';
 
 interface ProductionMastersTabProps {
   initialSubTab?: ProductionMasterSubTab;
+  settingsSubTab?: GovernanceSubTab;
 }
 
 const DEPARTMENTS = [
@@ -69,12 +73,27 @@ const SKILL_SPECIALTIES = [
   'QC & PDI Testing'
 ];
 
-export default function ProductionMastersTab({ initialSubTab }: ProductionMastersTabProps) {
+export default function ProductionMastersTab({ initialSubTab, settingsSubTab = 'prefix' }: ProductionMastersTabProps) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
 
+  const isSettingsRoute = pathname?.includes('/production-trial/masters/settings');
+
+  const resolvedSettingsSubTab: GovernanceSubTab =
+    settingsSubTab ||
+    (pathname?.endsWith('/approval')
+      ? 'approval'
+      : pathname?.endsWith('/time-policy')
+      ? 'time-policy'
+      : 'prefix');
+
   const currentSubTab: ProductionMasterSubTab =
-    initialSubTab || (pathname?.includes('/production-trial/masters/sub-stages') ? 'sub-stages' : 'team');
+    initialSubTab ||
+    (isSettingsRoute
+      ? 'settings'
+      : pathname?.includes('/production-trial/masters/sub-stages')
+      ? 'sub-stages'
+      : 'team');
 
   // Search States
   const [teamSearch, setTeamSearch] = useState('');
@@ -416,6 +435,18 @@ export default function ProductionMastersTab({ initialSubTab }: ProductionMaster
           >
             <Workflow size={14} />
             <span>Production Sub-Stages ({subStages.length})</span>
+          </Link>
+
+          <Link
+            href="/production-trial/masters/settings/prefix"
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+              currentSubTab === 'settings'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <Settings size={14} />
+            <span>Settings</span>
           </Link>
         </div>
 
@@ -979,7 +1010,7 @@ export default function ProductionMastersTab({ initialSubTab }: ProductionMaster
                   <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                     Department / Bay <span className="text-red-500">*</span>
                   </label>
-                  <select
+                  <SmartSelect
                     value={teamForm.department}
                     onChange={(e) => setTeamForm({ ...teamForm, department: e.target.value })}
                     className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:outline-none cursor-pointer"
@@ -989,7 +1020,7 @@ export default function ProductionMastersTab({ initialSubTab }: ProductionMaster
                         {d.label}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 {/* Skill Specialty */}
@@ -997,7 +1028,7 @@ export default function ProductionMastersTab({ initialSubTab }: ProductionMaster
                   <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider mb-1">
                     Skill Specialty
                   </label>
-                  <select
+                  <SmartSelect
                     value={teamForm.skillSpecialty}
                     onChange={(e) => setTeamForm({ ...teamForm, skillSpecialty: e.target.value })}
                     className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:outline-none cursor-pointer"
@@ -1007,7 +1038,7 @@ export default function ProductionMastersTab({ initialSubTab }: ProductionMaster
                         {s}
                       </option>
                     ))}
-                  </select>
+                  </SmartSelect>
                 </div>
 
                 {/* Phone */}

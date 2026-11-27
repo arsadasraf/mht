@@ -175,10 +175,27 @@ export const createPurchaseOrder = async (req, res, next) => {
       const lineAmount = Math.round(unitAmount * baseQty * 100) / 100;
       const lineBaseINR = Math.round(unitBaseINR * baseQty * 100) / 100;
 
+      const cleanCode = String(item.itemCode || item.itemName || `ITEM-${idx + 1}`).toUpperCase().trim();
+      const cleanName = String(item.itemName || item.name || cleanCode || 'Purchase Item').trim();
+      const cleanRev = String(item.revision || item.revisionNumber || '').trim();
+      let cleanDesc = String(item.description || item.specification || '').trim();
+
+      if (cleanRev) {
+        const escapedRev = cleanRev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        cleanDesc = cleanDesc.replace(new RegExp(`\\s*\\[${escapedRev}\\]\\s*`, 'ig'), ' ').trim();
+      }
+      if (
+        cleanDesc.toLowerCase() === cleanCode.toLowerCase() ||
+        cleanDesc.toLowerCase() === cleanName.toLowerCase()
+      ) {
+        cleanDesc = '';
+      }
+
       return {
-        itemCode: String(item.itemCode || `ITEM-${idx + 1}`).toUpperCase(),
-        itemName: item.itemName || item.name || item.description || item.itemCode || 'Purchase Item',
-        description: item.description || item.specification || '',
+        itemCode: cleanCode,
+        itemName: cleanName,
+        revision: cleanRev,
+        description: cleanDesc,
         itemType: item.itemType || poType || 'BO',
         hsnCode: item.hsnCode || item.hsnSac || '84799090',
         count: Number(item.count || 0),

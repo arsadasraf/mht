@@ -15,6 +15,7 @@ import {
   Layers
 } from 'lucide-react';
 import { useBulkImportFgItemsMutation } from '../api/designApi';
+import { downloadFgTemplateExcel } from '../utils/designExcelTemplates';
 
 interface FgBulkImportModalProps {
   isOpen: boolean;
@@ -165,68 +166,9 @@ export default function FgBulkImportModal({
     return { validRows, duplicateRows };
   }, [parsedRows, existingKeySet]);
 
-  // Download official sample Excel template (.xlsx)
+  // Download official sample Excel template (.xlsx) — shared single source of truth
   const handleDownloadTemplate = () => {
-    const headers = [
-      'Part Number / Item Name *',
-      'Revision',
-      'Classification *',
-      'Description',
-      'Make / Brand',
-      'Category',
-      'UOM',
-      'HSN Code'
-    ];
-
-    const sampleRows = [
-      headers,
-      [
-        'RRO420-01-02-00-01',
-        'Rev 1.0',
-        'COMPONENT',
-        'Hardened precision flyer shaft for winding unit',
-        'In-House / Machine House',
-        'Flyer Components',
-        'Nos',
-        '8479'
-      ],
-      [
-        'RRO420-01-02-00-00',
-        'Rev 1.0',
-        'SUB_ASSEMBLY',
-        'Complete flyer spindle sub-assembly with bearings',
-        'In-House / Machine House',
-        'Spindle Assemblies',
-        'Nos',
-        '8479'
-      ],
-      [
-        'RRO420-01-00-00-00',
-        'Rev 1.0',
-        'ASSEMBLY',
-        'Main high-speed coil winding head complete assembly',
-        'Machine House',
-        'Winding Heads',
-        'Nos',
-        '8479'
-      ]
-    ];
-
-    const ws = XLSX.utils.aoa_to_sheet(sampleRows);
-    ws['!cols'] = [
-      { wch: 28 },
-      { wch: 12 },
-      { wch: 18 },
-      { wch: 45 },
-      { wch: 25 },
-      { wch: 24 },
-      { wch: 10 },
-      { wch: 12 }
-    ];
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'FG_Items_Template');
-    XLSX.writeFile(wb, 'MH_FG_Items_Template.xlsx');
+    downloadFgTemplateExcel();
   };
 
   // Handle file change

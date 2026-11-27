@@ -1,9 +1,13 @@
 'use client';
 
-import React from 'react';
+import React, { Suspense } from 'react';
 import DesignKanbanTab from '../../../../modules/design/components/DesignKanbanTab';
 
 export default function DesignKanbanPage() {
-  return <DesignKanbanTab />;
+  return (
+    <Suspense fallback={null}>
+      <DesignKanbanTab />
+    </Suspense>
+  );
 }
 

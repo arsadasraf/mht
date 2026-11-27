@@ -25,6 +25,7 @@ import {
 } from '../../project-setup/api/projectApi';
 import { useGetProductionTeamQuery } from '../api/productionTrialApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
+import WorkOrderExcelButton from '../../project-setup/components/WorkOrderExcelButton';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import {
@@ -32,6 +33,7 @@ import {
   ProductionLineKey,
   resolveSubStageLine
 } from './ProductionProjectsTab';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 type KanbanColumnKey = 'NOT_STARTED' | 'IN_PROGRESS' | 'ON_HOLD' | 'COMPLETED';
 
@@ -356,7 +358,7 @@ export default function ProductionKanbanTab() {
           </div>
 
           {/* Technician Filter */}
-          <select
+          <SmartSelect
             value={selectedTechnicianId}
             onChange={(e) => setSelectedTechnicianId(e.target.value)}
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none cursor-pointer"
@@ -367,7 +369,7 @@ export default function ProductionKanbanTab() {
                 {t.fullName} ({t.designation})
               </option>
             ))}
-          </select>
+          </SmartSelect>
 
           {/* Keyword Search */}
           <div className="relative w-full sm:w-64">
@@ -413,6 +415,15 @@ export default function ProductionKanbanTab() {
             <Kanban className="w-3.5 h-3.5 text-orange-600" />
             <span>{filteredSubStages.length} Sub-Stages</span>
           </div>
+
+          <WorkOrderExcelButton
+            modulePrefix="production-trial"
+            projectId={selectedProjectId}
+            search={searchTerm}
+            fileNameHint={selectedProjectId !== 'ALL' ? selectedProjectId : undefined}
+            label="Download Excel"
+            title="Download Excel tracker with attached stages & parallel line sub-stages"
+          />
         </div>
       </div>
 

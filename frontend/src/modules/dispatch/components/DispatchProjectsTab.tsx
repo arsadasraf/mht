@@ -41,6 +41,7 @@ import {
   useGetDispatchTeamQuery
 } from '../api/dispatchApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export type DispatchProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
 
@@ -772,7 +773,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Select Master Sub-Stage
                 </label>
-                <select
+                <SmartSelect
                   value={selectedMasterSubStageId}
                   onChange={(e) => {
                     const id = e.target.value;
@@ -790,7 +791,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                       {m.subStageCode} — {m.subStageName || m.name} ({m.standardDays} days)
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div>
@@ -811,7 +812,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                 <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Assign Inspector / Lead
                 </label>
-                <select
+                <SmartSelect
                   value={assignedInspectorId}
                   onChange={(e) => setAssignedInspectorId(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
@@ -822,7 +823,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                       {m.fullName} ({m.designation})
                     </option>
                   ))}
-                </select>
+                </SmartSelect>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

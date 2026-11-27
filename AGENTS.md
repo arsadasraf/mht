@@ -64,15 +64,16 @@ The entire user interface and user experience across the Landing Page (`/`), ERP
     * **Strictly Zero Duplicate Header Titles (Use `ExcelColumnFilter` Alone — Zero Extra `<span>Title</span>` in Filter Headers):** The `<ExcelColumnFilter title="Column Name" ... />` component already encapsulates and renders both the column title text (`title`) and the filter funnel trigger button internally. Therefore, inside any filterable table header cell (`<th className="...">`), you MUST place `<ExcelColumnFilter ... />` directly by itself. Strictly NEVER wrap or prefix it with an extra `<span>Column Name</span>` or outer `<div>` containing the title again (e.g. NEVER do `<div><span>Project ID</span><ExcelColumnFilter title="Project ID" /></div>`). Doing so causes unsightly duplicate column titles on screen. For non-filter columns (such as `#`, row actions, progress bars), render clean plain text headers (e.g. `<th className="...">#</th>`).
     * **Strictly Zero Clipped or Hidden Filter Popovers (`ExcelColumnFilter` Unclipped Overflow, Right-Edge Alignment & Re-Render Stability):** Across the ENTIRE application, opening any column filter popover MUST NEVER be clipped or hidden by parent table wrappers (`overflow-hidden` or `overflow-x-auto`), even when a table has only 0, 1, or 2 rows. The shared `ExcelColumnFilter` component (`frontend/src/components/ui/ExcelColumnFilter.tsx`) automatically unlocks parent `overflow-hidden` / `overflow-x-auto` containers (or adds bottom clearance when horizontal scrolling is active), auto-detects right-edge viewport proximity (`right-0` / `align="right"` for right-side columns), and locks its draft state initialization to `isOpen` transitions so live parent timers/re-renders never reset or close an open filter popover.
     * **Shared Component Reference:** Always utilize or reference the shared component at `frontend/src/components/ui/ExcelColumnFilter.tsx`.
-  * **Mandatory Universal Keyword-Searchable Filter Dropdown Standard (`SearchableSelect` Across Toolbars, Boards & Gantt Charts):**
-    Across the ENTIRE application, all entity-driven filter dropdowns (such as Work Orders, Projects, Customers, Vendors, Engineers, Items, and Categories) located in module toolbars, Kanban boards, Gantt charts, and analytics headers MUST strictly use universal keyword-searchable dropdown popovers (`SearchableSelect`):
-    * **Strictly Zero Plain Static `<select>` Filters for Business Entities:** Plain static HTML `<select>` elements are strictly prohibited for lists of dynamic business entities where records exceed a few static choices.
-    * **Trigger Pill Specification:** Standard rounded-xl trigger (`border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold rounded-xl px-3 py-2`) showing selected label, chevron rotation indicator, and active Safety Orange highlight (`bg-orange-50/80 border-orange-300 text-orange-950 shadow-xs`) with a quick-clear (`X`) button that instantly resets the filter to "All".
-    * **Floating Search Popover:** Clicking the trigger opens a floating popover (`w-72 sm:w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden`) containing:
-      1. **Live Keyword Search Bar:** Autofocused search input with search icon, instant multi-field matching (e.g. code + customer + machine model, or engineer name + email), and clear button.
-      2. **Dual-Line Option Item:** Bold primary identifier (e.g. `WO-2026-0001`) with crisp secondary metadata (e.g. `Tata Steel • Flyer Winder`), hover styling (`hover:bg-slate-100/80`), and active checkmark (`Check` in Safety Orange).
-      3. **Click-Outside & Escape Dismissal:** Automatically dismisses when clicking outside or pressing Escape without losing current state.
-    * **Shared Component Reference:** Always utilize or reference the shared component at `frontend/src/components/ui/SearchableSelect.tsx`.
+  * **Mandatory Universal Smart Keyword-Searchable Dropdown Standard (Strictly Zero Native `<select>` Anywhere):**
+    Across the ENTIRE application, EVERY dropdown — in toolbars, Kanban boards, Gantt charts, modals, drawers, forms, and tables (including small static lists like Currency, Status, Priority, UOM, or Roles) — MUST strictly be keyword-searchable with **Smart Search**:
+    * **Strictly Zero Native HTML `<select>` Elements:** Plain HTML `<select>` tags are strictly prohibited anywhere in `frontend/src/`. Always use `SearchableSelect` (`frontend/src/components/ui/SearchableSelect.tsx`) for toolbar/filter dropdowns or `SmartSelect` (`frontend/src/components/ui/SmartSelect.tsx`) as a drop-in form dropdown.
+    * **Universal Smart Search (`smartMatch` in `frontend/src/utils/smartSearch.ts`):** Every dropdown search MUST be:
+      1. **Case-insensitive** (`"mht"` matches `"MHT"`).
+      2. **Space-removed** (`"mht 2100"` and `"MHT2100"` match `"MHT-2100"` / `"MHT 2100"`).
+      3. **Separator-tolerant** (ignores `-`, `_`, `/`, `.`, `:`, `,` so `"wo20261001"` matches `"WO-2026-1001"` and `"rro42001"` matches `"RRO420-01"`).
+      4. **Multi-keyword AND matching** (`"tata 40"` matches `"EN8 Bright Round Bar 40mm • Tata Steel"`).
+    * **Trigger Pill & Popover Specification:** Standard rounded-xl trigger (`border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold rounded-xl px-3 py-2`) with Safety Orange active highlight, autofocused search bar, top-80 result cap for 60fps performance, Enter-to-select, and Click-Outside / Escape dismissal.
+    * **Shared Component References:** `frontend/src/utils/smartSearch.ts`, `frontend/src/components/ui/SearchableSelect.tsx`, and `frontend/src/components/ui/SmartSelect.tsx`.
   * **Mandatory Clickable Row Preview & Complete Audit Trail Standard:**
     Across the ENTIRE application, every data table MUST support an interactive **Clickable Row Preview**:
     * **Clickable Row Identifier:** Clicking on the primary entity identifier (e.g. Raw Material Name, Customer Name, Item Code, Work Order ID) or clicking an eye/preview action button (`Eye` icon) MUST open a high-density, informative **Preview Dossier / Modal**.
@@ -215,10 +216,26 @@ All 10 modules reside in the primary sidebar navigation. Each module contains mu
 * **Mandatory Pre-Execution Planning:** The AI agent must ALWAYS create, present, and align on a clear, structured implementation plan BEFORE modifying code or executing feature implementations.
 * **Strictly Zero Git Commits by Agent:** Under NO circumstances should any AI agent run `git commit`, stage-and-commit scripts, or create automated git commits. All git commits and repository pushes are reserved exclusively for the human developer.
 * **Strictly Zero Agent Browser Access:** Under NO circumstances should any AI agent invoke browser subagents or automated browser interaction tools (`browser_subagent`). Visual inspections and web browsing by the agent are disabled; verification must be conducted via direct code inspection, terminal CLI tests, or by asking the user for review.
+* **Frontend Build Only On Explicit User Request:** Do NOT run the frontend production build command (`npm run build` / `next build`) automatically after every task. Only run the frontend build command when the user explicitly asks for it.
 
 ---
 
-## 5. Code & Implementation Standards
+## 5. Production Deployment, Docker & Prisma Schema Evolution Standards
+To ensure continuous development never breaks live production Docker deployments (`postgres` + `backend` + `frontend`):
+* **Zero-Touch Automatic Prisma Sync on Container Boot:**
+  * `backend/Dockerfile` keeps `prisma` in `dependencies` (not pruned in production) and launches via `backend/docker-entrypoint.sh` under `dumb-init`.
+  * On every container startup, `docker-entrypoint.sh` automatically runs `npx prisma migrate deploy` (when `backend/prisma/migrations/` exists) or safe `npx prisma db push --skip-generate` (strictly without `--accept-data-loss`) before `exec node server.js`.
+  * `docker-compose.yml` enforces a `/api/v1/health` healthcheck on `backend` so `frontend` only starts after PostgreSQL schema sync and Express boot succeed.
+* **Safe Schema Evolution Rules (Expand & Contract):**
+  * **Always make new Prisma columns optional (`?`) or provide a `@default(...)`** so existing production rows never fail during automatic schema sync.
+  * Never rename or drop an existing production column in the same release where code stops reading it; add the new column first, migrate data, and remove the old column in a later release.
+  * Keep `backend/package-lock.json` synced whenever `backend/package.json` dependencies change so `npm ci` inside `backend/Dockerfile` always succeeds.
+* **Safe Production Releases & Rollbacks:**
+  * Use `deploy.sh` on the production server to automatically run a timestamped `pg_dump` backup (`./backups/`), pull images (`IMAGE_TAG`, defaulting to `v1`), restart containers, and prune dangling images.
+
+---
+
+## 6. Code & Implementation Standards
 * No placeholder text or broken mock states.
 * Clickable file links must always use GitHub markdown format: `[filename](file:///path/to/file)`.
 * Comprehensive error handling on both client and server with descriptive toast/banner notifications.

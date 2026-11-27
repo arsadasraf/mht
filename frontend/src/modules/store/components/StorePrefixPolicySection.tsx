@@ -12,6 +12,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { useGetStoreConfigQuery, useUpdateStoreConfigMutation } from '../api/storeApi';
+import SmartSelect from '../../../components/ui/SmartSelect';
 
 export function StorePrefixPolicySection() {
   const { data: configData, isLoading } = useGetStoreConfigQuery({});
@@ -191,7 +192,7 @@ export function StorePrefixPolicySection() {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Numeric Sequence Padding
               </label>
-              <select
+              <SmartSelect
                 value={padLength}
                 onChange={(e) => setPadLength(Number(e.target.value))}
                 className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition-all cursor-pointer"
@@ -199,7 +200,7 @@ export function StorePrefixPolicySection() {
                 <option value={3}>3 Digits (e.g. 001)</option>
                 <option value={4}>4 Digits (e.g. 0001)</option>
                 <option value={5}>5 Digits (e.g. 00001)</option>
-              </select>
+              </SmartSelect>
             </div>
 
             <div>
