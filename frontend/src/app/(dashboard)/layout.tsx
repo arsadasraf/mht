@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { Suspense } from 'react';
 import { usePathname } from 'next/navigation';
 import Header from '../../components/layout/Header';
 import Sidebar from '../../components/layout/Sidebar';
@@ -33,7 +33,9 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           <TabNav moduleSlug={moduleSlug} />
 
           <main className="flex-1 p-4 md:p-6 pb-24 lg:pb-8 min-w-0 max-w-full">
-            <RouteGuard>{children}</RouteGuard>
+            <RouteGuard>
+              <Suspense fallback={null}>{children}</Suspense>
+            </RouteGuard>
           </main>
         </div>
       </div>

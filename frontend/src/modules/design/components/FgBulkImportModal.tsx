@@ -69,6 +69,7 @@ export default function FgBulkImportModal({
       revision: string;
       categoryCode: string;
       categoryName: string;
+      belongsTo: string[];
       description: string;
       make: string;
       uom: string;
@@ -149,13 +150,19 @@ export default function FgBulkImportModal({
       const rawClass = String(row['Classification *'] || row['Classification'] || row['classification'] || 'COMPONENT').toUpperCase().trim();
       const validClass = ['COMPONENT', 'SUB_ASSEMBLY', 'ASSEMBLY'].includes(rawClass) ? rawClass : 'COMPONENT';
 
+      const rawBelongs = String(row['Belongs To'] || row['belongsTo'] || row['Belongs'] || '').trim();
+      const parsedBelongsTo = rawBelongs
+        ? rawBelongs.split(/[,;|]/).map((s) => s.trim()).filter(Boolean)
+        : [];
+
       validRows.push({
         rowNumber,
         name: rawName,
         classification: validClass,
         revision: rawRevision,
-        categoryCode: String(row['Category'] || row['category'] || '').trim(),
-        categoryName: String(row['Category'] || row['category'] || '').trim(),
+        categoryCode: String(row['Category *'] || row['Category'] || row['category'] || '').trim(),
+        categoryName: String(row['Category *'] || row['Category'] || row['category'] || '').trim(),
+        belongsTo: parsedBelongsTo,
         description: String(row['Description'] || row['description'] || '').trim(),
         make: String(row['Make / Brand'] || row['Make'] || row['make'] || row['Brand'] || row['brand'] || '').trim(),
         uom: String(row['UOM'] || row['uom'] || 'Nos').trim(),

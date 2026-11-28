@@ -61,6 +61,13 @@
 > * **Universal Smart Search (`smartMatch` in `frontend/src/utils/smartSearch.ts`):** Every dropdown search MUST be case-insensitive, space-removed (`"mht 2100"` === `"MHT2100"`), separator-tolerant (`"wo20261001"` matches `"WO-2026-1001"`), and multi-keyword AND matching.
 > * **Shared Component References:** `frontend/src/utils/smartSearch.ts`, `frontend/src/components/ui/SearchableSelect.tsx`, and `frontend/src/components/ui/SmartSelect.tsx`.
 > 
+> **Mandatory Customer Code + Customer Name Together Standard (Everywhere Across the ERP):**
+> Across the ENTIRE application (all 10 modules), whenever a customer is displayed, listed, previewed, printed, or selectable:
+> * **Always Show Customer Code & Name Together:** Never show only the customer/company name without its `customerCode` (when linked to Customer Master).
+> * **Tables, Cards, Previews & Headers (All 10 Modules):** In EVERY module's Projects table, Work Order table, Kanban card, Gantt label, Preview Dossier, and PDF (CRM, Project Setup, Design, Purchase, Quality, Store, Production & Trial, Dispatch, After Sales, Admin), render `customerCode` as a crisp monospace orange badge (`bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold`) right next to the customer/company name (e.g., `[MHT-CUST-2026-0001] Company Name`), and include `customerCode` in table search.
+> * **Dropdowns (`SmartSelect` / `SearchableSelect`):** Format options as `CUST-1001 — Company Name` using `formatCustomerLabel(customerCode, companyName)` from `frontend/src/utils/customerDisplay.ts` so both code and name are visible and searchable.
+> * **Master-Driven Prefix:** Customer Code auto-generation (`generateNextCustomerCode` in `customer.controller.js` and the Add Customer form in `CustomerMasterSubTab.tsx`) MUST always fetch `prefixLockPolicy.customerPrefix` and `customerStartSeq` from CRM Masters (`crm_master_configs`), normalize the prefix to `PREFIX-` (e.g. `MHT-1001`), and enforce all 4 layers of duplicate prevention.
+> 
 > **Mandatory Clickable Row Preview & Complete Audit Trail Standard:**
 > Across the ENTIRE application, every data table MUST support an interactive **Clickable Row Preview**:
 > * **Clickable Row Identifier:** Clicking on the primary entity identifier (e.g. Raw Material Name, Customer Name, Item Code, Work Order ID) or clicking an eye/preview action button (`Eye` icon) MUST open a high-density, informative **Preview Dossier / Modal**.

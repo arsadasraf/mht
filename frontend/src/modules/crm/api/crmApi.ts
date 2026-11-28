@@ -319,6 +319,120 @@ export const crmApi = apiSlice.injectEndpoints({
       ]
     }),
 
+    // Customer PO Finance & Payments Ledger
+    getCustomerPoPayments: builder.query<
+      {
+        success: boolean;
+        payments: Array<{
+          id: string;
+          _id: string;
+          customerPoId: string;
+          paymentType: string;
+          amount: number;
+          currency: string;
+          paymentDate: string;
+          paymentMode: string;
+          transactionId: string;
+          bankName: string;
+          receiptUrl: string;
+          receiptName: string;
+          remarks: string;
+          createdById?: string | null;
+          createdByName: string;
+          updatedById?: string | null;
+          updatedByName: string;
+          createdAt: string;
+          updatedAt: string;
+        }>;
+        summary: {
+          poGrandTotal: number;
+          totalReceived: number;
+          balancePending: number;
+          receivedPercent: number;
+          paymentCount: number;
+        };
+        timePolicy: {
+          editHours: number;
+          deleteHours: number;
+          label: string;
+        };
+      },
+      string
+    >({
+      query: (poId) => `/crm/customer-pos/${poId}/payments`,
+      providesTags: (result, error, poId) => [{ type: 'CustomerPo', id: `PAYMENTS_${poId}` }]
+    }),
+
+    addCustomerPoPayment: builder.mutation<
+      { success: boolean; message: string; payment: any; summary: any },
+      {
+        poId: string;
+        paymentType: string;
+        amount: number;
+        paymentDate: string;
+        paymentMode: string;
+        transactionId: string;
+        bankName?: string;
+        receiptUrl?: string;
+        receiptName?: string;
+        remarks?: string;
+      }
+    >({
+      query: ({ poId, ...body }) => ({
+        url: `/crm/customer-pos/${poId}/payments`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: (result, error, { poId }) => [
+        { type: 'CustomerPo', id: `PAYMENTS_${poId}` },
+        { type: 'CustomerPo', id: poId },
+        { type: 'CustomerPo', id: 'LIST' }
+      ]
+    }),
+
+    updateCustomerPoPayment: builder.mutation<
+      { success: boolean; message: string; payment: any; summary: any },
+      {
+        poId: string;
+        paymentId: string;
+        paymentType?: string;
+        amount?: number;
+        paymentDate?: string;
+        paymentMode?: string;
+        transactionId?: string;
+        bankName?: string;
+        receiptUrl?: string;
+        receiptName?: string;
+        remarks?: string;
+      }
+    >({
+      query: ({ poId, paymentId, ...body }) => ({
+        url: `/crm/customer-pos/${poId}/payments/${paymentId}`,
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: (result, error, { poId }) => [
+        { type: 'CustomerPo', id: `PAYMENTS_${poId}` },
+        { type: 'CustomerPo', id: poId },
+        { type: 'CustomerPo', id: 'LIST' }
+      ]
+    }),
+
+    deleteCustomerPoPayment: builder.mutation<
+      { success: boolean; message: string; summary: any },
+      { poId: string; paymentId: string }
+    >({
+      query: ({ poId, paymentId }) => ({
+        url: `/crm/customer-pos/${poId}/payments/${paymentId}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: (result, error, { poId }) => [
+        { type: 'CustomerPo', id: `PAYMENTS_${poId}` },
+        { type: 'CustomerPo', id: poId },
+        { type: 'CustomerPo', id: 'LIST' }
+      ]
+    }),
+
     // AWS S3 Presigned URL Helpers
     getS3PresignedUpload: builder.query<{ success: boolean; url: string; key: string; expiresIn: number; bucket: string }, { key: string; contentType?: string; expiresIn?: number }>({
       query: (params) => ({
@@ -472,6 +586,10 @@ export const {
   useGenerateOrderAcceptanceMutation,
   useDeleteCustomerPoMutation,
   useConvertCustomerPoToProjectMutation,
+  useGetCustomerPoPaymentsQuery,
+  useAddCustomerPoPaymentMutation,
+  useUpdateCustomerPoPaymentMutation,
+  useDeleteCustomerPoPaymentMutation,
   useLazyGetS3PresignedUploadQuery,
   useLazyGetS3PresignedDownloadQuery,
   useUploadDirectToS3Mutation,

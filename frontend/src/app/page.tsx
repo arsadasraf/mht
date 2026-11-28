@@ -1,8 +1,9 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Lock,
   ArrowRight,
@@ -10,10 +11,35 @@ import {
   MapPin,
   Phone,
   Sparkles,
-  Globe
+  Globe,
+  Loader2
 } from 'lucide-react';
+import { useAppSelector } from '../store/hooks';
+import { getFirstAccessibleRoute } from '../utils/rbac';
 
 export default function HomePage() {
+  const router = useRouter();
+  const { user, isAuthenticated, isLoading } = useAppSelector((state) => state.auth);
+
+  // If already logged in, redirect straight to the user's authorized ERP dashboard
+  // so hitting Back never drops them out of the ERP
+  useEffect(() => {
+    if (!isLoading && isAuthenticated && user) {
+      router.replace(getFirstAccessibleRoute(user));
+    }
+  }, [isLoading, isAuthenticated, user, router]);
+
+  if (!isLoading && isAuthenticated && user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm text-xs font-bold text-slate-700">
+          <Loader2 size={16} className="animate-spin text-orange-500" />
+          <span>Opening your ERP workspace...</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-slate-50 flex flex-col justify-between font-sans text-slate-900 select-none antialiased selection:bg-orange-500 selection:text-white">
       {/* 1. Top Header: Basic Info & Quick Actions */}

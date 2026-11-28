@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FolderGit2,
   Workflow,
@@ -42,6 +42,7 @@ import {
 } from '../api/afterSalesApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
 export type AfterSalesProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
 
@@ -139,6 +140,15 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
     });
   }, [rawProjects]);
 
+  // Keep selectedProject drawer synced live when projects refetch
+  useEffect(() => {
+    if (!selectedProject) return;
+    const fresh = projectsList.find((p: any) => p.id === selectedProject.id);
+    if (fresh) {
+      setSelectedProject(fresh);
+    }
+  }, [projectsList]);
+
   // Filtered Projects
   const filteredProjects = useMemo(() => {
     return projectsList
@@ -148,8 +158,9 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
           const wo = (p.workOrderNumber || '').toLowerCase();
           const prj = (p.projectName || '').toLowerCase();
           const cust = (p.customerName || '').toLowerCase();
+          const custCode = (p.customerCode || '').toLowerCase();
           const model = (p.machineModel || '').toLowerCase();
-          if (!wo.includes(q) && !prj.includes(q) && !cust.includes(q) && !model.includes(q)) {
+          if (!wo.includes(q) && !prj.includes(q) && !cust.includes(q) && !custCode.includes(q) && !model.includes(q)) {
             return false;
           }
         }
@@ -175,11 +186,8 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
     setFormError('');
 
     if (!selectedProject) return;
-    const milestoneId = selectedProject.afterSalesMilestone?.id;
-    if (!milestoneId) {
-      setFormError('No Service milestone found for this Work Order to attach sub-stages.');
-      return;
-    }
+    const targetMilestoneId =
+      selectedProject.afterSalesMilestone?.id || `auto-after-sales-${selectedProject.id}`;
 
     const masterMatch = masterSubStages.find((m: any) => m.id === selectedMasterSubStageId);
     const titleToUse = customTitle.trim() || masterMatch?.subStageName || masterMatch?.name;
@@ -193,9 +201,11 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
     try {
       await addSubStageTrigger({
-        id: milestoneId,
+        id: targetMilestoneId,
+        milestoneId: targetMilestoneId,
         subStageCode: masterMatch?.subStageCode || 'AST-SS',
         title: titleToUse,
+        departmentModule: 'after-sales',
         assignedUserId: assignedMember ? assignedMember.id || assignedMember._id : undefined,
         assignedUserName: assignedMember ? assignedMember.fullName : undefined,
         technicianName: assignedMember ? assignedMember.fullName : undefined,
@@ -287,21 +297,11 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
   return (
     <div className="space-y-6 pb-20">
-      {/* Top Header & Sub-Tab Pill Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
-            <Headphones className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-extrabold text-slate-900 tracking-tight">After Sales & Service Projects</h1>
-          </div>
-        </div>
-
-        {/* Modern Button-Type Tabs */}
-        <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-2xl border border-slate-200/80">
+      {/* Left-Aligned Sub-Tab Pill Bar (Matching Dispatch & Production) */}
+      <div className="flex flex-wrap items-center justify-start gap-2">
+        <div className="inline-flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200/80">
           <Link
-            href="/after-sales/projects"
+            href="/after-sales/projects/work-orders"
             className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
               currentSubTab === 'work-orders'
                 ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
@@ -463,7 +463,16 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                             {project.workOrderNumber}
                           </button>
                         </td>
-                        <td className="px-4 py-3.5 font-semibold text-slate-900">{project.customerName}</td>
+                        <td className="px-4 py-3.5 font-semibold text-slate-900">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {(project as any).customerCode && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                                {(project as any).customerCode}
+                              </span>
+                            )}
+                            <span>{project.customerName}</span>
+                          </div>
+                        </td>
                         <td className="px-4 py-3.5 text-slate-600 font-medium">{project.machineModel}</td>
                         <td className="px-4 py-3.5 text-center">
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
@@ -498,14 +507,35 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                             {project.status || 'IN_PROGRESS'}
                           </span>
                         </td>
-                        <td className="px-4 py-3.5 text-right">
-                          <button
-                            onClick={() => setSelectedProject(project)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 rounded-xl transition-colors"
-                          >
-                            <Workflow className="w-3.5 h-3.5" />
-                            <span>Manage Stages</span>
-                          </button>
+                        <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap">
+                            <Link
+                              href={`/after-sales/projects/kanban?projectId=${encodeURIComponent(
+                                project.id || project.workOrderNumber || project.projectId
+                              )}`}
+                              className="p-1.5 rounded-xl border border-sky-200 bg-sky-50/70 hover:bg-sky-100 text-sky-700 transition-colors shadow-2xs shrink-0"
+                              title={`Open Kanban Board (${project.workOrderNumber || project.projectId})`}
+                            >
+                              <Kanban size={14} />
+                            </Link>
+                            <Link
+                              href={`/after-sales/projects/gantt?projectId=${encodeURIComponent(
+                                project.id || project.workOrderNumber || project.projectId
+                              )}`}
+                              className="p-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 transition-colors shadow-2xs shrink-0"
+                              title={`Open Gantt Chart (${project.workOrderNumber || project.projectId})`}
+                            >
+                              <CalendarCheck size={14} />
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProject(project)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200/80 rounded-xl transition-colors cursor-pointer shrink-0"
+                            >
+                              <Workflow className="w-3.5 h-3.5" />
+                              <span>Manage Stages</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -523,107 +553,172 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
       {/* SUB-TAB 3: GANTT CHART */}
       {currentSubTab === 'gantt' && <AfterSalesGanttTab />}
 
-      {/* SLIDE-OVER DRAWER: MANAGE AFTER-SALES SUB-STAGES */}
+      {/* MODAL: MANAGE AFTER-SALES SUB-STAGES (Centered Modal matching Dispatch & Production) */}
       {selectedProject && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-slate-900/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-xl bg-white shadow-2xl h-full flex flex-col border-l border-slate-200">
-            {/* Crisp White Header Ribbon */}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] overflow-hidden flex flex-col">
+            {/* Crisp White Header with Amber Accent Stripe */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <Workflow className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-slate-900 text-base font-extrabold tracking-tight">
-                    {selectedProject.workOrderNumber}
+                  <h2 className="text-base font-extrabold text-slate-900 tracking-tight">
+                    Service Sub-Stages — {selectedProject.workOrderNumber}
                   </h2>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    {selectedProject.customerName} • {selectedProject.machineModel}
-                  </p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedProject(null)}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Drawer Body */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                  Configured Service Stages ({selectedProject.attachedSubStages.length})
-                </h3>
+              <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setIsAddModalOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl transition-colors shadow-xs"
+                  type="button"
+                  onClick={() => {
+                    setIsAddModalOpen(true);
+                    setFormError('');
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs transition-colors cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Attach Stage</span>
+                  <Plus className="w-4 h-4" />
+                  <span>Attach Sub-Stage</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedProject(null)}
+                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-
-              {selectedProject.attachedSubStages.length === 0 ? (
-                <div className="py-12 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 p-6">
-                  <Workflow className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                  <p className="text-xs font-semibold text-slate-600">No service stages attached yet</p>
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    Click &quot;Attach Stage&quot; to add on-site commissioning checkpoints.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {selectedProject.attachedSubStages.map((stage: any, sIdx: number) => (
-                    <div
-                      key={stage.id}
-                      className="p-3.5 bg-slate-50 hover:bg-white rounded-xl border border-slate-200 shadow-2xs transition-all space-y-2"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-bold text-orange-600">{stage.subStageCode}</span>
-                          <span className="text-xs font-bold text-slate-900">{stage.title}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleToggleSubStageStatus(stage, stage.status)}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
-                              stage.status === 'COMPLETED'
-                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                : 'bg-amber-100 text-amber-800 border-amber-300'
-                            }`}
-                          >
-                            {stage.status === 'COMPLETED' ? 'Completed' : 'In Progress'}
-                          </button>
-                          <button
-                            onClick={() => handleDeleteSubStage(stage.id)}
-                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
-                            title="Remove stage"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100">
-                        <span>Assigned: {stage.assignedToUserName || 'Unassigned'}</span>
-                        <span>Est: {stage.estimatedHours || 16} hrs</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
 
-            {/* Drawer Footer */}
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end">
-              <button
-                onClick={() => setSelectedProject(null)}
-                className="px-4 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
-              >
-                Close Drawer
-              </button>
+            {/* Modal Body */}
+            <div className="p-6 overflow-y-auto space-y-5 flex-1">
+              {/* Project Metadata Banner */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs">
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">Work Order</p>
+                  <p className="font-mono font-bold text-orange-600 mt-0.5">{selectedProject.workOrderNumber}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">Customer</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">
+                    {formatCustomerLabel(selectedProject.customerCode, selectedProject.customerName) ||
+                      selectedProject.customerName}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">Machine Model</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{selectedProject.machineModel || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase">Target Dispatch</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">
+                    {selectedProject.targetDispatchDate
+                      ? new Date(selectedProject.targetDispatchDate).toLocaleDateString()
+                      : '—'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Sub-Stages Checklist Table */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                    Attached Service Sub-Stages ({selectedProject.attachedSubStages.length})
+                  </h3>
+                  <span className="text-xs font-bold text-orange-600">
+                    {selectedProject.completedSubStages} of {selectedProject.attachedSubStages.length} Completed
+                  </span>
+                </div>
+
+                {selectedProject.attachedSubStages.length === 0 ? (
+                  <div className="p-12 text-center border-2 border-dashed border-slate-200 rounded-xl space-y-3">
+                    <Workflow className="w-8 h-8 text-slate-300 mx-auto" />
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-800">No service sub-stages attached yet</h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddModalOpen(true);
+                        setFormError('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Attach Sub-Stage</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase border-b border-slate-200">
+                        <tr>
+                          <th className="px-3.5 py-2.5 w-10 text-center">#</th>
+                          <th className="px-3.5 py-2.5">Code</th>
+                          <th className="px-3.5 py-2.5">Sub-Stage Name</th>
+                          <th className="px-3.5 py-2.5">Engineer Assigned</th>
+                          <th className="px-3.5 py-2.5">Est. Hours</th>
+                          <th className="px-3.5 py-2.5">Status</th>
+                          <th className="px-3.5 py-2.5 text-right w-20">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedProject.attachedSubStages.map((stage: any, sIdx: number) => {
+                          const isDone = stage.status === 'COMPLETED';
+                          return (
+                            <tr key={stage.id || sIdx} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="px-3.5 py-2.5 text-center text-slate-400 font-mono text-[11px]">
+                                {sIdx + 1}
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                <span className="font-mono font-bold text-orange-600 bg-orange-50 border border-orange-200 px-1.5 py-0.5 rounded-md text-[10px]">
+                                  {stage.subStageCode || 'AST-SS'}
+                                </span>
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                <span className={`font-bold block ${isDone ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                                  {stage.title || stage.subStageName}
+                                </span>
+                              </td>
+                              <td className="px-3.5 py-2.5 font-medium text-slate-700">
+                                {stage.assignedToUserName || stage.technicianName || '—'}
+                              </td>
+                              <td className="px-3.5 py-2.5 font-semibold text-slate-600">
+                                {stage.estimatedHours || 16} hrs
+                              </td>
+                              <td className="px-3.5 py-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSubStageStatus(stage, stage.status)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+                                    isDone
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  <CheckCircle2 className={`w-3 h-3 ${isDone ? 'text-emerald-600' : 'text-slate-400'}`} />
+                                  <span>{isDone ? 'Completed' : 'Mark Done'}</span>
+                                </button>
+                              </td>
+                              <td className="px-3.5 py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteSubStage(stage.id)}
+                                  title="Remove Sub-Stage"
+                                  className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -631,8 +726,8 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
       {/* MODAL: ATTACH SUB-STAGE TO WORK ORDER */}
       {isAddModalOpen && selectedProject && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
+          <div className="w-full max-w-2xl max-h-[90vh] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">

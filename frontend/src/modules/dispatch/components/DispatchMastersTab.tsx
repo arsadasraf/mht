@@ -23,12 +23,14 @@ import {
   Phone,
   Mail,
   UserCheck,
-  Truck
+  Truck,
+  Building2
 } from 'lucide-react';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
+import DispatchCompanyInfoSection from './DispatchCompanyInfoSection';
 import { Settings } from 'lucide-react';
 import {
   useGetDispatchTeamQuery,
@@ -42,7 +44,7 @@ import {
 } from '../api/dispatchApi';
 import SmartSelect from '../../../components/ui/SmartSelect';
 
-export type DispatchMasterSubTab = 'team' | 'sub-stages' | 'settings';
+export type DispatchMasterSubTab = 'team' | 'sub-stages' | 'company-info' | 'settings';
 
 interface DispatchMastersTabProps {
   initialSubTab?: DispatchMasterSubTab;
@@ -86,6 +88,8 @@ export default function DispatchMastersTab({ initialSubTab, settingsSubTab = 'pr
     initialSubTab ||
     (isSettingsRoute
       ? 'settings'
+      : pathname?.includes('/dispatch/masters/company-info')
+      ? 'company-info'
       : pathname?.includes('/dispatch/masters/sub-stages')
       ? 'sub-stages'
       : 'team');
@@ -489,6 +493,18 @@ export default function DispatchMastersTab({ initialSubTab, settingsSubTab = 'pr
           </Link>
 
           <Link
+            href="/dispatch/masters/company-info"
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+              currentSubTab === 'company-info'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <Building2 size={14} />
+            <span>Company Info</span>
+          </Link>
+
+          <Link
             href="/dispatch/masters/settings/prefix"
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
               currentSubTab === 'settings'
@@ -512,7 +528,7 @@ export default function DispatchMastersTab({ initialSubTab, settingsSubTab = 'pr
               <Plus size={14} />
               <span>Add Team Member</span>
             </button>
-          ) : (
+          ) : currentSubTab === 'sub-stages' ? (
             <button
               type="button"
               onClick={handleOpenAddSubStageModal}
@@ -521,9 +537,12 @@ export default function DispatchMastersTab({ initialSubTab, settingsSubTab = 'pr
               <Plus size={14} />
               <span>Add Sub-Stage</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
+
+      {/* SUB-TAB: COMPANY INFO */}
+      {currentSubTab === 'company-info' && <DispatchCompanyInfoSection />}
 
       {/* SUB-TAB 1: TEAM MEMBERS */}
       {currentSubTab === 'team' && (

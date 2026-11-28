@@ -173,67 +173,6 @@ export const designApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['DesignMaster']
     }),
-    getRmItems: builder.query<{ success: boolean; count: number; items: any[] }, { search?: string; category?: string; isActive?: boolean } | void>({
-      query: (params) => ({
-        url: '/design/masters/rm',
-        params: params || {}
-      }),
-      providesTags: ['DesignMaster']
-    }),
-    createRmItem: builder.mutation({
-      query: (body) => ({
-        url: '/design/masters/rm',
-        method: 'POST',
-        body
-      }),
-      invalidatesTags: ['DesignMaster']
-    }),
-    updateRmItem: builder.mutation({
-      query: ({ id, ...body }) => ({
-        url: `/design/masters/rm/${id}`,
-        method: 'PUT',
-        body
-      }),
-      invalidatesTags: ['DesignMaster']
-    }),
-    deleteRmItem: builder.mutation({
-      query: (id) => ({
-        url: `/design/masters/rm/${id}`,
-        method: 'DELETE'
-      }),
-      invalidatesTags: ['DesignMaster']
-    }),
-    getRmWhereUsed: builder.query<
-      {
-        success: boolean;
-        item: any;
-        bomCheck: { isAttached: boolean; count: number; attachments: any[] };
-        txCheck: { hasTransactions: boolean; count: number; summary: string; details: any };
-      },
-      string
-    >({
-      query: (id) => `/design/masters/rm/${id}/where-used`,
-      providesTags: ['DesignMaster']
-    }),
-    bulkImportRmItems: builder.mutation<
-      {
-        success: boolean;
-        message: string;
-        importedCount: number;
-        skippedCount: number;
-        skippedItems: Array<{ row: number; name: string; revision: string; reason: string }>;
-        createdCategoriesCount?: number;
-        createdCategories?: string[];
-      },
-      { items: any[] }
-    >({
-      query: (body) => ({
-        url: '/design/masters/rm/bulk-import',
-        method: 'POST',
-        body
-      }),
-      invalidatesTags: ['DesignMaster']
-    }),
     getFgItems: builder.query<{ success: boolean; count: number; items: any[] }, { search?: string; classification?: string; category?: string; isActive?: boolean } | void>({
       query: (params) => ({
         url: '/design/masters/fg',
@@ -354,13 +293,6 @@ export const {
   useCreateDesignCategoryMutation,
   useUpdateDesignCategoryMutation,
   useDeleteDesignCategoryMutation,
-  useGetRmItemsQuery,
-  useCreateRmItemMutation,
-  useUpdateRmItemMutation,
-  useDeleteRmItemMutation,
-  useGetRmWhereUsedQuery,
-  useLazyGetRmWhereUsedQuery,
-  useBulkImportRmItemsMutation,
   useGetFgItemsQuery,
   useCreateFgItemMutation,
   useUpdateFgItemMutation,

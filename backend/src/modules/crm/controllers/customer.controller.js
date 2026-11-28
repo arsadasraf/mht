@@ -1,5 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
+import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { ensureCrmMasterConfig, DEFAULT_CRM_PREFIX_LOCK_POLICY } from './crmMaster.controller.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -120,26 +122,43 @@ const normalizeCustomerPayload = (data) => {
 };
 
 /**
- * Generates next sequential Customer Code (e.g. CUST-1001, CUST-1002)
+ * Generates next collision-free sequential Customer Code using CRM Module Governance
+ * (module_governance_configs where moduleKey='crm' -> prefixPolicy.customerPrefix, includeYear, padLength),
+ * falling back to crm_master_configs.prefixLockPolicy if governance is not configured.
  */
 async function generateNextCustomerCode() {
-  const allCodes = await prisma.customer.findMany({
-    where: {
-      customerCode: { startsWith: 'CUST-' }
-    },
-    select: { customerCode: true }
+  const [govConfig, crmMasterConfig] = await Promise.all([
+    prisma.moduleGovernanceConfig.findUnique({ where: { moduleKey: 'crm' } }).catch(() => null),
+    ensureCrmMasterConfig().catch(() => null)
+  ]);
+
+  const govPolicy =
+    govConfig && typeof govConfig.prefixPolicy === 'object' && govConfig.prefixPolicy
+      ? govConfig.prefixPolicy
+      : {};
+  const legacyPolicy = {
+    ...DEFAULT_CRM_PREFIX_LOCK_POLICY,
+    ...(crmMasterConfig && typeof crmMasterConfig.prefixLockPolicy === 'object' && crmMasterConfig.prefixLockPolicy
+      ? crmMasterConfig.prefixLockPolicy
+      : {})
+  };
+
+  const hasGovPrefix = Boolean(String(govPolicy.customerPrefix || '').trim());
+  const rawBase = hasGovPrefix ? govPolicy.customerPrefix : legacyPolicy.customerPrefix || 'CUST';
+  const cleanBase = String(rawBase).trim().toUpperCase().replace(/-+$/, '') || 'CUST';
+  const includeYear = hasGovPrefix ? Boolean(govPolicy.includeYear) : false;
+  const padLength = Math.max(1, Number(govPolicy.padLength) || 4);
+  const startSeq = hasGovPrefix ? 1 : Math.max(1, Number(legacyPolicy.customerStartSeq) || 1001);
+
+  const prefix = includeYear ? `${cleanBase}-${new Date().getFullYear()}-` : `${cleanBase}-`;
+
+  return generateUniqueSequenceCode({
+    model: prisma.customer,
+    field: 'customerCode',
+    prefix,
+    startSeq,
+    padLength
   });
-
-  let maxNum = 1000;
-  for (const row of allCodes) {
-    const match = row.customerCode?.match(/^CUST-(\d+)$/i);
-    if (match) {
-      const num = parseInt(match[1], 10);
-      if (num > maxNum) maxNum = num;
-    }
-  }
-
-  return `CUST-${maxNum + 1}`;
 }
 
 /**

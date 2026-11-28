@@ -604,7 +604,16 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                               {p.workOrderNumber}
                             </span>
                           </td>
-                          <td className="py-3.5 px-3 font-bold text-slate-900">{p.customerName}</td>
+                          <td className="py-3.5 px-3 font-bold text-slate-900">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {(p as any).customerCode && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                                  {(p as any).customerCode}
+                                </span>
+                              )}
+                              <span>{p.customerName}</span>
+                            </div>
+                          </td>
                           <td className="py-3.5 px-3 font-semibold text-slate-700">{p.machineModel || 'N/A'}</td>
 
                           {/* Parallel Line 1: Mechanical */}
@@ -641,6 +650,24 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
 
                           <td className="py-3.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-1.5">
+                              <Link
+                                href={`/production-trial/projects/kanban?projectId=${encodeURIComponent(
+                                  p.workOrderNumber || p.projectId
+                                )}`}
+                                className="p-1.5 rounded-xl border border-sky-200 bg-sky-50/70 hover:bg-sky-100 text-sky-700 transition-colors shadow-2xs"
+                                title={`Open Kanban Board (${p.workOrderNumber || p.projectId})`}
+                              >
+                                <Kanban size={14} />
+                              </Link>
+                              <Link
+                                href={`/production-trial/projects/gantt?projectId=${encodeURIComponent(
+                                  p.workOrderNumber || p.projectId
+                                )}`}
+                                className="p-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 transition-colors shadow-2xs"
+                                title={`Open Gantt Chart (${p.workOrderNumber || p.projectId})`}
+                              >
+                                <CalendarCheck size={14} />
+                              </Link>
                               <WorkOrderExcelButton
                                 variant="icon"
                                 modulePrefix="production-trial"

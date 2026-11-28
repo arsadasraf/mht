@@ -143,7 +143,7 @@ export const CORE_MODULES: CoreModule[] = [
     tabs: [
       { id: 'dashboard', label: 'Dashboard', path: '/after-sales/dashboard', icon: 'BarChart2' },
       { id: 'projects', label: 'Projects & Work Orders', path: '/after-sales/projects', icon: 'Kanban' },
-      { id: 'warranty', label: 'Warranties & Field Tickets', path: '/after-sales/warranty', icon: 'LifeBuoy' },
+      { id: 'warranty', label: 'Warranties & CAPA', path: '/after-sales/warranty', icon: 'LifeBuoy' },
       { id: 'masters', label: 'Masters', path: '/after-sales/masters/customers', icon: 'Sliders' }
     ]
   },

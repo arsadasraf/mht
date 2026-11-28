@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Kanban,
   Search,
@@ -62,12 +63,20 @@ interface ProductionSubStageItem {
 
 export default function ProductionKanbanTab() {
   const dispatch = useAppDispatch();
+  const searchParams = useSearchParams();
+  const urlProjectId = searchParams?.get('projectId') || '';
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(urlProjectId || 'ALL');
   const [selectedTechnicianId, setSelectedTechnicianId] = useState<string>('ALL');
   const [selectedLine, setSelectedLine] = useState<'ALL' | ProductionLineKey>('ALL');
+
+  useEffect(() => {
+    if (urlProjectId) {
+      setSelectedProjectId(urlProjectId);
+    }
+  }, [urlProjectId]);
 
   // Drag-and-Drop State
   const [draggedSubStageId, setDraggedSubStageId] = useState<string | null>(null);
@@ -313,27 +322,102 @@ export default function ProductionKanbanTab() {
   return (
     <div className="space-y-4">
       {/* Top Filter Bar */}
-      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
-        {/* Left Side: Work Order SearchableSelect & Search */}
-        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-          {/* Work Order Searchable Filter */}
-          <div className="w-full sm:w-64">
-            <SearchableSelect
-              label="Work Order"
-              value={selectedProjectId}
-              onChange={(val) => setSelectedProjectId(val)}
-              options={projectOptions}
-              allOptionLabel="All Work Orders"
-              placeholder="Filter Work Order..."
-            />
+      <div className="relative z-20 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        {/* Row 1: Work Order (Spacious), Technician, Search & Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+            {/* Work Order Searchable Filter — spacious & strictly truncated via w-full */}
+            <div className="w-full sm:w-80 lg:w-96 min-w-0 shrink-0">
+              <SearchableSelect
+                label="Work Order"
+                value={selectedProjectId}
+                onChange={(val) => setSelectedProjectId(val)}
+                options={projectOptions}
+                allOptionLabel="All Work Orders"
+                placeholder="Filter Work Order..."
+                className="w-full"
+              />
+            </div>
+
+            {/* Technician Filter */}
+            <div className="w-full sm:w-56 shrink-0">
+              <SmartSelect
+                value={selectedTechnicianId}
+                onChange={(e) => setSelectedTechnicianId(e.target.value)}
+                className="w-full"
+              >
+                <option value="ALL">All Technicians</option>
+                {teamMembers.map((t: any) => (
+                  <option key={t.id} value={t.id}>
+                    {t.fullName} ({t.designation})
+                  </option>
+                ))}
+              </SmartSelect>
+            </div>
+
+            {/* Keyword Search */}
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search stage code, title..."
+                className="w-full pl-9 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none transition-all"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* 3 Parallel Production Line Filter Pills */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+          {/* Right Side: Total Summary & Export */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {(selectedProjectId !== 'ALL' || selectedTechnicianId !== 'ALL' || selectedLine !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedProjectId('ALL');
+                  setSelectedTechnicianId('ALL');
+                  setSelectedLine('ALL');
+                  setSearchTerm('');
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </button>
+            )}
+
+            <div className="px-3 py-1.5 bg-orange-50 border border-orange-200 rounded-xl text-xs font-bold text-orange-800 flex items-center gap-1.5">
+              <Kanban className="w-3.5 h-3.5 text-orange-600" />
+              <span>{filteredSubStages.length} Sub-Stages</span>
+            </div>
+
+            <WorkOrderExcelButton
+              modulePrefix="production-trial"
+              projectId={selectedProjectId}
+              search={searchTerm}
+              fileNameHint={selectedProjectId !== 'ALL' ? selectedProjectId : undefined}
+              label="Download Excel"
+              title="Download Excel tracker with attached stages & parallel line sub-stages"
+            />
+          </div>
+        </div>
+
+        {/* Row 2: 3 Parallel Production Line Filter Pills */}
+        <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
             <button
               type="button"
               onClick={() => setSelectedLine('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                 selectedLine === 'ALL'
                   ? 'bg-orange-500 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -346,7 +430,7 @@ export default function ProductionKanbanTab() {
                 key={line.key}
                 type="button"
                 onClick={() => setSelectedLine(line.key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   selectedLine === line.key
                     ? 'bg-orange-500 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -356,74 +440,6 @@ export default function ProductionKanbanTab() {
               </button>
             ))}
           </div>
-
-          {/* Technician Filter */}
-          <SmartSelect
-            value={selectedTechnicianId}
-            onChange={(e) => setSelectedTechnicianId(e.target.value)}
-            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:border-orange-500 focus:outline-none cursor-pointer"
-          >
-            <option value="ALL">All Technicians</option>
-            {teamMembers.map((t: any) => (
-              <option key={t.id} value={t.id}>
-                {t.fullName} ({t.designation})
-              </option>
-            ))}
-          </SmartSelect>
-
-          {/* Keyword Search */}
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search stage code, title..."
-              className="w-full pl-9 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none transition-all"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
-              >
-                ✕
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Right Side: Total Summary */}
-        <div className="flex items-center gap-2 w-full md:w-auto justify-end">
-          {(selectedProjectId !== 'ALL' || selectedTechnicianId !== 'ALL' || selectedLine !== 'ALL' || searchTerm) && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedProjectId('ALL');
-                setSelectedTechnicianId('ALL');
-                setSelectedLine('ALL');
-                setSearchTerm('');
-              }}
-              className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset
-            </button>
-          )}
-
-          <div className="px-3 py-1.5 bg-orange-50 border border-orange-200 rounded-xl text-xs font-bold text-orange-800 flex items-center gap-1.5">
-            <Kanban className="w-3.5 h-3.5 text-orange-600" />
-            <span>{filteredSubStages.length} Sub-Stages</span>
-          </div>
-
-          <WorkOrderExcelButton
-            modulePrefix="production-trial"
-            projectId={selectedProjectId}
-            search={searchTerm}
-            fileNameHint={selectedProjectId !== 'ALL' ? selectedProjectId : undefined}
-            label="Download Excel"
-            title="Download Excel tracker with attached stages & parallel line sub-stages"
-          />
         </div>
       </div>
 

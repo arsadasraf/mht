@@ -1,6 +1,11 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import {
+  normalizeRevision,
+  buildInventoryKey,
+  findInventoryItem
+} from '../utils/inventoryRevision.helper.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -199,9 +204,7 @@ export const getInventoryItems = async (req, res, next) => {
           where: { itemType: { in: ['COMPONENT', 'SUB_ASSEMBLY', 'ASSEMBLY'] } },
           orderBy: { itemCode: 'asc' }
         }),
-        prisma.rmItemMaster.findMany({
-          select: { name: true }
-        }),
+        Promise.resolve([]),
         prisma.inventoryItem.findMany({
           where: {
             OR: [
@@ -250,8 +253,14 @@ export const getInventoryItems = async (req, res, next) => {
       const rmCodeSet = new Set(rmMastersList.map((r) => r.name.toUpperCase().trim()));
 
       const storeInvMap = new Map();
+      const storeInvByCodeFallback = new Map();
       storeInvItems.forEach((si) => {
-        storeInvMap.set(si.itemCode.toUpperCase().trim(), si);
+        const key = buildInventoryKey(si.itemCode, si.revision || 'Rev 1.0');
+        storeInvMap.set(key, si);
+        const codeOnly = si.itemCode.toUpperCase().trim();
+        if (!storeInvByCodeFallback.has(codeOnly)) {
+          storeInvByCodeFallback.set(codeOnly, si);
+        }
       });
 
       const mergedMap = new Map();
@@ -260,8 +269,9 @@ export const getInventoryItems = async (req, res, next) => {
       fgMasters.forEach((fg) => {
         const code = fg.name.toUpperCase().trim();
         if (rmCodeSet.has(code)) return; // Strictly exclude RM items
-        const key = `${code}_${(fg.revision || 'REV 1.0').toUpperCase()}`;
-        const inv = storeInvMap.get(code);
+        const fgRev = normalizeRevision(fg.revision || 'Rev 1.0');
+        const key = `${code}_${fgRev.toUpperCase()}`;
+        const inv = storeInvMap.get(buildInventoryKey(code, fgRev));
 
         const agreement = findPriceAgreement(fg.name, fg.description, 'FG', fg.revision, priceAgreements);
         const unitRate = agreement ? Number(agreement.unitPrice) : 0;
@@ -684,9 +694,7 @@ export const getInventoryItems = async (req, res, next) => {
       allGrns,
       allMrs
     ] = await Promise.all([
-      prisma.rmItemMaster.findMany({
-        orderBy: [{ name: 'asc' }, { revision: 'desc' }]
-      }),
+      Promise.resolve([]),
       prisma.designItemMaster.findMany({
         where: { itemType: { in: ['RM', 'BO'] } },
         orderBy: { itemCode: 'asc' }
@@ -957,12 +965,13 @@ export const getInventoryItems = async (req, res, next) => {
 
 export const createOrUpdateItem = async (req, res, next) => {
   try {
-    const { itemCode, itemName, category = 'BO', baseUom = 'Nos', alternateUom, conversionRatio, binLocation, minSafetyStock } = req.body;
+    const { itemCode, revision, itemName, category = 'BO', baseUom = 'Nos', alternateUom, conversionRatio, binLocation, minSafetyStock } = req.body;
     const code = String(itemCode).toUpperCase().trim();
+    const rev = normalizeRevision(revision);
     const actorName = getActorName(req.user);
 
     const item = await prisma.inventoryItem.upsert({
-      where: { itemCode: code },
+      where: { itemCode_revision: { itemCode: code, revision: rev } },
       update: {
         itemName: itemName || code,
         category,
@@ -976,6 +985,7 @@ export const createOrUpdateItem = async (req, res, next) => {
       },
       create: {
         itemCode: code,
+        revision: rev,
         itemName: itemName || code,
         category,
         baseUom: String(baseUom).toUpperCase(),
@@ -1016,7 +1026,7 @@ export const createOrUpdateItem = async (req, res, next) => {
  */
 export const assignItemLocation = async (req, res, next) => {
   try {
-    const { itemCode, itemType = 'RM_BO', locationName, itemName = '' } = req.body;
+    const { itemCode, revision, itemType = 'DRAWING', locationName, itemName = '' } = req.body;
     if (!itemCode || !locationName) {
       return res.status(400).json({
         success: false,
@@ -1025,6 +1035,7 @@ export const assignItemLocation = async (req, res, next) => {
     }
 
     const trimmedCode = String(itemCode).trim().toUpperCase();
+    const trimmedRev = normalizeRevision(revision);
     const trimmedLoc = String(locationName).trim();
     const actorName = getActorName(req.user);
 
@@ -1047,7 +1058,7 @@ export const assignItemLocation = async (req, res, next) => {
 
     // Strictly update locationName (and binLocation for fallback). Do NOT modify stock or bucket counts!
     const inventoryRecord = await prisma.inventoryItem.upsert({
-      where: { itemCode: trimmedCode },
+      where: { itemCode_revision: { itemCode: trimmedCode, revision: trimmedRev } },
       update: {
         locationName: locExists.locationName,
         binLocation: locExists.locationName,
@@ -1057,6 +1068,7 @@ export const assignItemLocation = async (req, res, next) => {
       },
       create: {
         itemCode: trimmedCode,
+        revision: trimmedRev,
         itemName: itemName || trimmedCode,
         category: normalizedType === 'DRAWING' ? 'DRAWING' : 'BO',
         itemType: normalizedType,
@@ -1363,28 +1375,20 @@ export const createGrn = async (req, res, next) => {
       }
     }
 
-    // Update Store Inventory ('acceptedQty' or 'inQcQty') & Location
+    // Update Store Inventory ('acceptedQty' or 'inQcQty') & Location — strictly separated by (itemCode, revision)
     for (const it of normalizedItems) {
       const code = String(it.itemCode || it.name || '').toUpperCase().trim();
       if (!code) continue;
+      const rev = normalizeRevision(it.revision);
       const qty = Number(it.receivedQty ?? it.quantity ?? 1);
       const uom = String(it.baseUom || it.uom || 'Nos').toUpperCase();
       const loc = String(it.locationName || binLocation || 'General Store').trim();
 
-      const rawType = String(it.itemType || '').toUpperCase().trim();
-      const rawCat = String(it.category || grnType || '').toUpperCase().trim();
-      const isDrawing =
-        rawType === 'DRAWING' ||
-        rawCat === 'DRAWING' ||
-        rawCat === 'DRAWINGS' ||
-        rawCat === 'FG' ||
-        code.startsWith('DWG-');
-
-      const targetItemType = isDrawing ? 'DRAWING' : 'RM_BO';
-      const targetCategory = isDrawing ? 'DRAWING' : (rawCat && rawCat !== 'DRAWING' ? rawCat : 'BO');
+      const targetItemType = 'DRAWING';
+      const targetCategory = String(it.category || 'DRAWING').trim() || 'DRAWING';
 
       await prisma.inventoryItem.upsert({
-        where: { itemCode: code },
+        where: { itemCode_revision: { itemCode: code, revision: rev } },
         update: {
           ...(isDirectAccepted
             ? { acceptedQty: { increment: qty } }
@@ -1398,6 +1402,7 @@ export const createGrn = async (req, res, next) => {
         },
         create: {
           itemCode: code,
+          revision: rev,
           itemName: it.itemName || it.description || code,
           category: targetCategory,
           itemType: targetItemType,
@@ -1624,13 +1629,13 @@ export const updateGrnRecord = async (req, res, next) => {
     const wasDirectAccepted = existingGrn.qcStatus === 'QC_ACCEPTED' || existingGrn.qcStatus === 'DIRECT_ACCEPTED';
     const isNowDirectAccepted = qcGate ? qcGate === 'DIRECT_ACCEPTED' : wasDirectAccepted;
 
-    // STEP 1: Reverse previous quantities from inventory
+    // STEP 1: Reverse previous quantities from inventory (by itemCode + revision)
     for (const oldIt of oldItems) {
       const code = String(oldIt.itemCode || oldIt.name || '').toUpperCase().trim();
       if (!code) continue;
       const oldQty = Number(oldIt.receivedQty ?? oldIt.quantity ?? 1);
 
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+      const inv = await findInventoryItem(prisma, code, oldIt.revision);
       if (inv) {
         if (wasDirectAccepted) {
           await prisma.inventoryItem.update({
@@ -1654,28 +1659,20 @@ export const updateGrnRecord = async (req, res, next) => {
       }
     }
 
-    // STEP 2: Apply updated quantities to inventory
+    // STEP 2: Apply updated quantities to inventory (strictly separated by itemCode + revision)
     for (const newIt of newItems) {
       const code = String(newIt.itemCode || newIt.name || '').toUpperCase().trim();
       if (!code) continue;
+      const rev = normalizeRevision(newIt.revision);
       const newQty = Number(newIt.receivedQty ?? newIt.quantity ?? 1);
       const loc = String(newIt.locationName || binLocation || existingGrn.binLocation || 'General Store').trim();
       const uom = String(newIt.baseUom || newIt.uom || 'Nos').toUpperCase();
 
-      const rawType = String(newIt.itemType || '').toUpperCase().trim();
-      const rawCat = String(newIt.category || existingGrn.grnType || '').toUpperCase().trim();
-      const isDrawing =
-        rawType === 'DRAWING' ||
-        rawCat === 'DRAWING' ||
-        rawCat === 'DRAWINGS' ||
-        rawCat === 'FG' ||
-        code.startsWith('DWG-');
-
-      const targetItemType = isDrawing ? 'DRAWING' : 'RM_BO';
-      const targetCategory = isDrawing ? 'DRAWING' : (rawCat && rawCat !== 'DRAWING' ? rawCat : 'BO');
+      const targetItemType = 'DRAWING';
+      const targetCategory = String(newIt.category || 'DRAWING').trim() || 'DRAWING';
 
       await prisma.inventoryItem.upsert({
-        where: { itemCode: code },
+        where: { itemCode_revision: { itemCode: code, revision: rev } },
         update: {
           ...(isNowDirectAccepted
             ? { acceptedQty: { increment: newQty } }
@@ -1689,6 +1686,7 @@ export const updateGrnRecord = async (req, res, next) => {
         },
         create: {
           itemCode: code,
+          revision: rev,
           itemName: newIt.itemName || newIt.description || code,
           category: targetCategory,
           itemType: targetItemType,
@@ -1867,13 +1865,13 @@ export const deleteGrnRecord = async (req, res, next) => {
         if (!code) continue;
         const qty = Number(it.receivedQty ?? it.quantity ?? 1);
 
-        const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+        const inv = await findInventoryItem(prisma, code, it.revision);
         if (inv) {
           const currentAvailable = wasDirectAccepted ? (inv.acceptedQty || 0) : (inv.inQcQty || 0);
           if (currentAvailable < qty) {
             return res.status(400).json({
               success: false,
-              message: `Cannot delete GRN: Reversing "${code}" requires ${qty} ${inv.baseUom}, but only ${currentAvailable} ${inv.baseUom} is currently available in store. Items have already been issued to production.`
+              message: `Cannot delete GRN: Reversing "${code}" (${normalizeRevision(it.revision)}) requires ${qty} ${inv.baseUom}, but only ${currentAvailable} ${inv.baseUom} is currently available in store. Items have already been issued to production.`
             });
           }
         }
@@ -1886,7 +1884,7 @@ export const deleteGrnRecord = async (req, res, next) => {
       if (!code) continue;
       const qty = Number(it.receivedQty ?? it.quantity ?? 1);
 
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+      const inv = await findInventoryItem(prisma, code, it.revision);
       if (inv) {
         if (wasDirectAccepted) {
           await prisma.inventoryItem.update({
@@ -2111,41 +2109,48 @@ export const getWorkOrderBomItems = async (req, res, next) => {
 
     const bomItems = bom && Array.isArray(bom.items) ? bom.items : [];
 
-    // Preload inventory items to attach live stock
+    // Preload inventory items keyed strictly by (itemCode, revision)
     const invItems = await prisma.inventoryItem.findMany();
     const invMap = new Map();
     invItems.forEach((inv) => {
-      invMap.set(inv.itemCode.toUpperCase().trim(), inv);
+      invMap.set(buildInventoryKey(inv.itemCode, inv.revision || 'Rev 1.0'), inv);
     });
 
-    const enrichedItems = bomItems.map((it, idx) => {
-      const code = String(it.itemCode || it.drawingNumber || it.name || '').toUpperCase().trim();
-      const inv = invMap.get(code);
-      const liveStock = inv ? Number(inv.acceptedQty || 0) : 0;
-      const plannedQty = Number(it.quantity ?? it.plannedQty ?? it.qty ?? 1);
-      const uom = String(it.uom || it.baseUom || 'Nos');
-      return {
-        id: `bom-${idx}-${code}`,
-        itemCode: code,
-        itemName: it.itemName || it.description || it.name || code,
-        description: it.description || '',
-        revision: it.revision || it.currentVersion || 'Rev 1.0',
-        make: it.make || it.specifications || '',
-        uom,
-        plannedQty,
-        liveAvailableStock: liveStock,
-        itemType: it.itemType || (code.startsWith('DWG-') ? 'DRAWING' : 'BO')
-      };
-    });
+    const enrichedItems = bomItems
+      .filter((it) => {
+        const rawType = String(it.itemType || it.type || '').toUpperCase().trim();
+        return rawType !== 'RM-BO' && rawType !== 'RM_BO';
+      })
+      .map((it, idx) => {
+        const code = String(it.itemCode || it.drawingNumber || it.name || '').toUpperCase().trim();
+        const rev = normalizeRevision(it.revision || it.currentVersion || 'Rev 1.0');
+        const inv = invMap.get(buildInventoryKey(code, rev));
+        const liveStock = inv ? Number(inv.acceptedQty || 0) : 0;
+        const plannedQty = Number(it.quantity ?? it.plannedQty ?? it.qty ?? 1);
+        const uom = String(it.uom || it.baseUom || 'Nos');
+        return {
+          id: `bom-${idx}-${code}-${rev}`,
+          itemCode: code,
+          itemName: it.itemName || it.description || it.name || code,
+          description: it.description || '',
+          revision: rev,
+          make: it.make || it.specifications || '',
+          uom,
+          plannedQty,
+          liveAvailableStock: liveStock,
+          itemType: 'DRAWING'
+        };
+      });
 
     return res.status(200).json({
       success: true,
       projectId: project.projectId,
       workOrderNumber: project.workOrderNumber,
       projectName: project.projectName,
-      customerName: project.customerName,
+      customerCode: project.customerCode || '',
+      customerName: project.customerName || '',
       machineModel: project.machineModel,
-      hasBom: Boolean(bom && bomItems.length > 0),
+      hasBom: Boolean(bom && enrichedItems.length > 0),
       items: enrichedItems
     });
   } catch (error) {
@@ -2210,11 +2215,16 @@ export const createMaterialRequest = async (req, res, next) => {
     const mr = await prisma.storeMaterialRequest.create({
       data: {
         mrNumber,
-        projectId: String(projectId || 'WO-2026-1001').toUpperCase().trim(),
+        projectId: projectId ? String(projectId).toUpperCase().trim() : 'GENERAL-STORE',
         department,
         requestedBy: actorName,
         status: 'PENDING',
-        items: Array.isArray(items) ? items : [],
+        items: Array.isArray(items)
+          ? items.map((it) => ({
+              ...it,
+              revision: normalizeRevision(it?.revision)
+            }))
+          : [],
         notes,
         createdById: req.user?.id || null,
         createdByName: actorName,
@@ -2249,7 +2259,7 @@ export const issueMaterialRequest = async (req, res, next) => {
       const code = String(it.itemCode || '').toUpperCase().trim();
       const qty = Number(it.quantity ?? it.requestedQty ?? 1);
       if (!code || qty <= 0) continue;
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+      const inv = await findInventoryItem(prisma, code, it.revision);
       if (!inv || (inv.acceptedQty || 0) < qty) {
         return res.status(400).json({
           success: false,
@@ -2263,12 +2273,12 @@ export const issueMaterialRequest = async (req, res, next) => {
       const code = String(it.itemCode || '').toUpperCase().trim();
       const qty = Number(it.quantity ?? it.requestedQty ?? 1);
       if (!code || qty <= 0) continue;
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+      const inv = await findInventoryItem(prisma, code, it.revision);
       if (inv) {
         const nextAcc = Math.max(0, (inv.acceptedQty || 0) - qty);
         const nextRes = Math.max(0, (inv.reservedQuantity || 0) - qty);
         await prisma.inventoryItem.update({
-          where: { itemCode: code },
+          where: { id: inv.id },
           data: {
             acceptedQty: nextAcc,
             reservedQuantity: nextRes,
@@ -2386,7 +2396,7 @@ export const updateMaterialRequest = async (req, res, next) => {
       const diff = newQ - oldQ;
 
       if (diff > 0) {
-        const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+        const inv = await findInventoryItem(prisma, code);
         if (!inv || (inv.acceptedQty || 0) < diff) {
           return res.status(400).json({
             success: false,
@@ -2402,10 +2412,10 @@ export const updateMaterialRequest = async (req, res, next) => {
       const newQ = newMap.get(code) || 0;
       const diff = newQ - oldQ;
       if (diff !== 0) {
-        const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+        const inv = await findInventoryItem(prisma, code);
         if (inv) {
           await prisma.inventoryItem.update({
-            where: { itemCode: code },
+            where: { id: inv.id },
             data: {
               acceptedQty: Math.max(0, (inv.acceptedQty || 0) - diff),
               issuedQty: Math.max(0, (inv.issuedQty || 0) + diff),
@@ -2497,10 +2507,10 @@ export const deleteMaterialRequest = async (req, res, next) => {
       const qty = Number(it.quantity ?? it.requestedQty ?? 1);
       if (!code || qty <= 0) continue;
 
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+      const inv = await findInventoryItem(prisma, code, it.revision);
       if (inv) {
         await prisma.inventoryItem.update({
-          where: { itemCode: code },
+          where: { id: inv.id },
           data: {
             acceptedQty: (inv.acceptedQty || 0) + qty,
             issuedQty: Math.max(0, (inv.issuedQty || 0) - qty),
@@ -2553,7 +2563,7 @@ export const getWorkOrderWipSummary = async (req, res, next) => {
 
     // Load price rate map from RM and BO masters for WIP valuation
     const [rmList, boList] = await Promise.all([
-      prisma.rmItemMaster ? prisma.rmItemMaster.findMany() : [],
+      Promise.resolve([]),
       prisma.designItemMaster ? prisma.designItemMaster.findMany() : []
     ]);
     const priceMap = new Map();
@@ -2718,11 +2728,11 @@ export const completeWorkOrderWip = async (req, res, next) => {
         const qty = Number(it.quantity ?? it.requestedQty ?? 0);
         if (!code || qty <= 0) continue;
 
-        const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+        const inv = await findInventoryItem(prisma, code, it.revision);
         if (inv) {
           const nextIssued = Math.max(0, (inv.issuedQty || 0) - qty);
           await prisma.inventoryItem.update({
-            where: { itemCode: code },
+            where: { id: inv.id },
             data: {
               issuedQty: nextIssued,
               updatedById: req.user?.id || null,
@@ -2782,10 +2792,10 @@ export const consumeMaterialRequest = async (req, res, next) => {
       const qty = Number(it.quantity ?? it.requestedQty ?? 0);
       if (!code || qty <= 0) continue;
 
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: code } });
+      const inv = await findInventoryItem(prisma, code, it.revision);
       if (inv) {
         await prisma.inventoryItem.update({
-          where: { itemCode: code },
+          where: { id: inv.id },
           data: {
             issuedQty: Math.max(0, (inv.issuedQty || 0) - qty),
             updatedById: req.user?.id || null,
@@ -2859,6 +2869,215 @@ export const createDeliveryChallan = async (req, res, next) => {
       success: true,
       message: `All set! Delivery Challan ${dcNumber} created.`,
       challan: { ...dc, _id: dc.id }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/store/wip/inventory
+ * Returns ALL inventory components across Store (both Drawings & RM/BO) that have active WIP stock (issuedQty > 0).
+ */
+export const getWipInventory = async (req, res, next) => {
+  try {
+    const [wipItems, priceAgreements] = await Promise.all([
+      prisma.inventoryItem.findMany({
+        where: { issuedQty: { gt: 0 } },
+        orderBy: [{ itemCode: 'asc' }, { revision: 'asc' }]
+      }),
+      prisma.vendorPriceAgreement.findMany({
+        where: { isActive: true },
+        orderBy: { createdAt: 'desc' }
+      }).catch(() => [])
+    ]);
+
+    const rateByCode = new Map();
+    priceAgreements.forEach((pa) => {
+      const code = String(pa.itemCode || '').toUpperCase().trim();
+      if (code && !rateByCode.has(code)) {
+        rateByCode.set(code, Number(pa.unitPrice || 0));
+      }
+    });
+
+    const items = wipItems.map((it) => {
+      const code = String(it.itemCode || '').toUpperCase().trim();
+      const unitRate = rateByCode.get(code) || 0;
+      const issuedQty = Number(it.issuedQty || 0);
+      return {
+        ...it,
+        _id: it.id,
+        revision: it.revision || 'Rev 1.0',
+        issuedQty,
+        wipStock: issuedQty,
+        acceptedQty: Number(it.acceptedQty || 0),
+        unitRate,
+        wipValue: Math.round(issuedQty * unitRate * 100) / 100
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      count: items.length,
+      items
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/store/wip/consume
+ * Consumes a specified quantity from active WIP stock (issuedQty) for a Work Order and logs it permanently in StoreWipConsumption.
+ */
+export const consumeWipItem = async (req, res, next) => {
+  try {
+    const {
+      inventoryItemId,
+      itemCode,
+      revision,
+      projectId,
+      consumedQty,
+      workstation = 'PRODUCTION_GENERAL',
+      notes = ''
+    } = req.body;
+
+    const qty = Number(consumedQty);
+    if (!qty || qty <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid positive quantity to consume.'
+      });
+    }
+
+    const cleanProjectId = String(projectId || '').trim().toUpperCase();
+    if (!cleanProjectId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select the Work Order where this WIP material is being consumed.'
+      });
+    }
+
+    let inv = null;
+    if (inventoryItemId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(inventoryItemId))) {
+      inv = await prisma.inventoryItem.findUnique({ where: { id: String(inventoryItemId) } });
+    }
+    if (!inv && itemCode) {
+      inv = await findInventoryItem(prisma, itemCode, revision);
+    }
+
+    if (!inv) {
+      return res.status(404).json({
+        success: false,
+        message: 'We could not find this component in active WIP inventory.'
+      });
+    }
+
+    const currentWip = Number(inv.issuedQty || 0);
+    if (qty > currentWip) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot consume ${qty} ${inv.baseUom || 'Nos'} — only ${currentWip} ${inv.baseUom || 'Nos'} is currently in WIP stock.`
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const project = await prisma.project
+      .findFirst({
+        where: {
+          OR: [{ workOrderNumber: cleanProjectId }, { projectId: cleanProjectId }]
+        }
+      })
+      .catch(() => null);
+
+    const consumptionNumber = await generateUniqueSequenceCode({
+      model: 'storeWipConsumption',
+      field: 'consumptionNumber',
+      prefix: `WIPC-${new Date().getFullYear()}-`,
+      startSeq: 1,
+      padLength: 4
+    });
+
+    const wipQtyAfter = Math.max(0, Math.round((currentWip - qty) * 1000) / 1000);
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updatedInv = await tx.inventoryItem.update({
+        where: { id: inv.id },
+        data: {
+          issuedQty: wipQtyAfter,
+          updatedById: req.user?.id || null,
+          updatedByName: actorName
+        }
+      });
+
+      const ledgerEntry = await tx.storeWipConsumption.create({
+        data: {
+          consumptionNumber,
+          inventoryItemId: inv.id,
+          itemCode: inv.itemCode,
+          revision: inv.revision || 'Rev 1.0',
+          itemName: inv.itemName || inv.itemCode,
+          category: inv.category || '',
+          uom: inv.baseUom || 'Nos',
+          consumedQty: qty,
+          wipQtyBefore: currentWip,
+          wipQtyAfter,
+          projectId: project?.workOrderNumber || cleanProjectId,
+          customerCode: project?.customerCode || '',
+          customerName: project?.customerName || '',
+          machineModel: project?.machineModel || '',
+          workstation: String(workstation || 'PRODUCTION_GENERAL').trim(),
+          notes: String(notes || '').trim(),
+          createdById: req.user?.id || null,
+          createdByName: actorName,
+          updatedById: req.user?.id || null,
+          updatedByName: actorName
+        }
+      });
+
+      return { updatedInv, ledgerEntry };
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'WIP_MATERIAL_CONSUMED',
+      module: 'store',
+      entityId: result.ledgerEntry.id,
+      entityType: 'StoreWipConsumption',
+      notes: `Consumed ${qty} ${inv.baseUom || 'Nos'} of ${inv.itemCode} (${inv.revision || 'Rev 1.0'}) for ${result.ledgerEntry.projectId} (WIP: ${currentWip} → ${wipQtyAfter})`
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `All set! Consumed ${qty} ${inv.baseUom || 'Nos'} of ${inv.itemCode} for ${result.ledgerEntry.projectId}.`,
+      consumption: { ...result.ledgerEntry, _id: result.ledgerEntry.id },
+      inventoryItem: result.updatedInv
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/store/wip/consumptions
+ * Returns the permanent WIP Consumption Ledger ordered newest first.
+ */
+export const getWipConsumptions = async (req, res, next) => {
+  try {
+    const { projectId, itemCode } = req.query;
+    const where = {};
+    if (projectId) where.projectId = String(projectId).toUpperCase().trim();
+    if (itemCode) where.itemCode = String(itemCode).toUpperCase().trim();
+
+    const list = await prisma.storeWipConsumption.findMany({
+      where,
+      orderBy: { createdAt: 'desc' }
+    });
+
+    res.status(200).json({
+      success: true,
+      count: list.length,
+      consumptions: list.map((c) => ({ ...c, _id: c.id }))
     });
   } catch (error) {
     next(error);

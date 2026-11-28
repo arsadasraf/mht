@@ -12,6 +12,42 @@ const getActorName = (user) => {
   return `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.name || user.email || 'System';
 };
 
+export const DESIGN_COMPONENT_CATEGORIES = [
+  'Fabrication & Laser cuts Parts',
+  'Bought Out Parts',
+  'Machining Parts'
+];
+
+const normalizeCategory = (val) => {
+  const clean = String(val || '').trim();
+  if (!clean) return '';
+  const match = DESIGN_COMPONENT_CATEGORIES.find(
+    (c) => c.toLowerCase() === clean.toLowerCase()
+  );
+  return match || clean;
+};
+
+const normalizeBelongsTo = (input) => {
+  if (!input) return [];
+  const rawList = Array.isArray(input)
+    ? input
+    : String(input)
+        .split(/[,;|]/)
+        .map((s) => s.trim());
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const clean = String(item || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+};
+
 const computeBomDiff = (oldBom = [], newBom = []) => {
   const oldArr = Array.isArray(oldBom) ? oldBom : [];
   const newArr = Array.isArray(newBom) ? newBom : [];
@@ -105,6 +141,7 @@ export const createFgItem = async (req, res, next) => {
       classification,
       categoryCode,
       categoryName,
+      belongsTo,
       revision,
       description,
       make,
@@ -158,12 +195,22 @@ export const createFgItem = async (req, res, next) => {
     const primaryPhoto = photoUrl || (normalizedPhotos.length > 0 ? normalizedPhotos[0] : null);
     const normalizedBomItems = Array.isArray(bomItems) ? bomItems : [];
 
+    const normalizedCategory = normalizeCategory(categoryName || categoryCode);
+    if (!normalizedCategory) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category is compulsory. Please select Fabrication & Laser cuts Parts, Bought Out Parts, or Machining Parts.'
+      });
+    }
+    const normalizedBelongsTo = normalizeBelongsTo(belongsTo);
+
     const item = await prisma.fgItemMaster.create({
       data: {
         name: cleanName,
         classification: resolvedClassification,
-        categoryCode: (categoryCode || '').trim(),
-        categoryName: (categoryName || '').trim(),
+        categoryCode: normalizedCategory,
+        categoryName: normalizedCategory,
+        belongsTo: normalizedBelongsTo,
         revision: cleanRevision,
         description: (description || '').trim(),
         make: (make || '').trim(),
@@ -216,6 +263,7 @@ export const updateFgItem = async (req, res, next) => {
       classification,
       categoryCode,
       categoryName,
+      belongsTo,
       revision,
       description,
       make,
@@ -341,8 +389,9 @@ export const updateFgItem = async (req, res, next) => {
       data: {
         name: cleanName,
         classification: resolvedClassification,
-        categoryCode: categoryCode !== undefined ? categoryCode.trim() : existing.categoryCode,
-        categoryName: categoryName !== undefined ? categoryName.trim() : existing.categoryName,
+        categoryCode: categoryCode !== undefined ? normalizeCategory(categoryCode) : existing.categoryCode,
+        categoryName: categoryName !== undefined ? normalizeCategory(categoryName) : existing.categoryName,
+        belongsTo: belongsTo !== undefined ? normalizeBelongsTo(belongsTo) : existing.belongsTo,
         revision: cleanRevision,
         description: description !== undefined ? description.trim() : existing.description,
         make: make !== undefined ? make.trim() : existing.make,
@@ -401,6 +450,7 @@ export const createFgRevision = async (req, res, next) => {
       classification,
       categoryCode,
       categoryName,
+      belongsTo,
       description,
       make,
       uom,
@@ -501,8 +551,9 @@ export const createFgRevision = async (req, res, next) => {
       data: {
         name: baseItem.name,
         classification: classification ? String(classification).toUpperCase().replace(/[-\s]/g, '_') : baseItem.classification,
-        categoryCode: categoryCode !== undefined ? String(categoryCode).trim() : baseItem.categoryCode,
-        categoryName: categoryName !== undefined ? String(categoryName).trim() : baseItem.categoryName,
+        categoryCode: categoryCode !== undefined ? normalizeCategory(categoryCode) : baseItem.categoryCode,
+        categoryName: categoryName !== undefined ? normalizeCategory(categoryName) : baseItem.categoryName,
+        belongsTo: belongsTo !== undefined ? normalizeBelongsTo(belongsTo) : (baseItem.belongsTo || []),
         revision: newRevision,
         description: description !== undefined ? String(description).trim() : baseItem.description,
         make: make !== undefined ? String(make).trim() : baseItem.make,
@@ -778,8 +829,9 @@ export const bulkImportFgItems = async (req, res, next) => {
         ? classification
         : 'COMPONENT';
 
-      const rowCategoryCode = String(row.categoryCode || row.category || '').trim();
-      const rowCategoryName = String(row.categoryName || row.category || '').trim();
+      const rowCategoryName = normalizeCategory(row.categoryName || row.category || row.categoryCode || '');
+      const rowCategoryCode = rowCategoryName;
+      const rowBelongsTo = normalizeBelongsTo(row.belongsTo || row['Belongs To'] || '');
       const rowDescription = String(row.description || '').trim();
       const rowMake = String(row.make || row.brand || row['Make / Brand'] || row['Make'] || '').trim();
       const rowUom = String(row.uom || 'Nos').trim();
@@ -792,6 +844,7 @@ export const bulkImportFgItems = async (req, res, next) => {
           id: inactiveRec.id,
           name: rawName,
           categoryName: rowCategoryName,
+          belongsTo: rowBelongsTo,
           data: {
             isActive: true,
             classification: validClass,
@@ -799,6 +852,7 @@ export const bulkImportFgItems = async (req, res, next) => {
             make: rowMake,
             categoryCode: rowCategoryCode,
             categoryName: rowCategoryName,
+            belongsTo: rowBelongsTo,
             uom: rowUom,
             hsnCode: rowHsnCode,
             updatedById: req.user?.id || null,
@@ -815,6 +869,7 @@ export const bulkImportFgItems = async (req, res, next) => {
         revision: rawRevision,
         categoryCode: rowCategoryCode,
         categoryName: rowCategoryName,
+        belongsTo: rowBelongsTo,
         description: rowDescription,
         make: rowMake,
         uom: rowUom,
@@ -828,19 +883,20 @@ export const bulkImportFgItems = async (req, res, next) => {
       });
     }
 
-    // Auto-create missing categories in design_category_masters (from both new and reactivated items)
-    const distinctCategories = Array.from(
+    // Auto-create missing Belongs To values in design_category_masters (from both new and reactivated items)
+    const distinctBelongsTo = Array.from(
       new Set(
         [...validToInsert, ...itemsToReactivate]
-          .map((it) => (it.categoryName || it.data?.categoryName)?.trim())
-          .filter((c) => Boolean(c) && c.length > 0)
+          .flatMap((it) => (Array.isArray(it.belongsTo) ? it.belongsTo : Array.isArray(it.data?.belongsTo) ? it.data.belongsTo : []))
+          .map((b) => String(b || '').trim())
+          .filter((b) => Boolean(b) && b.length > 0)
       )
     );
 
     let createdCategoriesCount = 0;
     const createdCategories = [];
 
-    if (distinctCategories.length > 0) {
+    if (distinctBelongsTo.length > 0) {
       const existingCategories = await prisma.designCategoryMaster.findMany({
         select: { name: true }
       });
@@ -848,11 +904,11 @@ export const bulkImportFgItems = async (req, res, next) => {
         existingCategories.map((c) => c.name.trim().toLowerCase())
       );
 
-      const newCategoriesToInsert = distinctCategories
+      const newCategoriesToInsert = distinctBelongsTo
         .filter((cat) => !existingCategorySet.has(cat.toLowerCase()))
         .map((cat) => ({
           name: cat,
-          description: 'Auto-created via FG item bulk import',
+          description: 'Auto-created via Component bulk import',
           isActive: true,
           createdById: req.user?.id || null,
           createdByName: actorName,

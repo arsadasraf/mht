@@ -142,34 +142,40 @@ export const checkItemPastTransactions = async (itemId, itemName) => {
     console.error('Error checking GRN transactions:', err);
   }
 
-  // 3. Store Allocations
+  // 3. Store Material Requests / Allocations
   try {
-    const allocs = await prisma.stockAllocation.findMany({
-      where: {
-        OR: [
-          { itemCode: { equals: cleanName, mode: 'insensitive' } },
-          { itemName: { equals: cleanName, mode: 'insensitive' } }
-        ]
-      },
-      select: { allocationNumber: true }
-    });
-    allocs.forEach((a) => details.allocations.push(a.allocationNumber));
+    if (prisma.storeMaterialRequest) {
+      const mrs = await prisma.storeMaterialRequest.findMany({
+        select: { mrNumber: true, items: true }
+      });
+      for (const mr of mrs) {
+        const items = Array.isArray(mr.items) ? mr.items : [];
+        const match = items.some((it) => {
+          const itId = String(it.itemId || it.id || '');
+          const itName = String(it.itemName || it.itemCode || it.name || '').trim().toLowerCase();
+          return (itemId && itId === itemId) || (cleanNameLower && itName === cleanNameLower);
+        });
+        if (match) details.allocations.push(mr.mrNumber);
+      }
+    }
   } catch (err) {
-    console.error('Error checking Stock Allocation transactions:', err);
+    console.error('Error checking Store Material Request transactions:', err);
   }
 
   // 4. QC Inspections
   try {
-    const inspections = await prisma.qcInspection.findMany({
-      where: {
-        OR: [
-          { itemCode: { equals: cleanName, mode: 'insensitive' } },
-          { itemName: { equals: cleanName, mode: 'insensitive' } }
-        ]
-      },
-      select: { inspectionNumber: true }
-    });
-    inspections.forEach((insp) => details.inspections.push(insp.inspectionNumber));
+    if (prisma.qcInspection) {
+      const inspections = await prisma.qcInspection.findMany({
+        where: {
+          OR: [
+            { itemCode: { equals: cleanName, mode: 'insensitive' } },
+            { itemName: { equals: cleanName, mode: 'insensitive' } }
+          ]
+        },
+        select: { inspectionNumber: true }
+      });
+      inspections.forEach((insp) => details.inspections.push(insp.inspectionNumber));
+    }
   } catch (err) {
     console.error('Error checking QC Inspection transactions:', err);
   }

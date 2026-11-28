@@ -232,20 +232,40 @@ export default function PurchaseOrdersTab() {
         const total = item.lineTotal?.baseAmountINR ?? item.lineTotal?.amount ?? qty * rate;
         const itemTax = item.taxRatePercent ?? item.taxRate ?? item.gstRate ?? gstRate;
         const codeStr = String(item.itemCode || '').trim();
-        const nameStr = String(item.itemName || item.name || codeStr || 'Item').trim();
+        let nameStr = String(item.itemName || item.name || codeStr || 'Item').trim();
         let revStr = String(item.revision || item.revisionNumber || '').trim();
         let cleanDesc = String(item.description || '').trim();
+
+        // Split concatenated "NAME — DESCRIPTION" if itemName had description appended
+        if (nameStr.includes(' — ')) {
+          const [leftPart, ...rightParts] = nameStr.split(' — ');
+          const extractedDesc = rightParts.join(' — ').trim();
+          const fullOriginalName = nameStr;
+          nameStr = leftPart.trim() || codeStr || nameStr;
+          if (!cleanDesc || cleanDesc.toLowerCase() === fullOriginalName.toLowerCase()) {
+            cleanDesc = extractedDesc;
+          }
+        }
 
         const revMatch = cleanDesc.match(/\[((?:Rev\.?\s*)?[\w.\-]+)\]/i);
         if (revMatch) {
           if (!revStr) revStr = revMatch[1].trim();
           cleanDesc = cleanDesc.replace(revMatch[0], '').trim();
         }
+        if (revStr && cleanDesc) {
+          cleanDesc = cleanDesc
+            .replace(new RegExp(`\\[\\s*${revStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\]`, 'ig'), '')
+            .trim();
+        }
         if (
           cleanDesc.toLowerCase() === nameStr.toLowerCase() ||
-          cleanDesc.toLowerCase() === codeStr.toLowerCase()
+          (codeStr && cleanDesc.toLowerCase() === codeStr.toLowerCase())
         ) {
           cleanDesc = '';
+        } else if (cleanDesc.toLowerCase().startsWith(`${nameStr.toLowerCase()} — `)) {
+          cleanDesc = cleanDesc.slice(nameStr.length + 3).trim();
+        } else if (cleanDesc.toLowerCase().startsWith(`${nameStr.toLowerCase()} - `)) {
+          cleanDesc = cleanDesc.slice(nameStr.length + 3).trim();
         }
 
         const revBadgeHtml = revStr

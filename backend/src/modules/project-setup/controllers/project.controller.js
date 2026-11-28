@@ -153,6 +153,7 @@ export const formatProject = (p, poDoc = null, bomDoc = null, rateLookupMap = nu
     projectId: p.workOrderNumber || p.projectId,
     workOrderNumber: p.workOrderNumber || p.projectId,
     productDescription: p.productDescription || '',
+    customerCode: poDoc?.customer?.customerCode || p.contractValue?.customerCode || '',
     deliveryCommitmentDate: p.deliveryCommitmentDate || null,
     costCenter: p.contractValue?.costCenter || 'Modification',
     techSpec: p.contractValue?.techSpec || 'NA',
@@ -341,7 +342,10 @@ export const getProjects = async (req, res, next) => {
       const pos = await prisma.customerPo
         .findMany({
           where: { id: { in: poIds } },
-          include: { items: { orderBy: { slNo: 'asc' } } }
+          include: {
+            items: { orderBy: { slNo: 'asc' } },
+            customer: { select: { customerCode: true } }
+          }
         })
         .catch(() => []);
       pos.forEach((po) => poMap.set(po.id, po));
@@ -386,7 +390,7 @@ export const getProjects = async (req, res, next) => {
     const rateLookupMap = new Map();
     if (bomMap.size > 0) {
       const [rmList, dmList, paList, poList, grnList] = await Promise.all([
-        prisma.rmItemMaster.findMany({ where: { isActive: true } }).catch(() => []),
+        Promise.resolve([]),
         prisma.designItemMaster.findMany({ where: { isActive: true } }).catch(() => []),
         prisma.vendorPriceAgreement.findMany({ where: { isActive: true }, orderBy: { isPreferred: 'desc' } }).catch(() => []),
         prisma.purchaseOrder.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }).catch(() => []),
@@ -1519,7 +1523,7 @@ export const getProjectCostingDashboard = async (req, res, next) => {
       prisma.purchaseOrder.findMany({ orderBy: { createdAt: 'desc' } }).catch(() => []),
       prisma.grnRecord.findMany({ orderBy: { receivedDate: 'desc' } }).catch(() => []),
       prisma.storeMaterialRequest.findMany({ orderBy: { createdAt: 'desc' } }).catch(() => []),
-      prisma.rmItemMaster.findMany({ where: { isActive: true } }).catch(() => []),
+      Promise.resolve([]),
       prisma.designItemMaster.findMany({ where: { isActive: true } }).catch(() => []),
       prisma.vendorPriceAgreement.findMany({ where: { isActive: true }, orderBy: { isPreferred: 'desc' } }).catch(() => [])
     ]);

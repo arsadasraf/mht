@@ -1,28 +1,76 @@
-model ServiceTicket {
-  id                String   @id @default(uuid()) @db.Uuid
-  ticketNumber      String   @unique
+model MachineWarranty {
+  id                String    @id @default(uuid()) @db.Uuid
+  warrantyNumber    String    @unique
   projectId         String
+  customerCode      String    @default("")
   customerName      String
-  serviceType       String   @default("WARRANTY_CLAIM") // COMMISSIONING, WARRANTY_CLAIM, PREVENTIVE_MAINTENANCE, SPARE_PARTS
-  title             String
-  description       String   @default("")
-  severity          String   @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
-  status            String   @default("OPEN") // OPEN, IN_PROGRESS, RESOLVED_CLOSED
-  warrantyStatus    String   @default("UNDER_WARRANTY")
-  fieldEngineerId   String?  @db.Uuid
-  fieldEngineerName String   @default("")
-  resolutionNotes   String   @default("")
-  resolvedAt        DateTime?
+  machineModel      String    @default("")
+  machineSerialNo   String    @default("")
+  machines          Json      @default("[]")
+  commissioningDate DateTime
+  warrantyMonths    Int       @default(12)
+  warrantyStartDate DateTime
+  warrantyEndDate   DateTime
+  coverageTerms     String    @default("")
+  amcStatus         String    @default("NONE") // NONE, ACTIVE, EXPIRED
+  notes             String    @default("")
 
   // Universal Action Tracking
-  createdById       String?  @db.Uuid
-  createdByName     String   @default("")
-  updatedById       String?  @db.Uuid
-  updatedByName     String   @default("")
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  createdById       String?   @db.Uuid
+  createdByName     String    @default("")
+  updatedById       String?   @db.Uuid
+  updatedByName     String    @default("")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   @@index([projectId])
-  @@map("after_sales_service_tickets")
+  @@index([warrantyEndDate])
+  @@map("after_sales_warranties")
 }
 
+model ServiceTicket {
+  id                String    @id @default(uuid()) @db.Uuid
+  ticketNumber      String    @unique
+  capaNumber        String?
+  projectId         String
+  customerCode      String    @default("")
+  customerName      String
+  machineModel      String    @default("")
+  machineSerialNo   String    @default("")
+  warrantyId        String?   @db.Uuid
+  serviceType       String    @default("WARRANTY_CLAIM") // COMMISSIONING, WARRANTY_CLAIM, PREVENTIVE_MAINTENANCE, SPARE_PARTS, BREAKDOWN
+  complaintCategory String    @default("MECHANICAL") // MECHANICAL, ELECTRICAL, AUTOMATION_PLC, SOFTWARE, SAFETY, DOCUMENTATION, OTHER
+  title             String
+  description       String    @default("")
+  severity          String    @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  status            String    @default("OPEN") // OPEN, IN_PROGRESS, RESOLVED_CLOSED
+  warrantyStatus    String    @default("UNDER_WARRANTY") // UNDER_WARRANTY, OUT_OF_WARRANTY, AMC_COVERED
+  fieldEngineerId   String?   @db.Uuid
+  fieldEngineerName String    @default("")
+  resolutionNotes   String    @default("")
+  resolvedAt        DateTime?
+
+  // Structured CAPA Fields (Additive & Safe)
+  reportedDate      DateTime?
+  containmentAction String    @default("")
+  rootCauseAnalysis String    @default("")
+  correctiveAction  String    @default("")
+  preventiveAction  String    @default("")
+  capaOwnerName     String    @default("")
+  targetClosureDate DateTime?
+  verificationNotes String    @default("")
+  capaStatus        String    @default("OPEN") // OPEN, RCA_IN_PROGRESS, ACTION_IMPLEMENTED, VERIFIED_CLOSED
+
+  // Universal Action Tracking
+  createdById       String?   @db.Uuid
+  createdByName     String    @default("")
+  updatedById       String?   @db.Uuid
+  updatedByName     String    @default("")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId])
+  @@index([capaNumber])
+  @@index([capaStatus])
+  @@map("after_sales_service_tickets")
+}

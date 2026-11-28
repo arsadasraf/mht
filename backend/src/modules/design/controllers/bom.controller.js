@@ -124,39 +124,7 @@ export const findMasterDrawing = async (identifier) => {
     };
   }
 
-  // 2. Check RmItemMaster (by id or by name)
-  const rm = await prisma.rmItemMaster.findFirst({
-    where: {
-      OR: [
-        { id: clean.length === 36 ? clean : undefined },
-        { name: { equals: clean, mode: 'insensitive' } }
-      ],
-      isActive: true
-    }
-  });
-
-  if (rm) {
-    return {
-      source: 'RM',
-      id: rm.id,
-      itemCode: rm.name,
-      itemName: rm.description ? `${rm.name} — ${rm.description}` : rm.name,
-      classification: 'COMPONENT',
-      itemType: 'RM',
-      category: rm.categoryName || 'Raw Material',
-      subAssemblyGroup: rm.categoryName || '',
-      revision: rm.revision || 'Rev 1.0',
-      description: rm.description || '',
-      uom: rm.uom || 'Kg',
-      baseUom: rm.uom || 'Kg',
-      hsnCode: rm.hsnCode || '7228',
-      drawingNumber: rm.name,
-      primaryPdfUrl: rm.pdfUrl || '',
-      primaryPhotoUrl: rm.photoUrl || '',
-      bomItems: [],
-      standardRateINR: rm.standardRateINR || 0
-    };
-  }
+  // 2. Legacy DesignItemMaster fallback (RmItemMaster has been removed)
 
   // 3. Check DesignItemMaster
   const dm = await prisma.designItemMaster.findFirst({

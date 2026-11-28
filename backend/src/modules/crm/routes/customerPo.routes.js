@@ -8,7 +8,11 @@ import {
   generateOrderAcceptance,
   deleteCustomerPo,
   convertCustomerPoToProject,
-  exportCustomerPosExcel
+  exportCustomerPosExcel,
+  getCustomerPoPayments,
+  addCustomerPoPayment,
+  updateCustomerPoPayment,
+  deleteCustomerPoPayment
 } from '../controllers/customerPo.controller.js';
 import { authenticate } from '../../../middleware/auth.middleware.js';
 import { validateRequest } from '../../../middleware/validate.middleware.js';
@@ -31,5 +35,11 @@ router.post('/:id/generate-oa', generateOrderAcceptance);
 router.post('/:id/order-acceptance', validateRequest(updateOrderAcceptanceStatusSchema), updateOrderAcceptanceStatus);
 router.delete('/:id', deleteCustomerPo);
 router.post('/:id/convert-project', convertCustomerPoToProject);
+
+// Finance & Payment / Advance Transactions
+router.get('/:id/payments', getCustomerPoPayments);
+router.post('/:id/payments', addCustomerPoPayment);
+router.put('/:id/payments/:paymentId', updateCustomerPoPayment);
+router.delete('/:id/payments/:paymentId', deleteCustomerPoPayment);
 
 export default router;

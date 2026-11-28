@@ -422,6 +422,7 @@ export const addSubStageToMilestone = async (req, res, next) => {
     const { id } = req.params;
     const {
       title,
+      name,
       subStageCode,
       departmentModule,
       productionLine,
@@ -437,27 +438,29 @@ export const addSubStageToMilestone = async (req, res, next) => {
       projectId: reqProjectId
     } = req.body;
 
-    if (!title) {
+    const resolvedTitle = String(title || name || '').trim();
+    if (!resolvedTitle) {
       return res.status(400).json({ success: false, message: 'Sub-stage title is required.' });
     }
 
+    const UUID_CHECK = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let milestone = null;
-    if (!id.startsWith('auto-')) {
+    if (id && UUID_CHECK.test(String(id))) {
       milestone = await prisma.milestone.findUnique({
         where: { id },
         include: { subStages: true }
       });
     }
 
-    // If milestone ID is synthetic (e.g. auto-production-<projectId>) or not found, auto-find or create the department milestone!
-    if (!milestone && (id.startsWith('auto-') || reqProjectId)) {
-      const targetProjId = (reqProjectId || id.replace(/^auto-[a-z0-9_-]+-/, '')).toUpperCase().trim();
+    // If milestone ID is synthetic (e.g. auto-design-<projectId>) or not a valid UUID, auto-find or create the department milestone!
+    if (!milestone && ((id && String(id).startsWith('auto-')) || reqProjectId)) {
+      const targetProjId = (reqProjectId || String(id || '').replace(/^auto-[a-z0-9_-]+-/, '')).toUpperCase().trim();
       const proj = await prisma.project.findFirst({
         where: { OR: [{ projectId: targetProjId }, { workOrderNumber: targetProjId }] }
       });
 
       if (proj) {
-        const deptMod = String(departmentModule || 'production').toLowerCase();
+        const deptMod = String(departmentModule || 'design').toLowerCase();
         milestone = await prisma.milestone.findFirst({
           where: {
             projectId: proj.projectId,
@@ -472,7 +475,9 @@ export const addSubStageToMilestone = async (req, res, next) => {
 
         if (!milestone) {
           const defaultStageTitle =
-            deptMod === 'purchase'
+            deptMod === 'design'
+              ? 'Design & Engineering'
+              : deptMod === 'purchase'
               ? 'Purchase & Sourcing'
               : deptMod === 'production'
               ? 'Production & Assembly'
@@ -487,7 +492,14 @@ export const addSubStageToMilestone = async (req, res, next) => {
               stageCode: deptMod.toUpperCase(),
               departmentModule: deptMod,
               order: count + 1,
-              leadRole: deptMod === 'purchase' ? 'Purchase Manager' : deptMod === 'production' ? 'Production Manager' : 'Project Manager',
+              leadRole:
+                deptMod === 'design'
+                  ? 'Design Lead'
+                  : deptMod === 'purchase'
+                  ? 'Purchase Manager'
+                  : deptMod === 'production'
+                  ? 'Production Manager'
+                  : 'Project Manager',
               weightPercent: 15,
               baselineDate: new Date(),
               projectedDate: proj.deliveryCommitmentDate ? new Date(proj.deliveryCommitmentDate) : new Date(Date.now() + 14 * 86400000),
@@ -506,7 +518,7 @@ export const addSubStageToMilestone = async (req, res, next) => {
     }
 
     const actorName = getActorName(req.user);
-    const normalizedCode = (subStageCode || title)
+    const normalizedCode = (subStageCode || resolvedTitle)
       .toUpperCase()
       .trim()
       .replace(/[^A-Z0-9_-]+/g, '_');
@@ -517,6 +529,23 @@ export const addSubStageToMilestone = async (req, res, next) => {
       ? String(productionLine).toUpperCase().trim()
       : 'MECHANICAL';
 
+    const resolvedAssigneeId = assignedToUserId || assignedUserId || null;
+    let resolvedAssigneeName = assignedToUserName || assignedUserName || '';
+    let resolvedAssigneeEmail = assignedToUserEmail || '';
+
+    if (resolvedAssigneeId && UUID_CHECK.test(String(resolvedAssigneeId)) && !resolvedAssigneeName) {
+      const assigneeUser = await prisma.user
+        .findUnique({
+          where: { id: String(resolvedAssigneeId) },
+          select: { firstName: true, lastName: true, email: true }
+        })
+        .catch(() => null);
+      if (assigneeUser) {
+        resolvedAssigneeName = `${assigneeUser.firstName || ''} ${assigneeUser.lastName || ''}`.trim() || assigneeUser.email || '';
+        resolvedAssigneeEmail = resolvedAssigneeEmail || assigneeUser.email || '';
+      }
+    }
+
     await prisma.projectSubStage.create({
       data: {
         milestoneId: milestone.id,
@@ -524,11 +553,11 @@ export const addSubStageToMilestone = async (req, res, next) => {
         departmentModule: departmentModule || milestone.departmentModule || 'design',
         productionLine: normalizedLine,
         subStageCode: normalizedCode,
-        title: title.trim(),
+        title: resolvedTitle,
         order: (milestone.subStages?.length || 0) + 1,
-        assignedToUserId: assignedToUserId || assignedUserId || null,
-        assignedToUserName: assignedToUserName || assignedUserName || '',
-        assignedToUserEmail: assignedToUserEmail || '',
+        assignedToUserId: resolvedAssigneeId,
+        assignedToUserName: resolvedAssigneeName,
+        assignedToUserEmail: resolvedAssigneeEmail,
         baselineStartDate: baselineStartDate ? new Date(baselineStartDate) : new Date(),
         targetEndDate: targetEndDate ? new Date(targetEndDate) : milestone.projectedDate,
         estimatedHours: estimatedHours !== undefined ? Number(estimatedHours) || 16 : 16,
@@ -570,7 +599,9 @@ export const updateSubStage = async (req, res, next) => {
       status,
       productionLine,
       assignedToUserId,
+      assignedUserId,
       assignedToUserName,
+      assignedUserName,
       assignedToUserEmail,
       baselineStartDate,
       targetEndDate,
@@ -584,6 +615,45 @@ export const updateSubStage = async (req, res, next) => {
     const existing = await prisma.projectSubStage.findUnique({ where: { id: subStageId } });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Sub-stage not found.' });
+    }
+
+    const UUID_CHECK = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const hasAssigneeChange = assignedToUserId !== undefined || assignedUserId !== undefined;
+    const nextAssigneeId = hasAssigneeChange
+      ? (assignedToUserId !== undefined ? assignedToUserId : assignedUserId) || null
+      : existing.assignedToUserId;
+    let nextAssigneeName =
+      assignedToUserName !== undefined
+        ? assignedToUserName
+        : assignedUserName !== undefined
+        ? assignedUserName
+        : existing.assignedToUserName;
+    let nextAssigneeEmail =
+      assignedToUserEmail !== undefined ? assignedToUserEmail : existing.assignedToUserEmail;
+
+    if (hasAssigneeChange) {
+      if (!nextAssigneeId) {
+        nextAssigneeName = '';
+        nextAssigneeEmail = '';
+      } else if (
+        UUID_CHECK.test(String(nextAssigneeId)) &&
+        assignedToUserName === undefined &&
+        assignedUserName === undefined
+      ) {
+        const assigneeUser = await prisma.user
+          .findUnique({
+            where: { id: String(nextAssigneeId) },
+            select: { firstName: true, lastName: true, email: true }
+          })
+          .catch(() => null);
+        if (assigneeUser) {
+          nextAssigneeName =
+            `${assigneeUser.firstName || ''} ${assigneeUser.lastName || ''}`.trim() ||
+            assigneeUser.email ||
+            '';
+          nextAssigneeEmail = assigneeUser.email || '';
+        }
+      }
     }
 
     const actorName = getActorName(req.user);
@@ -623,12 +693,12 @@ export const updateSubStage = async (req, res, next) => {
           : {}),
         completionPercent: computedPercent,
         actualCompletionDate: isCompleted ? (existing.actualCompletionDate || new Date()) : null,
-        assignedToUserId: assignedToUserId !== undefined ? assignedToUserId || null : existing.assignedToUserId,
-        assignedToUserName: assignedToUserName !== undefined ? assignedToUserName : existing.assignedToUserName,
-        assignedToUserEmail: assignedToUserEmail !== undefined ? assignedToUserEmail : existing.assignedToUserEmail,
+        assignedToUserId: nextAssigneeId,
+        assignedToUserName: nextAssigneeName,
+        assignedToUserEmail: nextAssigneeEmail,
         baselineStartDate: baselineStartDate ? new Date(baselineStartDate) : existing.baselineStartDate,
         targetEndDate: targetEndDate ? new Date(targetEndDate) : existing.targetEndDate,
-        priority: priority !== undefined ? priority : existing.priority,
+        priority: priority !== undefined ? String(priority).toUpperCase() : existing.priority,
         estimatedHours: estimatedHours !== undefined ? Number(estimatedHours) : existing.estimatedHours,
         actualHours: actualHours !== undefined ? Number(actualHours) : existing.actualHours,
         remarks: currentRemarks,

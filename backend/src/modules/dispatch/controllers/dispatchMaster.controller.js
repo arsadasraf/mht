@@ -1,6 +1,10 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import {
+  generateInspectionReportWorkbook,
+  generatePackingListWorkbook
+} from '../utils/dispatchExcel.service.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -374,6 +378,402 @@ export const deleteDispatchSubStage = async (req, res, next) => {
       success: true,
       message: `All set! Inspection Sub-stage "${existing.subStageName}" (${existing.subStageCode}) deleted.`
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ----------------------------------------------------
+// DISPATCH PACKING LISTS (DispatchPackingList)
+// ----------------------------------------------------
+
+export const getPackingLists = async (req, res, next) => {
+  try {
+    const { projectId } = req.query;
+    const where = {};
+    if (projectId) where.projectId = String(projectId).trim().toUpperCase();
+
+    const list = await prisma.dispatchPackingList.findMany({
+      where,
+      orderBy: { createdAt: 'desc' }
+    });
+
+    res.status(200).json({
+      success: true,
+      count: list.length,
+      packingLists: list.map((p) => ({ ...p, _id: p.id }))
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const savePackingList = async (req, res, next) => {
+  try {
+    const actorName = getActorName(req.user);
+    const {
+      id,
+      projectId,
+      customerCode = '',
+      customerName = '',
+      machineModel = '',
+      dispatchDate = new Date().toISOString().split('T')[0],
+      vehicleNumber = '',
+      transporterName = '',
+      items = [],
+      notes = ''
+    } = req.body;
+
+    const cleanProjectId = String(projectId || '').trim().toUpperCase();
+    if (!cleanProjectId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Work Order reference is required to generate a Packing List.'
+      });
+    }
+
+    const cleanItems = Array.isArray(items)
+      ? items.map((it, idx) => ({
+          boxNo: String(it?.boxNo || `BOX-${idx + 1}`).trim(),
+          description: String(it?.description || '').trim(),
+          partSerialNo: String(it?.partSerialNo || '').trim(),
+          qty: Math.max(1, Number(it?.qty) || 1),
+          uom: String(it?.uom || 'Nos').trim(),
+          netWeightKg: Math.max(0, Number(it?.netWeightKg) || 0),
+          grossWeightKg: Math.max(0, Number(it?.grossWeightKg) || 0),
+          dimensions: String(it?.dimensions || '').trim(),
+          remarks: String(it?.remarks || '').trim()
+        }))
+      : [];
+
+    const totalPackages = Math.max(1, new Set(cleanItems.map((i) => i.boxNo).filter(Boolean)).size || cleanItems.length || 1);
+    const totalNetWeightKg = Math.round(cleanItems.reduce((s, i) => s + i.netWeightKg, 0) * 100) / 100;
+    const totalGrossWeightKg = Math.round(cleanItems.reduce((s, i) => s + i.grossWeightKg, 0) * 100) / 100;
+
+    let saved;
+    if (id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id))) {
+      saved = await prisma.dispatchPackingList.update({
+        where: { id: String(id) },
+        data: {
+          customerCode: String(customerCode).trim().toUpperCase(),
+          customerName: String(customerName).trim(),
+          machineModel: String(machineModel).trim(),
+          dispatchDate: String(dispatchDate).trim(),
+          vehicleNumber: String(vehicleNumber).trim().toUpperCase(),
+          transporterName: String(transporterName).trim(),
+          totalPackages,
+          totalNetWeightKg,
+          totalGrossWeightKg,
+          items: cleanItems,
+          notes: String(notes || '').trim(),
+          updatedById: req.user?.id || null,
+          updatedByName: actorName
+        }
+      });
+    } else {
+      const packingListNumber = await generateUniqueSequenceCode({
+        model: 'dispatchPackingList',
+        field: 'packingListNumber',
+        prefix: `PL-${new Date().getFullYear()}-`,
+        startSeq: 1,
+        padLength: 4
+      });
+
+      saved = await prisma.dispatchPackingList.create({
+        data: {
+          packingListNumber,
+          projectId: cleanProjectId,
+          customerCode: String(customerCode).trim().toUpperCase(),
+          customerName: String(customerName).trim(),
+          machineModel: String(machineModel).trim(),
+          dispatchDate: String(dispatchDate).trim(),
+          vehicleNumber: String(vehicleNumber).trim().toUpperCase(),
+          transporterName: String(transporterName).trim(),
+          totalPackages,
+          totalNetWeightKg,
+          totalGrossWeightKg,
+          items: cleanItems,
+          notes: String(notes || '').trim(),
+          createdById: req.user?.id || null,
+          createdByName: actorName,
+          updatedById: req.user?.id || null,
+          updatedByName: actorName
+        }
+      });
+    }
+
+    res.status(id ? 200 : 201).json({
+      success: true,
+      message: `All set! Packing List ${saved.packingListNumber} saved for ${cleanProjectId}.`,
+      packingList: { ...saved, _id: saved.id }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ----------------------------------------------------
+// DISPATCH COMPANY INFO MASTER (Zero Auto-Seeding)
+// ----------------------------------------------------
+
+const DISPATCH_COMPANY_CONFIG_KEY = 'DISPATCH_COMPANY_INFO';
+
+const normalizeCompanyInfo = (raw = {}) => ({
+  companyName: raw.companyName || raw.legalEntityName || '',
+  tagline: raw.tagline || '',
+  logoPlateUrl: raw.logoPlateUrl || raw.logoUrl || '/branding/mh_logo_plate.png',
+  logoIconUrl: raw.logoIconUrl || raw.iconUrl || '/branding/mh_icon.png',
+  worksAddress: raw.worksAddress || raw.registeredOffice || '',
+  phone: raw.phone || '',
+  email: raw.email || raw.billingEmail || '',
+  website: raw.website || '',
+  gstin: raw.gstin || '',
+  pan: raw.pan || '',
+  cin: raw.cin || '',
+  bankName: raw.bankName || '',
+  bankBranch: raw.bankBranch || '',
+  accountNumber: raw.accountNumber || '',
+  ifscCode: raw.ifscCode || '',
+  swiftCode: raw.swiftCode || '',
+  authorizedSignatory: raw.authorizedSignatory || '',
+  signatoryDesignation: raw.signatoryDesignation || '',
+  signatoryPhone: raw.signatoryPhone || '',
+  dispatchTerms: Array.isArray(raw.dispatchTerms)
+    ? raw.dispatchTerms
+    : typeof raw.dispatchTerms === 'string' && raw.dispatchTerms.trim()
+    ? raw.dispatchTerms.split('\n').map((s) => s.trim()).filter(Boolean)
+    : []
+});
+
+/**
+ * Resolves Company Info read-only:
+ * 1) Dispatch Master Config (if explicitly saved by user)
+ * 2) CRM Master Config (read-only fallback)
+ * 3) Store Config (read-only fallback)
+ * Strictly never auto-inserts or seeds any database record.
+ */
+export const resolveDispatchCompanyInfo = async () => {
+  const dispatchCfg = await prisma.dispatchConfig.findUnique({
+    where: { configKey: DISPATCH_COMPANY_CONFIG_KEY }
+  });
+  if (dispatchCfg && dispatchCfg.companyInfo && typeof dispatchCfg.companyInfo === 'object') {
+    const info = normalizeCompanyInfo(dispatchCfg.companyInfo);
+    if (info.companyName || info.worksAddress || info.gstin || info.logoPlateUrl) {
+      return {
+        companyInfo: info,
+        source: 'dispatch',
+        updatedAt: dispatchCfg.updatedAt,
+        updatedByName: dispatchCfg.updatedByName || ''
+      };
+    }
+  }
+
+  // Read-only fallback from CRM Master Config
+  try {
+    const crmCfg = await prisma.crmMasterConfig.findFirst({ orderBy: { updatedAt: 'desc' } });
+    if (crmCfg && crmCfg.companyBillingInfo && typeof crmCfg.companyBillingInfo === 'object') {
+      return {
+        companyInfo: normalizeCompanyInfo(crmCfg.companyBillingInfo),
+        source: 'crm',
+        updatedAt: crmCfg.updatedAt,
+        updatedByName: crmCfg.updatedByName || ''
+      };
+    }
+  } catch {
+    // Ignore if CRM config model is unavailable
+  }
+
+  // Read-only fallback from Store Config
+  try {
+    const storeCfg = await prisma.storeConfig.findUnique({ where: { configKey: 'GLOBAL_STORE_CONFIG' } });
+    if (storeCfg && storeCfg.companyProfile && typeof storeCfg.companyProfile === 'object') {
+      return {
+        companyInfo: normalizeCompanyInfo(storeCfg.companyProfile),
+        source: 'store',
+        updatedAt: storeCfg.updatedAt,
+        updatedByName: storeCfg.updatedByName || ''
+      };
+    }
+  } catch {
+    // Ignore if Store config model is unavailable
+  }
+
+  return {
+    companyInfo: normalizeCompanyInfo({}),
+    source: 'empty',
+    updatedAt: null,
+    updatedByName: ''
+  };
+};
+
+export const getDispatchCompanyInfo = async (req, res, next) => {
+  try {
+    const resolved = await resolveDispatchCompanyInfo();
+    res.status(200).json({
+      success: true,
+      ...resolved
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateDispatchCompanyInfo = async (req, res, next) => {
+  try {
+    const actorName = getActorName(req.user);
+    const incoming = req.body.companyInfo || req.body || {};
+    const companyInfo = normalizeCompanyInfo(incoming);
+
+    const existing = await prisma.dispatchConfig.findUnique({
+      where: { configKey: DISPATCH_COMPANY_CONFIG_KEY }
+    });
+
+    const saved = existing
+      ? await prisma.dispatchConfig.update({
+          where: { configKey: DISPATCH_COMPANY_CONFIG_KEY },
+          data: {
+            companyInfo,
+            updatedById: req.user?.id || null,
+            updatedByName: actorName
+          }
+        })
+      : await prisma.dispatchConfig.create({
+          data: {
+            configKey: DISPATCH_COMPANY_CONFIG_KEY,
+            companyInfo,
+            createdById: req.user?.id || null,
+            createdByName: actorName,
+            updatedById: req.user?.id || null,
+            updatedByName: actorName
+          }
+        });
+
+    await logAuditEvent({
+      userId: req.user?.id,
+      action: 'UPDATE_DISPATCH_COMPANY_INFO',
+      entity: 'DispatchConfig',
+      entityId: saved.id,
+      details: { companyName: companyInfo.companyName }
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'All set! Dispatch Company Info saved successfully.',
+      companyInfo,
+      source: 'dispatch',
+      updatedAt: saved.updatedAt,
+      updatedByName: saved.updatedByName
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ----------------------------------------------------
+// BRANDED EXCELJS DOWNLOADS (INSPECTION & PACKING LIST)
+// ----------------------------------------------------
+
+export const downloadInspectionReportExcel = async (req, res, next) => {
+  try {
+    const rawId = String(req.params.projectId || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ success: false, message: 'Work Order or Project ID is required.' });
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const project = await prisma.project.findFirst({
+      where: isUuid
+        ? { id: rawId }
+        : {
+            OR: [{ projectId: rawId }, { workOrderNumber: rawId }]
+          },
+      include: {
+        milestones: {
+          include: {
+            subStages: {
+              orderBy: [{ order: 'asc' }, { createdAt: 'asc' }]
+            }
+          },
+          orderBy: { order: 'asc' }
+        }
+      }
+    });
+
+    if (!project) {
+      return res.status(404).json({ success: false, message: 'We could not find that Work Order.' });
+    }
+
+    // Resolve customerCode from Customer Master if available
+    let customerCode = '';
+    if (project.customerName) {
+      const cust = await prisma.customer.findFirst({
+        where: { companyName: { equals: project.customerName, mode: 'insensitive' } },
+        select: { customerCode: true }
+      });
+      customerCode = cust?.customerCode || '';
+    }
+
+    const milestones = project.milestones || [];
+    const dispatchMilestone =
+      milestones.find(
+        (m) =>
+          m.departmentModule?.toLowerCase() === 'dispatch' ||
+          m.stage?.toLowerCase().includes('dispatch') ||
+          m.stage?.toLowerCase().includes('trial') ||
+          m.title?.toLowerCase().includes('dispatch')
+      ) || milestones[0];
+
+    const subStages = dispatchMilestone?.subStages || [];
+    const { companyInfo } = await resolveDispatchCompanyInfo();
+
+    const buffer = await generateInspectionReportWorkbook({
+      project: {
+        ...project,
+        projectCode: project.projectId,
+        customerCode
+      },
+      subStages,
+      companyInfo
+    });
+
+    const safeWo = String(project.workOrderNumber || project.projectId || 'WO').replace(/[^A-Za-z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Inspection_Report_${safeWo}.xlsx"`);
+    return res.send(Buffer.from(buffer));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const downloadPackingListExcel = async (req, res, next) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ success: false, message: 'Packing List ID is required.' });
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const packingList = await prisma.dispatchPackingList.findFirst({
+      where: isUuid
+        ? { id: rawId }
+        : {
+            OR: [{ packingListNumber: rawId }, { projectId: rawId }]
+          },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    if (!packingList) {
+      return res.status(404).json({ success: false, message: 'We could not find that Packing List.' });
+    }
+
+    const { companyInfo } = await resolveDispatchCompanyInfo();
+    const buffer = await generatePackingListWorkbook({ packingList, companyInfo });
+
+    const safeWo = String(packingList.projectId || 'WO').replace(/[^A-Za-z0-9_-]/g, '_');
+    const safePl = String(packingList.packingListNumber || 'PL').replace(/[^A-Za-z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Packing_List_${safeWo}_${safePl}.xlsx"`);
+    return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);
   }

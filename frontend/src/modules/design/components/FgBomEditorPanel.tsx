@@ -39,6 +39,9 @@ interface BomRowItemPickerProps {
   itemType: 'RM-BO' | 'FG';
   value: string;
   options: CatalogOption[];
+  currentLineNumber: number;
+  attachedLineNumbersByKey: Map<string, number[]>;
+  isDuplicateRow?: boolean;
   onSelect: (opt: CatalogOption) => void;
 }
 
@@ -48,6 +51,9 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
   itemType,
   value,
   options,
+  currentLineNumber,
+  attachedLineNumbersByKey,
+  isDuplicateRow = false,
   onSelect
 }: BomRowItemPickerProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -96,7 +102,9 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
           setIsOpen((prev) => !prev);
         }}
         className={`w-full px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 transition-all cursor-pointer ${
-          value
+          isDuplicateRow
+            ? 'bg-red-50 border-red-400 text-red-900 font-bold'
+            : value
             ? 'bg-white border-slate-200 hover:border-orange-400 text-slate-900 font-bold'
             : 'bg-white border-amber-300 hover:border-orange-400 text-slate-400 font-semibold'
         }`}
@@ -104,10 +112,7 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
         <span className="truncate flex-1">
           {selectedOption
             ? `${selectedOption.name}${selectedOption.badge ? ` (${selectedOption.badge})` : ''}`
-            : value ||
-              (itemType === 'FG'
-                ? 'Search & select Design Drawing...'
-                : 'Search & select RM & BO Item...')}
+            : value || 'Search & select Component...'}
         </span>
         <ChevronDown
           size={14}
@@ -116,21 +121,17 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 top-full mt-1.5 w-full min-w-[280px] bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden">
-          <div className="p-2 border-b border-slate-100 bg-slate-50/70">
+        <div className="absolute left-0 top-full mt-1.5 w-full min-w-[300px] bg-white rounded-2xl shadow-2xl border-2 border-orange-300 ring-4 ring-orange-500/10 z-50 overflow-hidden">
+          <div className="p-2.5 border-b border-orange-200/80 bg-orange-50/70">
             <div className="relative">
-              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-orange-500" />
               <input
                 ref={inputRef}
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={
-                  itemType === 'FG'
-                    ? 'Search code, description, revision...'
-                    : 'Search name, make, category, uom...'
-                }
-                className="w-full pl-8 pr-7 py-1.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
+                placeholder="Search part number, description, revision, category..."
+                className="w-full pl-8 pr-7 py-2 bg-white border border-orange-300 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 focus:outline-none shadow-2xs"
               />
               {query && (
                 <button
@@ -144,40 +145,56 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
             </div>
           </div>
 
-          <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/80 bg-white">
             {filtered.items.length === 0 ? (
-              <div className="py-6 px-3 text-center text-xs text-slate-400">
-                No matching {itemType === 'FG' ? 'Design Drawings' : 'RM-BO items'} found.
+              <div className="py-6 px-3 text-center text-xs text-slate-500 font-medium">
+                No matching Components found.
               </div>
             ) : (
               filtered.items.map((opt) => {
                 const isSelected = opt.name === value;
+                const optKey = opt.name.trim().toLowerCase().replace(/\s+/g, ' ');
+                const existingLines = (attachedLineNumbersByKey.get(optKey) || []).filter(
+                  (ln) => ln !== currentLineNumber
+                );
+                const isAlreadyAttached = existingLines.length > 0;
                 return (
                   <button
                     key={opt.id || opt.name}
                     type="button"
+                    disabled={isAlreadyAttached}
                     onClick={() => {
+                      if (isAlreadyAttached) return;
                       onSelect(opt);
                       setIsOpen(false);
                     }}
-                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
-                      isSelected ? 'bg-orange-50/80' : 'hover:bg-slate-50'
+                    className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 text-xs transition-all ${
+                      isAlreadyAttached
+                        ? 'bg-red-50/70 border-l-4 border-l-red-400 opacity-80 cursor-not-allowed'
+                        : isSelected
+                        ? 'bg-orange-100/90 border-l-4 border-l-orange-500 cursor-pointer'
+                        : 'hover:bg-orange-50 hover:border-l-4 hover:border-l-orange-400 cursor-pointer'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-bold text-slate-900 truncate">{opt.name}</span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono font-extrabold text-slate-900 truncate">{opt.name}</span>
                         {opt.badge && (
-                          <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 shrink-0">
                             {opt.badge}
+                          </span>
+                        )}
+                        {isAlreadyAttached && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-700 border border-red-200 shrink-0">
+                            Already on Line #{existingLines.join(', #')}
                           </span>
                         )}
                       </div>
                       {opt.subLabel && (
-                        <div className="text-[11px] text-slate-500 truncate mt-0.5">{opt.subLabel}</div>
+                        <div className="text-[11px] text-slate-600 font-medium truncate mt-0.5">{opt.subLabel}</div>
                       )}
                     </div>
-                    {isSelected && <Check size={14} className="text-orange-600 shrink-0" />}
+                    {isSelected && !isAlreadyAttached && <Check size={15} className="text-orange-600 shrink-0" />}
                   </button>
                 );
               })
@@ -198,7 +215,7 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
 interface FgBomEditorPanelProps {
   parentDrawingName: string;
   bomItems: BomLineItem[];
-  rmItems: any[];
+  rmItems?: any[];
   fgItems: any[];
   onAddBomItem: () => void;
   onRemoveBomItem: (index: number) => void;
@@ -250,7 +267,7 @@ const parseBulkPasteText = (raw: string): Array<{ rawToken: string; code: string
 const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
   parentDrawingName,
   bomItems,
-  rmItems,
+  rmItems = [],
   fgItems,
   onAddBomItem,
   onRemoveBomItem,
@@ -287,44 +304,41 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
       });
   }, [fgItems, parentDrawingName]);
 
-  // Pre-index RM & BO items once
-  const indexedRm = useMemo<CatalogOption[]>(() => {
-    return rmItems.map((r: any) => {
-      const name = String(r.name || '').trim();
-      const make = String(r.make || '').trim();
-      const desc = String(r.description || '').trim();
-      const cat = String(r.categoryName || r.categoryCode || '').trim();
-      const uom = String(r.uom || 'Nos').trim();
-      return {
-        id: String(r.id || r._id || name),
-        itemType: 'RM-BO' as const,
-        name,
-        uom,
-        description: desc,
-        subLabel: [make, desc, cat].filter(Boolean).join(' • '),
-        badge: uom,
-        searchStr: `${name} ${make} ${desc} ${cat} ${uom}`.toLowerCase()
-      };
-    });
-  }, [rmItems]);
-
-  // O(1) Lookup Maps for Bulk Paste (Design Drawings prioritized first, then RM-BO)
+  // O(1) Lookup Map for Bulk Paste (Design & Drawing Components only)
   const exactLookupMap = useMemo(() => {
     const map = new Map<string, CatalogOption>();
-    // Insert RM first so Design Drawings overwrite on exact collision (Design Drawing priority)
-    indexedRm.forEach((opt) => map.set(normalizeKey(opt.name), opt));
     indexedFg.forEach((opt) => map.set(normalizeKey(opt.name), opt));
     return map;
-  }, [indexedFg, indexedRm]);
+  }, [indexedFg]);
 
-  // Existing BOM index lookup by normalized name
-  const existingBomIndexMap = useMemo(() => {
-    const map = new Map<string, number>();
+  // Existing BOM index lookup by normalized name + full line-number map for duplicate detection
+  const { existingBomIndexMap, attachedLineNumbersByKey, duplicateEntries } = useMemo(() => {
+    const firstIdxMap = new Map<string, number>();
+    const lineNumsMap = new Map<string, number[]>();
+    const displayNameMap = new Map<string, string>();
+
     bomItems.forEach((line, idx) => {
       const k = normalizeKey(line.itemName || '');
-      if (k && !map.has(k)) map.set(k, idx);
+      if (!k) return;
+      if (!firstIdxMap.has(k)) firstIdxMap.set(k, idx);
+      if (!displayNameMap.has(k)) displayNameMap.set(k, line.itemName);
+      const arr = lineNumsMap.get(k) || [];
+      arr.push(idx + 1);
+      lineNumsMap.set(k, arr);
     });
-    return map;
+
+    const dupes: Array<{ name: string; lines: number[] }> = [];
+    lineNumsMap.forEach((lines, key) => {
+      if (lines.length > 1) {
+        dupes.push({ name: displayNameMap.get(key) || key, lines });
+      }
+    });
+
+    return {
+      existingBomIndexMap: firstIdxMap,
+      attachedLineNumbersByKey: lineNumsMap,
+      duplicateEntries: dupes
+    };
   }, [bomItems]);
 
   // Live Bulk Paste Matching Preview
@@ -347,15 +361,10 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
 
       let opt = exactLookupMap.get(norm) || null;
       if (!opt) {
-        // Fallback: unambiguous substring match (check Design Drawings first, then RM-BO)
+        // Fallback: unambiguous substring match in Design & Drawing Components
         const fgHits = indexedFg.filter((o) => o.name.toLowerCase().includes(norm));
         if (fgHits.length === 1) {
           opt = fgHits[0];
-        } else {
-          const rmHits = indexedRm.filter((o) => o.name.toLowerCase().includes(norm));
-          if (rmHits.length === 1) {
-            opt = rmHits[0];
-          }
         }
       }
 
@@ -386,7 +395,7 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
     const actionableCount = newMatches.length + (incrementDuplicates ? existingMatches.length : 0);
 
     return { matched, newMatches, existingMatches, notFound, actionableCount };
-  }, [bulkText, exactLookupMap, indexedFg, indexedRm, existingBomIndexMap, incrementDuplicates]);
+  }, [bulkText, exactLookupMap, indexedFg, existingBomIndexMap, incrementDuplicates]);
 
   const handleApplyBulkPaste = () => {
     if (bulkMatchResult.actionableCount === 0) return;
@@ -625,6 +634,24 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
         </div>
       )}
 
+      {/* Duplicate BOM Component Warning Banner */}
+      {duplicateEntries.length > 0 && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-800 text-xs space-y-1">
+          <div className="flex items-center gap-1.5 font-extrabold text-red-700">
+            <AlertCircle size={14} className="shrink-0" />
+            <span>Duplicate BOM Components Detected — Please remove duplicates before saving:</span>
+          </div>
+          <ul className="list-disc list-inside text-[11px] font-semibold space-y-0.5 pl-1">
+            {duplicateEntries.map((d) => (
+              <li key={d.name}>
+                <span className="font-mono font-bold">{d.name}</span> is attached on Lines{' '}
+                <span className="font-mono font-bold">#{d.lines.join(', #')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* BOM Items List */}
       {bomItems.length === 0 ? (
         <div className="py-10 px-4 rounded-xl border-2 border-dashed border-slate-200 text-center">
@@ -658,57 +685,41 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
       ) : (
         <div className="space-y-2.5">
           {visibleBomRows.map(({ line, originalIndex }) => {
-            const isRmBo = line.itemType === 'RM-BO';
+            const lineNum = originalIndex + 1;
+            const normKey = normalizeKey(line.itemName || '');
+            const otherLineNums = normKey
+              ? (attachedLineNumbersByKey.get(normKey) || []).filter((ln) => ln !== lineNum)
+              : [];
+            const isDuplicate = otherLineNums.length > 0;
+
             return (
               <div
                 key={originalIndex}
-                className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-orange-300 transition-all space-y-2 shadow-2xs"
+                className={`p-3 rounded-xl border transition-all space-y-2 shadow-2xs ${
+                  isDuplicate
+                    ? 'border-red-400 bg-red-50/70'
+                    : 'border-slate-200 bg-slate-50/70 hover:bg-white hover:border-orange-300'
+                }`}
               >
                 {/* Row Top Toolbar */}
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-5 h-5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-mono font-bold flex items-center justify-center">
-                      #{originalIndex + 1}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center ${
+                        isDuplicate ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      #{lineNum}
                     </span>
-
-                    <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 border border-slate-300">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateBomItem(originalIndex, {
-                            itemType: 'FG',
-                            itemId: undefined,
-                            itemName: '',
-                            uom: 'NOS'
-                          })
-                        }
-                        className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                          !isRmBo
-                            ? 'bg-orange-500 text-white shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Design Drawing
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateBomItem(originalIndex, {
-                            itemType: 'RM-BO',
-                            itemId: undefined,
-                            itemName: '',
-                            uom: 'Nos'
-                          })
-                        }
-                        className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                          isRmBo
-                            ? 'bg-orange-500 text-white shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        RM-BO
-                      </button>
-                    </div>
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
+                      Component
+                    </span>
+                    {isDuplicate && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-red-100 text-red-700 border border-red-300">
+                        <AlertCircle size={11} />
+                        <span>Duplicate — Already attached on Line #{otherLineNums.join(', #')}</span>
+                      </span>
+                    )}
                   </div>
 
                   <button
@@ -725,16 +736,19 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                   <div className="sm:col-span-8">
                     <BomRowItemPicker
-                      itemType={line.itemType}
+                      itemType="FG"
                       value={line.itemName}
-                      options={isRmBo ? indexedRm : indexedFg}
+                      options={indexedFg}
+                      currentLineNumber={lineNum}
+                      attachedLineNumbersByKey={attachedLineNumbersByKey}
+                      isDuplicateRow={isDuplicate}
                       onSelect={(opt) =>
                         onUpdateBomItem(originalIndex, {
-                          itemType: opt.itemType,
+                          itemType: 'FG',
                           itemId: opt.id,
                           itemName: opt.name,
                           uom: opt.uom,
-                          description: line.description || opt.description || ''
+                          description: opt.description || ''
                         })
                       }
                     />
@@ -764,14 +778,17 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
                   </div>
                 </div>
 
-                {/* Line Note */}
-                <input
-                  type="text"
-                  value={line.description || ''}
-                  onChange={(e) => onUpdateBomItem(originalIndex, { description: e.target.value })}
-                  placeholder="Line note (optional)"
-                  className="w-full px-3 py-1.5 bg-white/80 border border-slate-200 rounded-lg text-[11px] text-slate-700 placeholder-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none"
-                />
+                {/* Read-Only Component Description (only shown if item has a description) */}
+                {(() => {
+                  const matchedOpt = normKey ? exactLookupMap.get(normKey) : null;
+                  const resolvedDesc = String(line.description || matchedOpt?.description || '').trim();
+                  if (!resolvedDesc) return null;
+                  return (
+                    <div className="px-3 py-1.5 bg-slate-100/80 border border-slate-200/80 rounded-lg text-[11px] text-slate-600 font-medium leading-relaxed">
+                      {resolvedDesc}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

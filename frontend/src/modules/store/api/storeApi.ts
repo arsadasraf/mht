@@ -87,7 +87,22 @@ export const storeApi = apiSlice.injectEndpoints({
         url: '/store/wip/inventory',
         params
       }),
+      providesTags: ['WipInventory', 'Inventory']
+    }),
+    getWipConsumptions: builder.query({
+      query: (params) => ({
+        url: '/store/wip/consumptions',
+        params
+      }),
       providesTags: ['WipInventory']
+    }),
+    consumeWipItem: builder.mutation({
+      query: (data) => ({
+        url: '/store/wip/consume',
+        method: 'POST',
+        body: data
+      }),
+      invalidatesTags: ['WipInventory', 'Inventory', 'MaterialRequest']
     }),
     returnWipMaterial: builder.mutation({
       query: (data) => ({
@@ -253,6 +268,8 @@ export const {
   useCompleteWorkOrderWipMutation,
   useConsumeMaterialRequestMutation,
   useGetWipInventoryQuery,
+  useGetWipConsumptionsQuery,
+  useConsumeWipItemMutation,
   useReturnWipMaterialMutation,
   useGetDeliveryChallansQuery,
   useGetNextDcNumberQuery,

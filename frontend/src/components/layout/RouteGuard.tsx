@@ -1,12 +1,12 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ShieldAlert, ArrowRight, Lock, Home, LogOut } from 'lucide-react';
+import { ShieldAlert, Home, LogOut, Loader2 } from 'lucide-react';
 import { useAppSelector, useAppDispatch } from '../../store/hooks';
-import { clearCredentials } from '../../store/authSlice';
 import { isRouteAllowed, getFirstAccessibleRoute, hasRootAccess } from '../../utils/rbac';
+import { performLogout } from '../../utils/authSession';
 
 interface RouteGuardProps {
   children: React.ReactNode;
@@ -18,9 +18,30 @@ export default function RouteGuard({ children }: RouteGuardProps) {
   const dispatch = useAppDispatch();
   const { user, isAuthenticated, isLoading } = useAppSelector((state) => state.auth);
 
-  // If still rehydrating or on login/public page, pass through
-  if (isLoading || pathname === '/login' || pathname === '/') {
+  const isPublicRoute = pathname === '/login' || pathname === '/';
+
+  // Unauthenticated visitors on protected ERP routes are redirected cleanly to /login?next=...
+  useEffect(() => {
+    if (!isLoading && !isPublicRoute && (!isAuthenticated || !user)) {
+      const nextQuery = pathname ? `?next=${encodeURIComponent(pathname)}` : '';
+      router.replace(`/login${nextQuery}`);
+    }
+  }, [isLoading, isPublicRoute, isAuthenticated, user, pathname, router]);
+
+  if (isPublicRoute) {
     return <>{children}</>;
+  }
+
+  // While verifying session or redirecting unauthenticated users, never flash protected pages
+  if (isLoading || !isAuthenticated || !user) {
+    return (
+      <div className="min-h-[65vh] flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs text-xs font-bold text-slate-600">
+          <Loader2 size={16} className="animate-spin text-orange-500" />
+          <span>{isLoading ? 'Verifying session...' : 'Redirecting to sign in...'}</span>
+        </div>
+      </div>
+    );
   }
 
   // Super Admin / Root always permitted
@@ -28,27 +49,17 @@ export default function RouteGuard({ children }: RouteGuardProps) {
     return <>{children}</>;
   }
 
-  // Check if current route is allowed
-  const allowed = isRouteAllowed(pathname, user);
-
-  if (allowed) {
+  // Check if current route is allowed for this role
+  if (isRouteAllowed(pathname, user)) {
     return <>{children}</>;
   }
 
-  const roleName = typeof user?.role === 'object' && user?.role !== null ? user.role.name : 'Standard Personnel';
+  const roleName =
+    typeof user?.role === 'object' && user?.role !== null ? user.role.name : 'Standard Personnel';
   const fallbackRoute = getFirstAccessibleRoute(user);
 
   const handleLogout = async () => {
-    try {
-      await fetch('/api/v1/admin/auth/logout', { method: 'POST' });
-    } catch {}
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('mht_access_token');
-      localStorage.removeItem('mht_refresh_token');
-      localStorage.removeItem('mht_user');
-    }
-    dispatch(clearCredentials());
-    router.push('/login');
+    await performLogout(dispatch, router);
   };
 
   return (

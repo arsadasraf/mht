@@ -33,15 +33,18 @@ import {
 } from 'lucide-react';
 import {
   useGetCustomersQuery,
+  useGetCrmMastersQuery,
   useCreateCustomerMutation,
   useUpdateCustomerMutation,
   useDeleteCustomerMutation
 } from '../api/crmApi';
+import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
 import { Customer, CustomerContactPerson } from '../types';
 import CustomerBulkImportModal from './CustomerBulkImportModal';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import ExcelColumnFilter from '../../../components/ui/ExcelColumnFilter';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import { computeNextCustomerCode, normalizeCustomerPrefix } from '../../../utils/customerDisplay';
 
 export const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
@@ -54,11 +57,34 @@ export const INDIAN_STATES = [
 
 export default function CustomerMasterSubTab() {
   const { data, isLoading, refetch } = useGetCustomersQuery();
+  const { data: crmMastersData } = useGetCrmMastersQuery();
+  const { data: crmGovData } = useGetModuleGovernanceQuery('crm');
   const [createCustomer, { isLoading: isCreating }] = useCreateCustomerMutation();
   const [updateCustomer, { isLoading: isUpdating }] = useUpdateCustomerMutation();
   const [deleteCustomer] = useDeleteCustomerMutation();
 
   const customers: Customer[] = data?.customers || [];
+  const govPrefixPolicy: any = crmGovData?.config?.prefixPolicy || {};
+  const hasGovPrefix = Boolean(String(govPrefixPolicy.customerPrefix || '').trim());
+  const rawCustomerPrefix = hasGovPrefix
+    ? govPrefixPolicy.customerPrefix
+    : crmMastersData?.masters?.prefixLockPolicy?.customerPrefix || 'CUST';
+  const includeYearInCode = hasGovPrefix ? Boolean(govPrefixPolicy.includeYear) : false;
+  const codePadLength = Math.max(1, Number(govPrefixPolicy.padLength) || 4);
+  const masterCustomerStartSeq = hasGovPrefix
+    ? 1
+    : Number(crmMastersData?.masters?.prefixLockPolicy?.customerStartSeq ?? 1001);
+  const masterCustomerPrefix = normalizeCustomerPrefix(rawCustomerPrefix, includeYearInCode);
+  const nextSuggestedCustomerCode = useMemo(
+    () =>
+      computeNextCustomerCode(
+        customers.map((c) => c.customerCode),
+        rawCustomerPrefix,
+        masterCustomerStartSeq,
+        { includeYear: includeYearInCode, padLength: codePadLength }
+      ),
+    [customers, rawCustomerPrefix, masterCustomerStartSeq, includeYearInCode, codePadLength]
+  );
 
   // Toast feedback
   const [toastMessage, setToastMessage] = useState('');
@@ -363,17 +389,46 @@ export default function CustomerMasterSubTab() {
   };
 
   const [formData, setFormData] = useState(initialFormState);
+  const [isCodeManuallyEdited, setIsCodeManuallyEdited] = useState(false);
 
-  // Open Add Modal
+  // Keep auto-generated Customer Code in sync if governance prefix finishes loading after modal opens
+  useEffect(() => {
+    if (isFormModalOpen && !editingCustomerId && !isCodeManuallyEdited) {
+      setFormData((prev) =>
+        prev.customerCode === nextSuggestedCustomerCode
+          ? prev
+          : { ...prev, customerCode: nextSuggestedCustomerCode }
+      );
+    }
+  }, [isFormModalOpen, editingCustomerId, isCodeManuallyEdited, nextSuggestedCustomerCode]);
+
+  // Layer 3 Duplicate Detection: live check against existing customer codes (excluding self in EDIT mode)
+  const isDuplicateCustomerCode = useMemo(() => {
+    const clean = formData.customerCode.trim().toUpperCase();
+    if (!clean) return false;
+    return customers.some(
+      (c) =>
+        (c.customerCode || '').trim().toUpperCase() === clean &&
+        c._id !== editingCustomerId &&
+        c.id !== editingCustomerId
+    );
+  }, [formData.customerCode, customers, editingCustomerId]);
+
+  // Open Add Modal — pre-fill collision-free next Customer Code from CRM Master prefix
   const handleOpenAdd = () => {
     setEditingCustomerId(null);
-    setFormData(initialFormState);
+    setIsCodeManuallyEdited(false);
+    setFormData({
+      ...initialFormState,
+      customerCode: nextSuggestedCustomerCode
+    });
     setIsFormModalOpen(true);
   };
 
   // Open Edit Modal
   const handleOpenEdit = (customer: Customer) => {
     setEditingCustomerId(customer._id);
+    setIsCodeManuallyEdited(true);
     setFormData({
       customerCode: customer.customerCode || '',
       companyName: customer.companyName || '',
@@ -690,13 +745,12 @@ export default function CustomerMasterSubTab() {
       {/* Toast Notification */}
       {toastMessage && (
         <div
-          className={`fixed bottom-6 right-6 z-50 p-4 rounded-xl text-white text-xs sm:text-sm font-semibold shadow-2xl flex items-center space-x-2.5 animate-in fade-in slide-in-from-bottom-3 ${
-            toastType === 'error'
+          className={`fixed bottom-6 right-6 z-50 p-4 rounded-xl text-white text-xs sm:text-sm font-semibold shadow-2xl flex items-center space-x-2.5 animate-in fade-in slide-in-from-bottom-3 ${toastType === 'error'
               ? 'bg-red-600'
               : toastType === 'info'
-              ? 'bg-slate-900'
-              : 'bg-emerald-600'
-          }`}
+                ? 'bg-slate-900'
+                : 'bg-emerald-600'
+            }`}
         >
           <CheckCircle2 className="w-4 h-4 shrink-0 text-white" />
           <span>{toastMessage}</span>
@@ -1159,15 +1213,26 @@ export default function CustomerMasterSubTab() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Customer Code <span className="text-slate-400 font-normal">(Auto if blank)</span>
+                      Customer Code <span className="text-slate-400 font-normal">(Prefix: {masterCustomerPrefix})</span>
                     </label>
                     <input
                       type="text"
-                      placeholder="CUST-1001"
+                      placeholder={nextSuggestedCustomerCode}
                       value={formData.customerCode}
-                      onChange={(e) => setFormData(p => ({ ...p, customerCode: e.target.value.toUpperCase() }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold uppercase focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
+                      onChange={(e) => {
+                        setIsCodeManuallyEdited(true);
+                        setFormData(p => ({ ...p, customerCode: e.target.value.toUpperCase() }));
+                      }}
+                      className={`w-full px-3 py-2 border rounded-xl text-xs font-mono font-semibold uppercase focus:ring-1 focus:outline-hidden ${isDuplicateCustomerCode
+                          ? 'border-red-400 bg-red-50/60 text-red-700 focus:ring-red-500'
+                          : 'bg-white border-slate-300 text-slate-900 focus:ring-orange-500'
+                        }`}
                     />
+                    {isDuplicateCustomerCode && (
+                      <p className="mt-1 text-[11px] font-semibold text-red-600">
+                        This customer code is already in use. Please enter a unique code.
+                      </p>
+                    )}
                   </div>
 
                   <div className="sm:col-span-2">
@@ -1929,8 +1994,8 @@ export default function CustomerMasterSubTab() {
 
                   <button
                     type="submit"
-                    disabled={isCreating || isUpdating}
-                    className="flex items-center justify-center gap-1.5 px-5 py-2 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                    disabled={isCreating || isUpdating || isDuplicateCustomerCode}
+                    className="flex items-center justify-center gap-1.5 px-5 py-2 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {(isCreating || isUpdating) ? (
                       <>
@@ -2246,9 +2311,9 @@ export default function CustomerMasterSubTab() {
                     <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                       {selectedCustomerForPreview.createdAt
                         ? new Date(selectedCustomerForPreview.createdAt).toLocaleString('en-IN', {
-                            dateStyle: 'medium',
-                            timeStyle: 'short'
-                          })
+                          dateStyle: 'medium',
+                          timeStyle: 'short'
+                        })
                         : '—'}
                     </span>
                   </div>
@@ -2272,11 +2337,11 @@ export default function CustomerMasterSubTab() {
                       </span>
                       {(selectedCustomerForPreview.updatedBy?.email ||
                         selectedCustomerForPreview.createdBy?.email) && (
-                        <span className="text-[11px] text-slate-500 block">
-                          {selectedCustomerForPreview.updatedBy?.email ||
-                            selectedCustomerForPreview.createdBy?.email}
-                        </span>
-                      )}
+                          <span className="text-[11px] text-slate-500 block">
+                            {selectedCustomerForPreview.updatedBy?.email ||
+                              selectedCustomerForPreview.createdBy?.email}
+                          </span>
+                        )}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -2287,9 +2352,9 @@ export default function CustomerMasterSubTab() {
                     <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                       {selectedCustomerForPreview.updatedAt
                         ? new Date(selectedCustomerForPreview.updatedAt).toLocaleString('en-IN', {
-                            dateStyle: 'medium',
-                            timeStyle: 'short'
-                          })
+                          dateStyle: 'medium',
+                          timeStyle: 'short'
+                        })
                         : '—'}
                     </span>
                   </div>

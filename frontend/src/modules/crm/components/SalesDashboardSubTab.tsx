@@ -137,6 +137,7 @@ interface OrderLineRow {
   id: string;
   poId: string;
   poNumber: string;
+  customerCode: string;
   companyName: string;
   productCode: string;
   productDescription: string;
@@ -273,6 +274,7 @@ export default function SalesDashboardSubTab() {
     const watchlist: Array<{
       id: string;
       poNumber: string;
+      customerCode: string;
       companyName: string;
       machineSummary: string;
       committedDate: string;
@@ -310,6 +312,7 @@ export default function SalesDashboardSubTab() {
       watchlist.push({
         id: po._id || po.id,
         poNumber: po.poNumber || po.customerPoNumber || '—',
+        customerCode: po.customerCode || po.customer?.customerCode || '',
         companyName: po.companyName || po.customerName || '—',
         machineSummary,
         committedDate: rawCommitted,
@@ -336,6 +339,7 @@ export default function SalesDashboardSubTab() {
     scopedPos.forEach((po: any) => {
       const stageKey = normalizeStageKey(po.status);
       const stageLabel = STAGE_MAP[stageKey]?.label || stageKey;
+      const customerCode = po.customerCode || po.customer?.customerCode || '';
       const companyName = po.companyName || po.customerName || '—';
       const poNumber = po.poNumber || po.customerPoNumber || '—';
       const committedDate = po.deliveryCommitmentDate || po.deliveryDueDate || null;
@@ -348,6 +352,7 @@ export default function SalesDashboardSubTab() {
             id: `${po._id || po.id}-${idx}`,
             poId: po._id || po.id,
             poNumber,
+            customerCode,
             companyName,
             productCode: it.modelCode || it.itemCode || '—',
             productDescription: it.description || it.specifications || '—',
@@ -367,6 +372,7 @@ export default function SalesDashboardSubTab() {
           id: `${po._id || po.id}-0`,
           poId: po._id || po.id,
           poNumber,
+          customerCode,
           companyName,
           productCode: '—',
           productDescription: po.technicalSpecifications || '—',
@@ -752,7 +758,14 @@ export default function SalesDashboardSubTab() {
                           : `${item.daysDiff}d left`}
                       </span>
                       <div className="min-w-0">
-                        <div className="font-bold text-slate-900 truncate">{item.companyName}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {(item as any).customerCode && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                              {(item as any).customerCode}
+                            </span>
+                          )}
+                          <span className="font-bold text-slate-900 truncate">{item.companyName}</span>
+                        </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           <span className="font-mono font-semibold text-orange-600">{item.poNumber}</span>
                           <span className="mx-1.5 text-slate-300">•</span>
@@ -950,13 +963,18 @@ export default function SalesDashboardSubTab() {
                         {row.poNumber}
                       </button>
                     </td>
-                    <td className="py-3 px-3.5 font-bold text-slate-900 max-w-[200px] truncate">
+                    <td className="py-3 px-3.5 font-bold text-slate-900 max-w-[240px]">
                       <button
                         type="button"
                         onClick={() => setPreviewPo(row.rawPo)}
-                        className="text-left hover:text-orange-600 transition-colors cursor-pointer truncate max-w-full block"
+                        className="text-left hover:text-orange-600 transition-colors cursor-pointer flex items-center gap-1.5 max-w-full"
                       >
-                        {row.companyName}
+                        {row.customerCode && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                            {row.customerCode}
+                          </span>
+                        )}
+                        <span className="truncate">{row.companyName}</span>
                       </button>
                     </td>
                     <td className="py-3 px-3.5">
@@ -1010,9 +1028,16 @@ export default function SalesDashboardSubTab() {
                   <FileSpreadsheet size={18} />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-slate-900 text-base font-extrabold tracking-tight truncate">
-                    {previewPo.companyName || previewPo.customerName}
-                  </h3>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {(previewPo.customerCode || previewPo.customer?.customerCode) && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                        {previewPo.customerCode || previewPo.customer?.customerCode}
+                      </span>
+                    )}
+                    <h3 className="text-slate-900 text-base font-extrabold tracking-tight truncate">
+                      {previewPo.companyName || previewPo.customerName}
+                    </h3>
+                  </div>
                   <div className="text-[11px] font-mono text-orange-600 font-bold">
                     {previewPo.poNumber || previewPo.customerPoNumber}
                   </div>

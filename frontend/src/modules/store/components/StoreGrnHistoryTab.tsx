@@ -87,10 +87,30 @@ export default function StoreGrnHistoryTab() {
 
   const hasActiveFilters = searchTerm.trim().length > 0 || Object.keys(activeFilters).length > 0;
 
+  const formatDateTime = (dateStr?: string) => {
+    if (!dateStr) return '—';
+    try {
+      return new Date(dateStr).toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    } catch {
+      return dateStr;
+    }
+  };
+
   const getDistinctValues = (field: string) => {
     const map: Record<string, number> = {};
     grns.forEach((g: any) => {
-      const val = String(g[field] || '');
+      const val =
+        field === 'updatedByName'
+          ? String(g.updatedByName || g.createdByName || 'System').trim()
+          : field === 'createdByName'
+          ? String(g.createdByName || 'System').trim()
+          : String(g[field] || '');
       if (val) map[val] = (map[val] || 0) + 1;
     });
     return Object.entries(map).map(([value, count]) => ({ value, count }));
@@ -106,17 +126,26 @@ export default function StoreGrnHistoryTab() {
           const inv = (g.invoiceNo || '').toLowerCase();
           const po = (g.poNumber || '').toLowerCase();
           const prj = (g.projectId || '').toLowerCase();
+          const creator = (g.createdByName || '').toLowerCase();
+          const editor = (g.updatedByName || '').toLowerCase();
           const match =
             grnNum.includes(q) ||
             vend.includes(q) ||
             inv.includes(q) ||
             po.includes(q) ||
-            prj.includes(q);
+            prj.includes(q) ||
+            creator.includes(q) ||
+            editor.includes(q);
           if (!match) return false;
         }
 
         for (const [key, vals] of Object.entries(activeFilters)) {
-          const itemVal = String(g[key] || '');
+          const itemVal =
+            key === 'updatedByName'
+              ? String(g.updatedByName || g.createdByName || 'System').trim()
+              : key === 'createdByName'
+              ? String(g.createdByName || 'System').trim()
+              : String(g[key] || '');
           if (!vals.includes(itemVal)) return false;
         }
 
@@ -278,19 +307,11 @@ export default function StoreGrnHistoryTab() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-1">
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
           <Link
-            href="/store/inventory/rm-bo"
-            className="flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all whitespace-nowrap bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 shadow-xs"
-          >
-            <Layers size={15} />
-            <span>RM &amp; BO Items</span>
-          </Link>
-
-          <Link
             href="/store/inventory/drawings"
             className="flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all whitespace-nowrap bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 shadow-xs"
           >
             <FileText size={15} />
-            <span>Design Drawings</span>
+            <span>Design &amp; Drawing Components</span>
           </Link>
 
           <Link
@@ -538,6 +559,36 @@ export default function StoreGrnHistoryTab() {
                     />
                   </th>
                   <th className="py-3 px-4">Inward Date</th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Created By"
+                      columnKey="createdByName"
+                      distinctValues={getDistinctValues('createdByName')}
+                      selectedValues={activeFilters.createdByName || null}
+                      onFilterChange={(vals) => handleFilterChange('createdByName', vals)}
+                      currentSortField={sortField}
+                      currentSortDirection={sortField === 'createdByName' ? sortDir : undefined}
+                      onSortChange={(field, dir) => {
+                        setSortField(field);
+                        setSortDir(dir);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Edited By"
+                      columnKey="updatedByName"
+                      distinctValues={getDistinctValues('updatedByName')}
+                      selectedValues={activeFilters.updatedByName || null}
+                      onFilterChange={(vals) => handleFilterChange('updatedByName', vals)}
+                      currentSortField={sortField}
+                      currentSortDirection={sortField === 'updatedByName' ? sortDir : undefined}
+                      onSortChange={(field, dir) => {
+                        setSortField(field);
+                        setSortDir(dir);
+                      }}
+                    />
+                  </th>
                   <th className="py-3 px-4 w-32 text-right">Actions</th>
                 </tr>
               </thead>
@@ -624,10 +675,38 @@ export default function StoreGrnHistoryTab() {
                       </td>
 
                       {/* Inward Date */}
-                      <td className="py-3 px-4 text-slate-600 text-[11px]">
+                      <td className="py-3 px-4 text-slate-600 text-[11px] whitespace-nowrap">
                         {grn.receivedDate
-                          ? new Date(grn.receivedDate).toLocaleDateString()
-                          : new Date(grn.createdAt).toLocaleDateString()}
+                          ? new Date(grn.receivedDate).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric'
+                            })
+                          : new Date(grn.createdAt).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric'
+                            })}
+                      </td>
+
+                      {/* Created By & Timestamp */}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-semibold text-slate-800 text-xs">
+                          {grn.createdByName || 'System'}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                          {formatDateTime(grn.createdAt)}
+                        </div>
+                      </td>
+
+                      {/* Edited By & Timestamp */}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-semibold text-slate-800 text-xs">
+                          {grn.updatedByName || grn.createdByName || 'System'}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                          {formatDateTime(grn.updatedAt || grn.createdAt)}
+                        </div>
                       </td>
 
                       {/* Actions */}
@@ -923,22 +1002,22 @@ export default function StoreGrnHistoryTab() {
                     Created By
                   </span>
                   <p className="text-xs font-bold text-slate-800">
-                    {previewGrn.createdByName || 'System Officer'}
+                    {previewGrn.createdByName || 'System'}
                   </p>
                   <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                    {previewGrn.createdAt ? new Date(previewGrn.createdAt).toLocaleString() : '—'}
+                    {formatDateTime(previewGrn.createdAt)}
                   </p>
                 </div>
 
                 <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">
-                    Last Updated By
+                    Edited By
                   </span>
                   <p className="text-xs font-bold text-slate-800">
-                    {previewGrn.updatedByName || previewGrn.createdByName || 'System Officer'}
+                    {previewGrn.updatedByName || previewGrn.createdByName || 'System'}
                   </p>
                   <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                    {previewGrn.updatedAt ? new Date(previewGrn.updatedAt).toLocaleString() : '—'}
+                    {formatDateTime(previewGrn.updatedAt || previewGrn.createdAt)}
                   </p>
                 </div>
               </div>

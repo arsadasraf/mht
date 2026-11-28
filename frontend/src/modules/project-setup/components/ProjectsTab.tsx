@@ -765,6 +765,7 @@ export default function ProjectsTab() {
           r.workOrderNumber?.toLowerCase().includes(q) ||
           r.projectId?.toLowerCase().includes(q) ||
           r.customerName?.toLowerCase().includes(q) ||
+          ((r as any).customerCode || '').toLowerCase().includes(q) ||
           r.machineModel?.toLowerCase().includes(q) ||
           r.customerPoNumber?.toLowerCase().includes(q) ||
           r.projectName?.toLowerCase().includes(q);
@@ -1173,7 +1174,14 @@ export default function ProjectsTab() {
                       </td>
 
                       <td className="py-3.5 px-4 font-bold text-slate-900">
-                        {row.customerName}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(row as any).customerCode && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                              {(row as any).customerCode}
+                            </span>
+                          )}
+                          <span>{row.customerName}</span>
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -1432,7 +1440,7 @@ export default function ProjectsTab() {
                       <option value="">-- Choose OA-Approved Customer Purchase Order --</option>
                       {availablePos.map((po: any) => (
                         <option key={po._id || po.id} value={po._id || po.id}>
-                          {po.poNumber} {po.orderAcceptanceNumber ? `(OA: ${po.orderAcceptanceNumber})` : ''} • {po.companyName || po.customerName} • ({po.items?.[0]?.modelCode || 'Machine'}) {po.deliveryCommitmentDate ? `• Commitment: ${formatDate(po.deliveryCommitmentDate)}` : ''}
+                          {po.poNumber} {po.orderAcceptanceNumber ? `(OA: ${po.orderAcceptanceNumber})` : ''} • {po.customerCode || po.customer?.customerCode ? `${po.customerCode || po.customer?.customerCode} — ` : ''}{po.companyName || po.customerName} • ({po.items?.[0]?.description || po.items?.[0]?.modelCode || 'Machine'}) {po.deliveryCommitmentDate ? `• Commitment: ${formatDate(po.deliveryCommitmentDate)}` : ''}
                         </option>
                       ))}
                     </SmartSelect>
@@ -2870,40 +2878,58 @@ export default function ProjectsTab() {
                         <tbody>
                           {Array.isArray(woPdfProject.poItems) &&
                           woPdfProject.poItems.length > 0 ? (
-                            woPdfProject.poItems.map((item: any, idx: number) => (
-                              <tr key={idx}>
-                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                  {item.slNo || idx + 1}
-                                </td>
-                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                  {item.partId || item.modelCode || ''}
-                                </td>
-                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                  {item.rev || ''}
-                                </td>
-                                <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-center">
-                                  {item.description || woPdfProject.machineModel}
-                                </td>
-                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                  {item.quantity || 1}
-                                </td>
-                                <td className="border-b border-slate-900 px-2 py-1.5 text-center">
-                                  {item.uom || 'Nos.'}
-                                </td>
-                              </tr>
-                            ))
+                            woPdfProject.poItems.map((item: any, idx: number) => {
+                              const partName = String(
+                                item.itemName ||
+                                  item.description ||
+                                  item.partId ||
+                                  item.modelCode ||
+                                  woPdfProject.machineModel ||
+                                  ''
+                              ).trim();
+                              const itemDesc = String(
+                                item.specifications ||
+                                  (item.itemName && item.description && item.description !== item.itemName
+                                    ? item.description
+                                    : '') ||
+                                  (idx === 0 ? woPdfProject.productDescription || '' : '')
+                              ).trim();
+                              return (
+                                <tr key={idx}>
+                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                    {item.slNo || idx + 1}
+                                  </td>
+                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center font-bold text-slate-950">
+                                    {partName}
+                                  </td>
+                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                    {item.revision || item.rev || ''}
+                                  </td>
+                                  <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-left whitespace-pre-line leading-snug text-slate-800">
+                                    {itemDesc}
+                                  </td>
+                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                    {item.quantity || 1}
+                                  </td>
+                                  <td className="border-b border-slate-900 px-2 py-1.5 text-center">
+                                    {item.uom || 'Nos.'}
+                                  </td>
+                                </tr>
+                              );
+                            })
                           ) : (
                             <tr>
                               <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
                                 1
                               </td>
-                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center"></td>
-                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center"></td>
-                              <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-center">
-                                {woPdfProject.machineModel}
-                                {woPdfProject.productDescription
-                                  ? ` — ${woPdfProject.productDescription}`
-                                  : ''}
+                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center font-bold text-slate-950">
+                                {woPdfProject.machineModel || woPdfProject.attachedAssemblyCode || ''}
+                              </td>
+                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                {woPdfProject.bomRevision || ''}
+                              </td>
+                              <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-left whitespace-pre-line leading-snug text-slate-800">
+                                {woPdfProject.productDescription || ''}
                               </td>
                               <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
                                 1

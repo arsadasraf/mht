@@ -1,6 +1,7 @@
 model InventoryItem {
   id               String   @id @default(uuid()) @db.Uuid
-  itemCode         String   @unique
+  itemCode         String
+  revision         String   @default("Rev 1.0")
   itemName         String
   category         String   @default("BO") // RM, BO, COMPONENT, SUB_ASSEMBLY, ASSEMBLY, CONSUMABLE
   baseUom          String   @default("Nos")
@@ -8,7 +9,7 @@ model InventoryItem {
   conversionRatio  Float    @default(1)
   binLocation      String   @default("BIN-GEN-01")
   locationName     String   @default("")
-  itemType         String   @default("RM_BO") // RM_BO or DRAWING
+  itemType         String   @default("DRAWING") // DRAWING or RM_BO
   minSafetyStock   Float    @default(0)
 
   // 5-Bucket Inventory Ledger
@@ -27,6 +28,7 @@ model InventoryItem {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
+  @@unique([itemCode, revision], name: "itemCode_revision")
   @@index([itemCode])
   @@index([category])
   @@map("store_inventory_items")
@@ -144,5 +146,37 @@ model StoreDeliveryChallan {
   @@index([dcType])
   @@index([status])
   @@map("store_delivery_challans")
+}
+
+model StoreWipConsumption {
+  id                String   @id @default(uuid()) @db.Uuid
+  consumptionNumber String   @unique
+  inventoryItemId   String?  @db.Uuid
+  itemCode          String
+  revision          String   @default("Rev 1.0")
+  itemName          String
+  category          String   @default("")
+  uom               String   @default("Nos")
+  consumedQty       Float
+  wipQtyBefore      Float    @default(0)
+  wipQtyAfter       Float    @default(0)
+  projectId         String
+  customerCode      String   @default("")
+  customerName      String   @default("")
+  machineModel      String   @default("")
+  workstation       String   @default("PRODUCTION_GENERAL")
+  notes             String   @default("")
+
+  // Universal Action Tracking
+  createdById       String?  @db.Uuid
+  createdByName     String   @default("")
+  updatedById       String?  @db.Uuid
+  updatedByName     String   @default("")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([itemCode])
+  @@map("store_wip_consumptions")
 }
 

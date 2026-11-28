@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   CalendarCheck,
   FolderGit2,
@@ -68,14 +69,22 @@ interface GanttGroup {
 
 export default function ProductionGanttTab() {
   const dispatch = useAppDispatch();
+  const searchParams = useSearchParams();
+  const urlProjectId = searchParams?.get('projectId') || '';
 
   const [viewMode, setViewMode] = useState<ViewMode>('PROJECT');
   const [timeScale, setTimeScale] = useState<TimeScale>('DAY');
   const [currentDateOffset, setCurrentDateOffset] = useState<number>(0);
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(urlProjectId || 'ALL');
   const [selectedTechnicianId, setSelectedTechnicianId] = useState<string>('ALL');
   const [selectedLine, setSelectedLine] = useState<'ALL' | ProductionLineKey>('ALL');
+
+  useEffect(() => {
+    if (urlProjectId) {
+      setSelectedProjectId(urlProjectId);
+    }
+  }, [urlProjectId]);
 
   // Accordion collapsed state for groups
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -282,51 +291,91 @@ export default function ProductionGanttTab() {
   return (
     <div className="space-y-4">
       {/* Top Controls Toolbar */}
-      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
-        {/* Left Side: Work Order SearchableSelect & Filters */}
-        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-          {/* View Mode Toggle */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setViewMode('PROJECT')}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                viewMode === 'PROJECT' ? 'bg-white text-orange-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              By Work Order
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('TECHNICIAN')}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                viewMode === 'TECHNICIAN'
-                  ? 'bg-white text-orange-600 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              By Technician
-            </button>
+      <div className="relative z-20 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        {/* Row 1: Work Order (Spacious), Search & Timeline Navigation */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+            {/* Work Order Searchable Filter — spacious & strictly truncated via w-full */}
+            <div className="w-full sm:w-80 lg:w-96 min-w-0 shrink-0">
+              <SearchableSelect
+                label="Work Order"
+                value={selectedProjectId}
+                onChange={(val) => setSelectedProjectId(val)}
+                options={projectOptions}
+                allOptionLabel="All Work Orders"
+                placeholder="Filter Work Order..."
+                className="w-full"
+              />
+            </div>
+
+            {/* Search Bar */}
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search stage..."
+                className="w-full pl-9 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none transition-all"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Work Order Searchable Filter */}
-          <div className="w-full sm:w-64">
-            <SearchableSelect
-              label="Work Order"
-              value={selectedProjectId}
-              onChange={(val) => setSelectedProjectId(val)}
-              options={projectOptions}
-              allOptionLabel="All Work Orders"
-              placeholder="Filter Work Order..."
+          {/* Right Side: Timeline Navigation & Excel Export */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <WorkOrderExcelButton
+              modulePrefix="production-trial"
+              projectId={selectedProjectId}
+              search={searchTerm}
+              fileNameHint={selectedProjectId !== 'ALL' ? selectedProjectId : undefined}
+              label="Download Excel"
+              title="Download Excel tracker with attached stages & parallel line sub-stages"
             />
-          </div>
 
-          {/* 3 Parallel Production Line Filter Pills */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setCurrentDateOffset((prev) => prev - 7)}
+                className="p-1.5 hover:bg-white rounded-lg text-slate-600 transition-colors cursor-pointer"
+                title="Previous Week"
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentDateOffset(0)}
+                className="px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-white rounded-lg transition-colors cursor-pointer"
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentDateOffset((prev) => prev + 7)}
+                className="p-1.5 hover:bg-white rounded-lg text-slate-600 transition-colors cursor-pointer"
+                title="Next Week"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 2: View Mode Toggle & 3 Parallel Production Line Filter Pills */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
             <button
               type="button"
               onClick={() => setSelectedLine('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                 selectedLine === 'ALL'
                   ? 'bg-orange-500 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -339,7 +388,7 @@ export default function ProductionGanttTab() {
                 key={line.key}
                 type="button"
                 onClick={() => setSelectedLine(line.key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   selectedLine === line.key
                     ? 'bg-orange-500 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -350,62 +399,27 @@ export default function ProductionGanttTab() {
             ))}
           </div>
 
-          {/* Search Bar */}
-          <div className="relative w-full sm:w-56">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search stage..."
-              className="w-full pl-9 pr-7 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none transition-all"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
-              >
-                ✕
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Right Side: Timeline Navigation & Excel Export */}
-        <div className="flex items-center gap-2 w-full md:w-auto justify-end">
-          <WorkOrderExcelButton
-            modulePrefix="production-trial"
-            projectId={selectedProjectId}
-            search={searchTerm}
-            fileNameHint={selectedProjectId !== 'ALL' ? selectedProjectId : undefined}
-            label="Download Excel"
-            title="Download Excel tracker with attached stages & parallel line sub-stages"
-          />
-
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+          {/* View Mode Toggle */}
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs font-bold shrink-0">
             <button
               type="button"
-              onClick={() => setCurrentDateOffset((prev) => prev - 7)}
-              className="p-1.5 hover:bg-white rounded-lg text-slate-600 transition-colors cursor-pointer"
-              title="Previous Week"
+              onClick={() => setViewMode('PROJECT')}
+              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                viewMode === 'PROJECT' ? 'bg-white text-orange-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <ChevronLeft size={16} />
+              By Work Order
             </button>
             <button
               type="button"
-              onClick={() => setCurrentDateOffset(0)}
-              className="px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-white rounded-lg transition-colors cursor-pointer"
+              onClick={() => setViewMode('TECHNICIAN')}
+              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                viewMode === 'TECHNICIAN'
+                  ? 'bg-white text-orange-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Today
-            </button>
-            <button
-              type="button"
-              onClick={() => setCurrentDateOffset((prev) => prev + 7)}
-              className="p-1.5 hover:bg-white rounded-lg text-slate-600 transition-colors cursor-pointer"
-              title="Next Week"
-            >
-              <ChevronRight size={16} />
+              By Technician
             </button>
           </div>
         </div>

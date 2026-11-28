@@ -394,8 +394,8 @@ export const createQuotation = async (req, res, next) => {
 
     const primaryMachine =
       body.machineModel ||
-      computedItems.map((i) => i.modelCode || i.modelName).filter(Boolean).join(', ') ||
-      'MHT-1100';
+      computedItems.map((i) => i.modelCode || i.modelName || i.description).filter(Boolean).join(', ') ||
+      '';
 
     const quotation = await prisma.quotation.create({
       data: {

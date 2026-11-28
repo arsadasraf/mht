@@ -23,3 +23,47 @@ model DispatchTeamMember {
   @@index([isActive])
   @@map("dispatch_team_members")
 }
+
+model DispatchPackingList {
+  id                 String   @id @default(uuid()) @db.Uuid
+  packingListNumber  String   @unique
+  projectId          String
+  customerCode       String   @default("")
+  customerName       String   @default("")
+  machineModel       String   @default("")
+  dispatchDate       String   @default("")
+  vehicleNumber      String   @default("")
+  transporterName    String   @default("")
+  totalPackages      Int      @default(1)
+  totalNetWeightKg   Float    @default(0)
+  totalGrossWeightKg Float    @default(0)
+  items              Json     @default("[]")
+  notes              String   @default("")
+
+  // Universal Action Tracking
+  createdById        String?  @db.Uuid
+  createdByName      String   @default("")
+  updatedById        String?  @db.Uuid
+  updatedByName      String   @default("")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([projectId])
+  @@map("dispatch_packing_lists")
+}
+
+model DispatchConfig {
+  id            String   @id @default(uuid()) @db.Uuid
+  configKey     String   @unique
+  companyInfo   Json     @default("{}")
+
+  // Universal Action Tracking
+  createdById   String?  @db.Uuid
+  createdByName String   @default("")
+  updatedById   String?  @db.Uuid
+  updatedByName String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("dispatch_configs")
+}

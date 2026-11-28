@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { findInventoryItem } from '../utils/inventoryRevision.helper.js';
 
 const getActorName = (user) => {
   if (!user) return 'Store Officer';
@@ -227,7 +228,7 @@ export const createDeliveryChallan = async (req, res, next) => {
             inv = await tx.inventoryItem.findUnique({ where: { id: reqItem.inventoryItemId } }).catch(() => null);
           }
           if (!inv && reqItem.itemCode) {
-            inv = await tx.inventoryItem.findUnique({ where: { itemCode: reqItem.itemCode } }).catch(() => null);
+            inv = await findInventoryItem(tx, reqItem.itemCode, reqItem.revision).catch(() => null);
           }
 
           if (!inv) {
@@ -404,7 +405,7 @@ export const markDcReturned = async (req, res, next) => {
             inv = await tx.inventoryItem.findUnique({ where: { id: origItem.inventoryItemId } }).catch(() => null);
           }
           if (!inv && entry.itemCode) {
-            inv = await tx.inventoryItem.findUnique({ where: { itemCode: String(entry.itemCode).toUpperCase() } }).catch(() => null);
+            inv = await findInventoryItem(tx, entry.itemCode, origItem?.revision).catch(() => null);
           }
           if (inv) {
             await tx.inventoryItem.update({
@@ -497,7 +498,7 @@ export const deleteDeliveryChallan = async (req, res, next) => {
             inv = await tx.inventoryItem.findUnique({ where: { id: it.inventoryItemId } }).catch(() => null);
           }
           if (!inv && it.itemCode) {
-            inv = await tx.inventoryItem.findUnique({ where: { itemCode: String(it.itemCode).toUpperCase() } }).catch(() => null);
+            inv = await findInventoryItem(tx, it.itemCode, it.revision).catch(() => null);
           }
           if (inv) {
             await tx.inventoryItem.update({

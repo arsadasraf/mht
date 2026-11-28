@@ -76,8 +76,7 @@ export function GrnBuilderModal({
   const { data: vendorData } = useGetVendorsQuery({});
   const { data: locationsData } = useGetStoreLocationsQuery({});
 
-  // Design Master items (RM & BO and Drawings)
-  const { data: rmData } = useGetInventoryQuery({ category: 'RM_BO' }, { skip: !isOpen });
+  // Available Store / Design Master Components (every revision is listed as a separate part)
   const { data: dwData } = useGetInventoryQuery({ category: 'DRAWINGS' }, { skip: !isOpen });
 
   const [createGrnTrigger, { isLoading: isCreating }] = useCreateGrnMutation();
@@ -86,20 +85,14 @@ export function GrnBuilderModal({
   const vendors = useMemo(() => vendorData?.vendors || [], [vendorData]);
   const locations = useMemo(() => locationsData?.locations || [], [locationsData]);
 
-  // Master Design items pool for search (categorized & labeled for dual-type picking)
+  // Available Store / Design Master Components pool (strictly zero RM-BO)
   const masterItems = useMemo(() => {
-    const listA = (Array.isArray(rmData?.items) ? rmData.items : []).map((it: any) => ({
-      ...it,
-      itemType: 'RM_BO' as const,
-      itemTypeLabel: 'RM / BO'
-    }));
-    const listB = (Array.isArray(dwData?.items) ? dwData.items : []).map((it: any) => ({
+    return (Array.isArray(dwData?.items) ? dwData.items : []).map((it: any) => ({
       ...it,
       itemType: 'DRAWING' as const,
-      itemTypeLabel: 'Design Drawing'
+      revision: String(it.revision || 'Rev 1.0').trim()
     }));
-    return [...listA, ...listB];
-  }, [rmData, dwData]);
+  }, [dwData]);
 
   // Form State
   const [grnNumber, setGrnNumber] = useState('');
@@ -124,10 +117,9 @@ export function GrnBuilderModal({
   // Line Items
   const [lineItems, setLineItems] = useState<GrnLineItem[]>([]);
 
-  // Item Search Dropdown & Filter Pills (All, RM & BO, Drawings)
+  // Item Search Dropdown
   const [itemSearchTerm, setItemSearchTerm] = useState('');
   const [isItemSearchOpen, setIsItemSearchOpen] = useState(false);
-  const [itemTypeFilter, setItemTypeFilter] = useState<'ALL' | 'RM_BO' | 'DRAWING'>('ALL');
 
   // Transportation & Freight Charges
   const [transportationCharges, setTransportationCharges] = useState(0);
@@ -276,7 +268,7 @@ export function GrnBuilderModal({
     }
   };
 
-  // Fetch single line item from selected PO into GRN with PO price
+  // Fetch single line item from selected PO into GRN with PO price (keyed by itemCode + revision)
   const handleFetchSinglePoItem = (it: any) => {
     const defaultLoc = locations[0]?.locationName || 'General Store';
     const qty = it.balanceQty > 0 ? it.balanceQty : (it.orderedQty || 1);
@@ -284,14 +276,14 @@ export function GrnBuilderModal({
     const taxRate = isGlobalTaxActive ? globalTaxRate : Number(it.taxPercent || 18);
     const subtotal = qty * rate;
     const taxAmount = (subtotal * taxRate) / 100;
-    const isDw = String(it.itemCode || '').toUpperCase().startsWith('DWG-');
+    const rev = String(it.revision || 'Rev 1.0').trim();
 
     const newLine: GrnLineItem = {
-      id: `po-item-${it.itemCode}-${Date.now()}`,
+      id: `po-item-${it.itemCode}-${rev}-${Date.now()}`,
       itemCode: it.itemCode,
       itemName: it.itemName,
       description: it.description || '',
-      revision: it.revision || 'Rev 1.0',
+      revision: rev,
       make: it.make || '',
       qty,
       uom: it.baseUom || 'Nos',
@@ -301,12 +293,16 @@ export function GrnBuilderModal({
       subtotal,
       totalAmount: subtotal + taxAmount,
       locationName: defaultLoc,
-      itemType: isDw ? 'DRAWING' : 'RM_BO',
-      category: isDw ? 'DRAWING' : 'BO'
+      itemType: 'DRAWING',
+      category: it.category || 'DRAWING'
     };
 
     setLineItems((prev) => {
-      const idx = prev.findIndex((p) => p.itemCode === it.itemCode);
+      const idx = prev.findIndex(
+        (p) =>
+          p.itemCode.toUpperCase() === String(it.itemCode || '').toUpperCase() &&
+          String(p.revision || 'Rev 1.0').toUpperCase() === rev.toUpperCase()
+      );
       if (idx >= 0) {
         const copy = [...prev];
         copy[idx] = newLine;
@@ -325,13 +321,13 @@ export function GrnBuilderModal({
       const taxRate = isGlobalTaxActive ? globalTaxRate : Number(it.taxPercent || 18);
       const subtotal = qty * rate;
       const taxAmount = (subtotal * taxRate) / 100;
-      const isDw = String(it.itemCode || '').toUpperCase().startsWith('DWG-');
+      const rev = String(it.revision || 'Rev 1.0').trim();
       return {
-        id: `po-item-${idx}-${Date.now()}`,
+        id: `po-item-${idx}-${rev}-${Date.now()}`,
         itemCode: it.itemCode,
         itemName: it.itemName,
         description: it.description || '',
-        revision: it.revision || 'Rev 1.0',
+        revision: rev,
         make: it.make || '',
         qty,
         uom: it.baseUom || 'Nos',
@@ -341,75 +337,67 @@ export function GrnBuilderModal({
         subtotal,
         totalAmount: subtotal + taxAmount,
         locationName: defaultLoc,
-        itemType: isDw ? 'DRAWING' : 'RM_BO',
-        category: isDw ? 'DRAWING' : 'BO'
+        itemType: 'DRAWING',
+        category: it.category || 'DRAWING'
       };
     });
 
     setLineItems(newLines);
   };
 
-  // Add Item from Design Master Picker
+  // Add Item from Store / Design Master Picker (each revision treated as a separate part)
   const handleAddMasterItem = (item: any) => {
-    const code = item.itemCode || item.drawingNumber || '';
-    const name = item.itemName || item.title || code;
+    const code = String(item.itemCode || item.drawingNumber || '').trim();
+    const name = String(item.itemName || item.title || code).trim();
+    const rev = String(item.revision || 'Rev 1.0').trim();
     const rate = Number(item.unitRate || item.standardRateINR || 0);
     const taxRate = isGlobalTaxActive ? globalTaxRate : 18;
     const subtotal = rate * 1;
     const taxAmount = (subtotal * taxRate) / 100;
-    const loc = item.locationName && item.locationName !== 'Unassigned' ? item.locationName : (locations[0]?.locationName || 'General Store');
-    const isDw =
-      item.itemType === 'DRAWING' ||
-      item.classification === 'DRAWING' ||
-      code.toUpperCase().startsWith('DWG-');
+    const loc =
+      item.locationName && item.locationName !== 'Unassigned'
+        ? item.locationName
+        : locations[0]?.locationName || 'General Store';
 
-    const newLine: GrnLineItem = {
-      id: `item-${Date.now()}-${Math.random()}`,
-      itemCode: code,
-      itemName: name,
-      description: item.description || '',
-      revision: item.revision || 'Rev 1.0',
-      make: item.make || '',
-      qty: 1,
-      uom: item.baseUom || 'Nos',
-      unitRate: rate,
-      taxPercent: taxRate,
-      taxAmount,
-      subtotal,
-      totalAmount: subtotal + taxAmount,
-      locationName: loc,
-      itemType: isDw ? 'DRAWING' : 'RM_BO',
-      category: isDw ? 'DRAWING' : (item.category || 'BO')
-    };
-
-    setLineItems((prev) => [...prev, newLine]);
+    setLineItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (p) =>
+          p.itemCode.toUpperCase() === code.toUpperCase() &&
+          String(p.revision || 'Rev 1.0').toUpperCase() === rev.toUpperCase()
+      );
+      if (existingIdx >= 0) {
+        return prev.map((line, i) => {
+          if (i !== existingIdx) return line;
+          const nextQty = (Number(line.qty) || 0) + 1;
+          const nextSub = nextQty * (Number(line.unitRate) || 0);
+          const nextTax = (nextSub * (Number(line.taxPercent) || 0)) / 100;
+          return { ...line, qty: nextQty, subtotal: nextSub, taxAmount: nextTax, totalAmount: nextSub + nextTax };
+        });
+      }
+      return [
+        ...prev,
+        {
+          id: `item-${code}-${rev}-${Date.now()}-${Math.random()}`,
+          itemCode: code,
+          itemName: name,
+          description: item.description || '',
+          revision: rev,
+          make: item.make || '',
+          qty: 1,
+          uom: item.baseUom || 'Nos',
+          unitRate: rate,
+          taxPercent: taxRate,
+          taxAmount,
+          subtotal,
+          totalAmount: subtotal + taxAmount,
+          locationName: loc,
+          itemType: 'DRAWING',
+          category: item.category || 'DRAWING'
+        }
+      ];
+    });
     setItemSearchTerm('');
     setIsItemSearchOpen(false);
-  };
-
-  // Add Empty Custom Line Item
-  const handleAddEmptyLine = () => {
-    const defaultLoc = locations[0]?.locationName || 'General Store';
-    const taxRate = isGlobalTaxActive ? globalTaxRate : 18;
-    setLineItems((prev) => [
-      ...prev,
-      {
-        id: `custom-${Date.now()}`,
-        itemCode: '',
-        itemName: '',
-        revision: 'Rev 1.0',
-        qty: 1,
-        uom: 'Nos',
-        unitRate: 0,
-        taxPercent: taxRate,
-        taxAmount: 0,
-        subtotal: 0,
-        totalAmount: 0,
-        locationName: defaultLoc,
-        itemType: 'RM_BO',
-        category: 'BO'
-      }
-    ]);
   };
 
   // Remove Line Item
@@ -504,24 +492,21 @@ export function GrnBuilderModal({
     packingGstAmount
   ]);
 
-  // Filtered Master Items for search with Quick Type Filter Pills (All, RM & BO, Drawings)
+  // Filtered Available Store / Design Master Components (searchable by code, name, revision, make, category)
   const filteredMasterItems = useMemo(() => {
-    let pool = masterItems;
-    if (itemTypeFilter !== 'ALL') {
-      pool = pool.filter((it: any) => it.itemType === itemTypeFilter);
-    }
-    if (!itemSearchTerm.trim()) return pool.slice(0, 25);
+    if (!itemSearchTerm.trim()) return masterItems.slice(0, 30);
     const q = itemSearchTerm.toLowerCase().trim();
-    return pool
+    return masterItems
       .filter((it: any) => {
         const code = (it.itemCode || it.drawingNumber || '').toLowerCase();
         const name = (it.itemName || it.title || '').toLowerCase();
+        const rev = (it.revision || '').toLowerCase();
         const make = (it.make || '').toLowerCase();
         const cat = (it.category || '').toLowerCase();
-        return code.includes(q) || name.includes(q) || make.includes(q) || cat.includes(q);
+        return code.includes(q) || name.includes(q) || rev.includes(q) || make.includes(q) || cat.includes(q);
       })
-      .slice(0, 30);
-  }, [masterItems, itemSearchTerm, itemTypeFilter]);
+      .slice(0, 35);
+  }, [masterItems, itemSearchTerm]);
 
   // Submit Handler
   const handleSubmit = async (e: React.FormEvent) => {
@@ -855,7 +840,12 @@ export function GrnBuilderModal({
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {(currentPo.items || []).map((it: any, idx: number) => {
-                          const isFetched = lineItems.some((line) => line.itemCode === it.itemCode);
+                          const itRev = String(it.revision || 'Rev 1.0').trim().toUpperCase();
+                          const isFetched = lineItems.some(
+                            (line) =>
+                              line.itemCode.toUpperCase() === String(it.itemCode || '').toUpperCase() &&
+                              String(line.revision || 'Rev 1.0').trim().toUpperCase() === itRev
+                          );
                           const balanceQty = it.balanceQty > 0 ? it.balanceQty : (it.orderedQty || 1);
 
                           return (
@@ -925,118 +915,72 @@ export function GrnBuilderModal({
           <div className="space-y-3">
             {/* Table Action Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
-              {/* Item Adder from Design Master */}
-              <div className="relative w-full sm:w-96">
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={itemSearchTerm}
-                      onFocus={() => setIsItemSearchOpen(true)}
-                      onChange={(e) => {
-                        setItemSearchTerm(e.target.value);
-                        setIsItemSearchOpen(true);
-                      }}
-                      placeholder="Search item code, name, make to add..."
-                      className="w-full pl-9 pr-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleAddEmptyLine}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors shrink-0 cursor-pointer"
-                  >
-                    <Plus size={14} />
-                    <span>Custom Line</span>
-                  </button>
+              {/* Available Store / Design Master Component Search (Works with or without PO) */}
+              <div className="relative w-full sm:w-[440px]">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={itemSearchTerm}
+                    onFocus={() => setIsItemSearchOpen(true)}
+                    onChange={(e) => {
+                      setItemSearchTerm(e.target.value);
+                      setIsItemSearchOpen(true);
+                    }}
+                    placeholder="Search available store material / component, revision, make..."
+                    className="w-full pl-9 pr-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:outline-hidden"
+                  />
                 </div>
 
-                {/* Search Popover with Dual-Type Filter Pills */}
+                {/* Search Popover (Each Revision Treated as a Separate Part — Zero RM-BO) */}
                 {isItemSearchOpen && (
-                  <div className="absolute left-0 top-full mt-1.5 w-full sm:w-[520px] bg-white rounded-2xl border border-slate-200 shadow-2xl z-50 max-h-80 overflow-y-auto divide-y divide-slate-100 animate-in fade-in duration-100">
-                    <div className="p-2.5 bg-slate-50 border-b border-slate-200 space-y-2">
-                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                        <span>Pick item from Design Master ({filteredMasterItems.length} matches)</span>
-                        <button
-                          type="button"
-                          onClick={() => setIsItemSearchOpen(false)}
-                          className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200/60"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setItemTypeFilter('ALL')}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
-                            itemTypeFilter === 'ALL'
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                          }`}
-                        >
-                          All Items
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setItemTypeFilter('RM_BO')}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
-                            itemTypeFilter === 'RM_BO'
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                          }`}
-                        >
-                          RM &amp; BO Items
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setItemTypeFilter('DRAWING')}
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer ${
-                            itemTypeFilter === 'DRAWING'
-                              ? 'bg-sky-600 text-white shadow-xs'
-                              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                          }`}
-                        >
-                          Design Drawings
-                        </button>
-                      </div>
+                  <div className="absolute left-0 top-full mt-1.5 w-full sm:w-[560px] bg-white rounded-2xl border border-slate-200 shadow-2xl z-50 max-h-80 overflow-y-auto divide-y divide-slate-100 animate-in fade-in duration-100">
+                    <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600 sticky top-0">
+                      <span>Available Store Components ({filteredMasterItems.length} matches)</span>
+                      <button
+                        type="button"
+                        onClick={() => setIsItemSearchOpen(false)}
+                        className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200/60 cursor-pointer"
+                      >
+                        ✕
+                      </button>
                     </div>
                     {filteredMasterItems.length === 0 ? (
                       <div className="p-4 text-center text-xs text-slate-400">
-                        No matching design items found.
+                        No matching components found in Store / Design Master.
                       </div>
                     ) : (
-                      filteredMasterItems.map((mItem: any) => (
+                      filteredMasterItems.map((mItem: any, idx: number) => (
                         <button
-                          key={mItem.id || mItem._id}
+                          key={`${mItem.id || mItem._id || mItem.itemCode}-${mItem.revision || idx}`}
                           type="button"
                           onClick={() => handleAddMasterItem(mItem)}
                           className="w-full text-left p-3 hover:bg-orange-50/70 transition-colors flex items-center justify-between gap-3 group cursor-pointer"
                         >
-                          <div>
-                            <div className="flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-xs font-bold text-slate-900 group-hover:text-orange-600 font-mono">
                                 {mItem.itemCode || mItem.drawingNumber}
                               </span>
-                              <span
-                                className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-md border ${
-                                  mItem.itemType === 'DRAWING'
-                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
-                                    : 'bg-orange-50 text-orange-700 border-orange-200'
-                                }`}
-                              >
-                                {mItem.itemType === 'DRAWING' ? 'Design Drawing' : 'RM / BO'}
+                              <span className="text-[10px] font-mono font-extrabold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                {mItem.revision || 'Rev 1.0'}
                               </span>
+                              {mItem.category && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200">
+                                  {mItem.category}
+                                </span>
+                              )}
                             </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              {mItem.itemName || mItem.title} {mItem.make ? `• Make: ${mItem.make}` : ''}
+                            <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                              {mItem.itemName || mItem.title}
+                              {mItem.make ? ` • Make: ${mItem.make}` : ''}
                             </div>
                           </div>
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 shrink-0">
-                            {mItem.baseUom || 'Nos'}
-                          </span>
+                          <div className="text-right shrink-0">
+                            <div className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                              Stock: {Number(mItem.acceptedQty ?? mItem.stock ?? 0)} {mItem.baseUom || 'Nos'}
+                            </div>
+                          </div>
                         </button>
                       ))
                     )}

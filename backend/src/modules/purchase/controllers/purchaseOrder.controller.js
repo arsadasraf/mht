@@ -125,7 +125,9 @@ export const createPurchaseOrder = async (req, res, next) => {
       paymentTerms = '30 Days Net',
       deliveryPlant = 'Machine House Unit 1, Chakan, Pune',
       deliverySchedule = '',
-      notes = ''
+      notes = '',
+      quotationId = null,
+      quotationNumber = ''
     } = req.body;
 
     const resolvedProjectId = projectId ? String(projectId).toUpperCase().trim() : 'GENERAL-STOCK';
@@ -292,6 +294,8 @@ export const createPurchaseOrder = async (req, res, next) => {
           paymentTerms,
           deliveryPlant,
           deliverySchedule,
+          quotationId: quotationId || null,
+          quotationNumber: quotationNumber || '',
           comments: []
         },
         notes,
@@ -304,6 +308,36 @@ export const createPurchaseOrder = async (req, res, next) => {
         updatedByName: actorName
       }
     });
+
+    // Atomically link the generated PO number back to the source Inward Quotation (if created from a quotation)
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (quotationId && UUID_RE.test(String(quotationId))) {
+      await prisma.inwardVendorQuotation
+        .update({
+          where: { id: String(quotationId) },
+          data: {
+            linkedPoId: po.id,
+            linkedPoNumber: po.poNumber,
+            status: 'ACCEPTED_L1',
+            updatedById: req.user?.id || null,
+            updatedByName: actorName
+          }
+        })
+        .catch(() => null);
+    } else if (quotationNumber && String(quotationNumber).trim()) {
+      await prisma.inwardVendorQuotation
+        .updateMany({
+          where: { quoteNumber: String(quotationNumber).trim().toUpperCase() },
+          data: {
+            linkedPoId: po.id,
+            linkedPoNumber: po.poNumber,
+            status: 'ACCEPTED_L1',
+            updatedById: req.user?.id || null,
+            updatedByName: actorName
+          }
+        })
+        .catch(() => null);
+    }
 
     await logAuditEvent({
       req,

@@ -933,17 +933,6 @@ export default function PurchaseMastersTab({
         </Link>
 
         <Link
-          href="/purchase/masters/company"
-          className={`flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all ${activeSubTab === 'company'
-            ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-            }`}
-        >
-          <ShieldCheck size={14} />
-          <span>Company Profile &amp; PO Terms</span>
-        </Link>
-
-        <Link
           href="/purchase/masters/sub-stages"
           className={`flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all ${activeSubTab === 'sub-stages'
             ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
@@ -972,6 +961,17 @@ export default function PurchaseMastersTab({
           <Sliders size={14} />
           <span>Settings</span>
         </Link>
+
+        <Link
+          href="/purchase/masters/company"
+          className={`flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all ${activeSubTab === 'company'
+            ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+        >
+          <ShieldCheck size={14} />
+          <span>Company Info</span>
+        </Link>
       </div>
 
       {/* SUB-VIEW 3: SETTINGS & GOVERNANCE */}
@@ -983,6 +983,1178 @@ export default function PurchaseMastersTab({
           activeSubTab={resolvedSettingsSubTab}
         />
       )}
+
+      {activeSubTab === 'sub-stages' && (
+        <div className="space-y-4">
+          {/* Dedicated In-Line Table Action Toolbar (Search on Left, Add New & Reset on Right) */}
+          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+            {/* Left: Dedicated In-Line Search Bar */}
+            <div className="relative flex-1 min-w-[260px] max-w-lg">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search purchase sub-stages by name, description..."
+                value={subStageSearch}
+                onChange={(e) => setSubStageSearch(e.target.value)}
+                className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
+              />
+              {subStageSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSubStageSearch('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Right: Reset Filters + Add Sub-Stage Button */}
+            <div className="flex items-center gap-2 shrink-0">
+              {hasActiveSubStageFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetSubStageFilters}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-all cursor-pointer shadow-2xs"
+                  title="Reset all active column filters and search"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Filters</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenCreateSubStage}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+              >
+                <Plus size={14} />
+                <span>Add Sub-Stage</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Sub-Stages Table with Column-Based Excel Filters */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
+                  <tr>
+                    {/* Non-Filter Header: Row Serial Number */}
+                    <th className="py-3 px-4 w-12 text-center">#</th>
+
+                    {/* Excel Filter: Sub-Stage Name */}
+                    <th className="py-3 px-4 min-w-[280px]">
+                      <ExcelColumnFilter
+                        title="Sub-Stage Name *"
+                        columnKey="name"
+                        distinctValues={distinctSubStageNames}
+                        selectedValues={subStageExcelFilters.name}
+                        onFilterChange={(selected) => setSubStageExcelFilters((prev) => ({ ...prev, name: selected }))}
+                        currentSortField={subStageSortField}
+                        currentSortDirection={subStageSortDirection}
+                        onSortChange={handleSubStageSortChange}
+                      />
+                    </th>
+
+                    {/* Non-Filter Header: Description */}
+                    <th className="py-3 px-4 min-w-[320px]">Description</th>
+
+                    {/* Excel Filter: Status */}
+                    <th className="py-3 px-4 text-center min-w-[120px]">
+                      <ExcelColumnFilter
+                        title="Status"
+                        columnKey="status"
+                        distinctValues={distinctSubStageStatuses}
+                        selectedValues={subStageExcelFilters.status}
+                        onFilterChange={(selected) => setSubStageExcelFilters((prev) => ({ ...prev, status: selected }))}
+                        currentSortField={subStageSortField}
+                        currentSortDirection={subStageSortDirection}
+                        onSortChange={handleSubStageSortChange}
+                        align="right"
+                      />
+                    </th>
+
+                    {/* Non-Filter Header: Actions */}
+                    <th className="py-3 px-4 text-center min-w-[110px]">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {isSubStagesLoading ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-slate-400">
+                        Loading Purchase Sub-Stages...
+                      </td>
+                    </tr>
+                  ) : filteredAndSortedSubStages.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center">
+                        <div className="flex flex-col items-center justify-center text-slate-400 space-y-2">
+                          <Workflow size={32} className="text-slate-300" />
+                          <span className="text-xs font-semibold text-slate-600">
+                            {hasActiveSubStageFilters ? 'No sub-stages match your filters' : 'No Purchase Sub-Stages found'}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {hasActiveSubStageFilters
+                              ? 'Try clearing column filters or search term'
+                              : 'Click "Add Sub-Stage" to create your first purchase procurement activity.'}
+                          </span>
+                          {hasActiveSubStageFilters && (
+                            <button
+                              type="button"
+                              onClick={handleResetSubStageFilters}
+                              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 transition-all cursor-pointer shadow-xs"
+                            >
+                              <RotateCcw size={13} />
+                              <span>Reset All Filters</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAndSortedSubStages.map((s: any, idx: number) => {
+                      const isActive = s.isActive !== false;
+                      const displayName = s.name || s.subStageName || 'Unnamed Sub-Stage';
+                      return (
+                        <tr key={s.id || idx} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
+
+                          {/* Sub-Stage Name (Clickable Identifier) */}
+                          <td className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewSubStage(s)}
+                              className="font-extrabold text-slate-900 hover:text-orange-600 transition-colors text-left cursor-pointer group block"
+                              title="Click to view details and audit trail"
+                            >
+                              <span className="underline decoration-slate-300 group-hover:decoration-orange-500 underline-offset-2">
+                                {displayName}
+                              </span>
+                            </button>
+                          </td>
+
+                          {/* Description */}
+                          <td className="py-3 px-4 text-slate-600 max-w-md truncate" title={s.description}>
+                            {s.description || <span className="text-slate-300 italic">—</span>}
+                          </td>
+
+                          {/* Status */}
+                          <td className="py-3 px-4 text-center">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                              />
+                              <span>{isActive ? 'Active' : 'Inactive'}</span>
+                            </span>
+                          </td>
+
+                          {/* Row Actions */}
+                          <td className="py-3 px-4 text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewSubStage(s)}
+                                className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                                title="Preview Details & Audit Trail"
+                              >
+                                <Eye size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditSubStage(s)}
+                                className="p-1 text-slate-400 hover:text-orange-600 hover:bg-orange-50 rounded-lg transition-colors cursor-pointer"
+                                title="Edit Sub-Stage"
+                              >
+                                <Edit2 size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSubStageActive(s)}
+                                className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                                    : 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50'
+                                }`}
+                                title={isActive ? 'Deactivate Sub-Stage' : 'Activate Sub-Stage'}
+                              >
+                                {isActive ? <Lock size={14} /> : <CheckCircle2 size={14} />}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 1: VENDOR MASTER (UNIVERSAL TABLE ARCHITECTURE) */}
+      {activeSubTab === 'vendors' && (
+        <div className="space-y-4">
+          {/* Dedicated In-Line Table Action Toolbar (Search on Left, Add New & Reset on Right) */}
+          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+            {/* Left: Dedicated In-Line Search Bar */}
+            <div className="relative flex-1 min-w-[260px] max-w-lg">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search vendors by name, type, work, email, phone, GSTIN..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Right: Reset Filters + Add Vendor Button */}
+            <div className="flex items-center gap-2 shrink-0">
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-all cursor-pointer shadow-2xs"
+                  title="Reset all active column filters and search"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Filters</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenCreateVendor}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+              >
+                <Plus size={14} />
+                <span>Add New Vendor</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Vendors Table with Column-Based Excel Filters */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
+                  <tr>
+                    {/* # Row Serial */}
+                    <th className="py-3 px-3 w-10 text-center font-bold text-slate-700 tracking-wider text-[11px]">#</th>
+
+                    {/* 1. Vendor Names */}
+                    <th className="py-3 px-3 min-w-[220px]">
+                      <ExcelColumnFilter
+                        title="Vendor Names"
+                        columnKey="name"
+                        distinctValues={distinctVendorNames}
+                        selectedValues={excelFilters.name}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, name: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 2. Type */}
+                    <th className="py-3 px-3 min-w-[140px]">
+                      <ExcelColumnFilter
+                        title="Type"
+                        columnKey="type"
+                        distinctValues={distinctTypes}
+                        selectedValues={excelFilters.type}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, type: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 3. Nature of Work */}
+                    <th className="py-3 px-3 min-w-[150px]">
+                      <ExcelColumnFilter
+                        title="Nature of Work"
+                        columnKey="natureOfWork"
+                        distinctValues={distinctNatureOfWorks}
+                        selectedValues={excelFilters.natureOfWork}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, natureOfWork: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 4. Priority */}
+                    <th className="py-3 px-3 min-w-[120px]">
+                      <ExcelColumnFilter
+                        title="Priority"
+                        columnKey="priority"
+                        distinctValues={distinctPriorities}
+                        selectedValues={excelFilters.priority}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, priority: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 5. Address (Clean Plain Header) */}
+                    <th className="py-3 px-3 min-w-[180px] font-bold text-slate-700 tracking-wider text-[11px]">
+                      Address
+                    </th>
+
+                    {/* 6. Email ID */}
+                    <th className="py-3 px-3 min-w-[160px]">
+                      <ExcelColumnFilter
+                        title="Email ID"
+                        columnKey="email"
+                        distinctValues={distinctEmails}
+                        selectedValues={excelFilters.email}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, email: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 7. Contact No */}
+                    <th className="py-3 px-3 min-w-[130px]">
+                      <ExcelColumnFilter
+                        title="Contact No"
+                        columnKey="phone"
+                        distinctValues={distinctPhones}
+                        selectedValues={excelFilters.phone}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, phone: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 8. Name (Contact Person) */}
+                    <th className="py-3 px-3 min-w-[140px]">
+                      <ExcelColumnFilter
+                        title="Name"
+                        columnKey="contactPerson"
+                        distinctValues={distinctContactPersons}
+                        selectedValues={excelFilters.contactPerson}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, contactPerson: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 9. GST No */}
+                    <th className="py-3 px-3 min-w-[140px]">
+                      <ExcelColumnFilter
+                        title="GST No"
+                        columnKey="gstin"
+                        distinctValues={distinctGstins}
+                        selectedValues={excelFilters.gstin}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, gstin: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* 10. Payment Term */}
+                    <th className="py-3 px-3 min-w-[130px]">
+                      <ExcelColumnFilter
+                        title="Payment Term"
+                        columnKey="paymentTerm"
+                        distinctValues={distinctPaymentTerms}
+                        selectedValues={excelFilters.paymentTerm}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, paymentTerm: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                      />
+                    </th>
+
+                    {/* Status */}
+                    <th className="py-3 px-3 text-center min-w-[100px]">
+                      <ExcelColumnFilter
+                        title="Status"
+                        columnKey="status"
+                        distinctValues={distinctStatuses}
+                        selectedValues={excelFilters.status}
+                        onFilterChange={(selected) => setExcelFilters((prev) => ({ ...prev, status: selected }))}
+                        currentSortField={sortField}
+                        currentSortDirection={sortDirection}
+                        onSortChange={handleSortChange}
+                        align="right"
+                      />
+                    </th>
+
+                    {/* Actions */}
+                    <th className="py-3 px-3 text-center min-w-[100px] font-bold text-slate-700 tracking-wider text-[11px]">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {isLoading ? (
+                    <tr>
+                      <td colSpan={13} className="py-8 text-center text-slate-400">
+                        Loading Vendors...
+                      </td>
+                    </tr>
+                  ) : filteredAndSortedVendors.length === 0 ? (
+                    <tr>
+                      <td colSpan={13} className="py-12 text-center">
+                        <div className="flex flex-col items-center justify-center text-slate-400 space-y-2">
+                          <Building2 size={32} className="text-slate-300" />
+                          <span className="text-xs font-semibold text-slate-600">
+                            {hasActiveFilters ? 'No vendors match your search or filters' : 'No Vendors found'}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {hasActiveFilters
+                              ? 'Try clearing active filters or search term'
+                              : 'Click "Add New Vendor" to register your first supplier.'}
+                          </span>
+                          {hasActiveFilters && (
+                            <button
+                              type="button"
+                              onClick={handleResetFilters}
+                              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 transition-all cursor-pointer shadow-xs"
+                            >
+                              <RotateCcw size={13} />
+                              <span>Reset All Filters</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAndSortedVendors.map((v: any, idx: number) => {
+                      const isActive = v.isActive !== false;
+                      const priorityStr = v.priority || 'P1 - High';
+                      const isHighPriority = priorityStr.includes('P1') || priorityStr.toLowerCase().includes('high');
+                      const isMedPriority = priorityStr.includes('P2') || priorityStr.toLowerCase().includes('medium');
+
+                      return (
+                        <tr key={v.id || v._id || idx} className="hover:bg-slate-50/70 transition-colors">
+                          {/* # Serial */}
+                          <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
+
+                          {/* 1. Vendor Names (Clickable Identifier) */}
+                          <td className="py-2.5 px-3">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewVendor(v)}
+                              className="font-extrabold text-slate-900 hover:text-orange-600 transition-colors text-left cursor-pointer group block"
+                              title="Click to view full vendor dossier & audit trail"
+                            >
+                              <span className="underline decoration-slate-300 group-hover:decoration-orange-500 underline-offset-2 block">
+                                {v.name}
+                              </span>
+                              {v.vendorCode && (
+                                <span className="font-mono text-[10px] text-slate-400 block mt-0.5">
+                                  {v.vendorCode}
+                                </span>
+                              )}
+                            </button>
+                          </td>
+
+                          {/* 2. Type */}
+                          <td className="py-2.5 px-3">
+                            <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold font-mono uppercase bg-slate-100 text-slate-700 border border-slate-200">
+                              {v.type || 'MANUFACTURER'}
+                            </span>
+                          </td>
+
+                          {/* 3. Nature of Work */}
+                          <td className="py-2.5 px-3 text-slate-700 font-medium truncate max-w-[160px]" title={v.natureOfWork}>
+                            {v.natureOfWork || <span className="text-slate-300 italic">—</span>}
+                          </td>
+
+                          {/* 4. Priority */}
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isHighPriority
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : isMedPriority
+                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  isHighPriority ? 'bg-emerald-500' : isMedPriority ? 'bg-amber-500' : 'bg-slate-400'
+                                }`}
+                              />
+                              <span>{priorityStr}</span>
+                            </span>
+                          </td>
+
+                          {/* 5. Address */}
+                          <td className="py-2.5 px-3 text-slate-600 truncate max-w-[200px]" title={v.address}>
+                            {v.address || <span className="text-slate-300 italic">—</span>}
+                          </td>
+
+                          {/* 6. Email ID */}
+                          <td className="py-2.5 px-3 text-slate-700 truncate max-w-[180px]" title={v.email}>
+                            {v.email ? (
+                              <a
+                                href={`mailto:${v.email}`}
+                                className="text-sky-600 hover:text-sky-800 hover:underline"
+                              >
+                                {v.email}
+                              </a>
+                            ) : (
+                              <span className="text-slate-300 italic">—</span>
+                            )}
+                          </td>
+
+                          {/* 7. Contact No */}
+                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                            {v.phone || <span className="text-slate-300 italic">—</span>}
+                          </td>
+
+                          {/* 8. Name (Contact Person) */}
+                          <td className="py-2.5 px-3 font-medium text-slate-900">
+                            {v.contactPerson || <span className="text-slate-300 italic">—</span>}
+                          </td>
+
+                          {/* 9. GST No */}
+                          <td className="py-2.5 px-3 font-mono text-[11px] font-semibold text-slate-800 uppercase whitespace-nowrap">
+                            {v.gstin || <span className="text-slate-300 italic font-normal">—</span>}
+                          </td>
+
+                          {/* 10. Payment Term */}
+                          <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                            {v.paymentTerm || (v.paymentTermsDays ? `${v.paymentTermsDays} Days` : '30 Days Net')}
+                          </td>
+
+                          {/* Status */}
+                          <td className="py-2.5 px-3 text-center">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                                }`}
+                              />
+                              <span>{isActive ? 'Active' : 'Inactive'}</span>
+                            </span>
+                          </td>
+
+                          {/* Actions */}
+                          <td className="py-2.5 px-3 text-center">
+                            <div className="inline-flex items-center gap-1">
+                              {/* Preview */}
+                              <button
+                                type="button"
+                                onClick={() => setPreviewVendor(v)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-orange-50 text-slate-500 hover:text-orange-600 transition-colors cursor-pointer"
+                                title="Preview Vendor Dossier & Audit Trail"
+                              >
+                                <Eye size={13} />
+                              </button>
+
+                              {/* Edit */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditVendor(v)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                                title="Edit Vendor"
+                              >
+                                <Edit2 size={13} />
+                              </button>
+
+                              {/* Toggle Active */}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStatus(v)}
+                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
+                                    : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
+                                }`}
+                                title={isActive ? 'Deactivate Vendor' : 'Activate Vendor'}
+                              >
+                                {isActive ? <Lock size={13} /> : <CheckCircle2 size={13} />}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* SUB-TAB 2: DYNAMIC MASTER COMPANY PROFILE */}
+      {activeSubTab === 'company' && (
+        <form onSubmit={handleSaveCompanyProfile} className="space-y-5">
+          {/* Top Action Header Bar */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-orange-500/15 text-orange-600 border border-orange-200 flex items-center justify-center shrink-0">
+                <Building2 size={20} />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
+                  Company Profile &amp; Letterhead Master
+                </h3>
+                <p className="text-xs text-slate-500 font-medium mt-0.5">
+                  Universal master entity specifications rendered dynamically on all Outward PO sheets, PDFs, and legal correspondence.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSavingCompanyProfile}
+              className="px-6 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white font-bold text-xs shadow-xs shadow-orange-500/20 cursor-pointer transition-all flex items-center gap-2 disabled:opacity-50 shrink-0"
+            >
+              <Save size={14} />
+              <span>{isSavingCompanyProfile ? 'Saving Changes...' : 'Save Company Profile'}</span>
+            </button>
+          </div>
+
+          {/* 6-Card High-Contrast Industrial Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* CARD 1: BRAND IDENTITY & LOGOS */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <ImageIcon size={15} className="text-orange-600" />
+                  <span>Brand Identity &amp; Corporate Logos</span>
+                </h4>
+                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                  Live in PDF
+                </span>
+              </div>
+
+              {/* Live Visual Preview of Logos & Dynamic S3 Upload */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row items-center justify-around gap-6">
+                {/* Corporate Nameplate */}
+                <div className="text-center flex flex-col items-center">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
+                    Corporate Nameplate
+                  </span>
+                  <div className="h-20 min-w-[200px] px-4 py-2 bg-white rounded-xl border border-slate-200 flex items-center justify-center shadow-2xs relative group">
+                    {isUploadingLogo ? (
+                      <div className="flex flex-col items-center gap-1 text-orange-600">
+                        <Loader2 size={24} className="animate-spin" />
+                        <span className="text-[10px] font-bold">Uploading to S3...</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={companyProfile.logoUrl || '/branding/mh_logo_plate.png'}
+                        alt="Corporate Logo"
+                        className="max-h-16 w-auto object-contain"
+                      />
+                    )}
+                  </div>
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleUploadBrandingImage(f, 'logo');
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => logoInputRef.current?.click()}
+                    disabled={isUploadingLogo}
+                    className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {isUploadingLogo ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                    <span>{isUploadingLogo ? 'Uploading...' : 'Upload Logo to S3'}</span>
+                  </button>
+                </div>
+
+                {/* Circular Brand Icon */}
+                <div className="text-center flex flex-col items-center">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
+                    Circular Brand Icon
+                  </span>
+                  <div className="w-20 h-20 p-2 bg-white rounded-xl border border-slate-200 flex items-center justify-center shadow-2xs relative mx-auto group">
+                    {isUploadingIcon ? (
+                      <div className="flex flex-col items-center gap-1 text-orange-600">
+                        <Loader2 size={20} className="animate-spin" />
+                        <span className="text-[9px] font-bold">Uploading...</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={companyProfile.iconUrl || '/branding/mh_icon.png'}
+                        alt="Brand Icon"
+                        className="w-16 h-16 object-contain"
+                      />
+                    )}
+                  </div>
+                  <input
+                    ref={iconInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleUploadBrandingImage(f, 'icon');
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => iconInputRef.current?.click()}
+                    disabled={isUploadingIcon}
+                    className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {isUploadingIcon ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                    <span>{isUploadingIcon ? 'Uploading...' : 'Upload Icon to S3'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Corporate Logo S3 URL</label>
+                  <input
+                    type="text"
+                    value={companyProfile.logoUrl}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, logoUrl: e.target.value })}
+                    placeholder="/branding/mh_logo_plate.png"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Brand Circular Icon S3 URL</label>
+                  <input
+                    type="text"
+                    value={companyProfile.iconUrl}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, iconUrl: e.target.value })}
+                    placeholder="/branding/mh_icon.png"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Corporate Tagline / Slogan</label>
+                <input
+                  type="text"
+                  value={companyProfile.tagline}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, tagline: e.target.value })}
+                  placeholder="House of Innovations....."
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 italic text-orange-700 font-medium"
+                />
+              </div>
+            </div>
+
+            {/* CARD 2: CORPORATE ENTITY & LEGAL REGISTRATIONS */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <Building2 size={15} className="text-orange-600" />
+                  <span>Entity &amp; Statutory Registrations</span>
+                </h4>
+                <span className="font-mono text-[10px] font-bold bg-orange-50 text-orange-700 px-2.5 py-0.5 rounded-lg border border-orange-200">
+                  {companyProfile.cin || 'CIN'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Legal Entity Name (Registered)</label>
+                  <input
+                    type="text"
+                    required
+                    value={companyProfile.legalEntityName}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, legalEntityName: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Trade / Display Name</label>
+                  <input
+                    type="text"
+                    value={companyProfile.tradeName || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, tradeName: e.target.value })}
+                    placeholder="Machine House"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Corporate CIN</label>
+                  <input
+                    type="text"
+                    value={companyProfile.cin}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, cin: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">GSTIN Number</label>
+                  <input
+                    type="text"
+                    value={companyProfile.gstin}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, gstin: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">PAN Number</label>
+                  <input
+                    type="text"
+                    value={companyProfile.pan}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, pan: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">State &amp; State Code</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={companyProfile.state || ''}
+                      onChange={(e) => setCompanyProfile({ ...companyProfile, state: e.target.value })}
+                      placeholder="Maharashtra"
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-medium"
+                    />
+                    <input
+                      type="text"
+                      value={companyProfile.stateCode || ''}
+                      onChange={(e) => setCompanyProfile({ ...companyProfile, stateCode: e.target.value })}
+                      placeholder="27"
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono font-semibold text-center"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">MSME / Udyam Reg. No.</label>
+                  <input
+                    type="text"
+                    value={companyProfile.msmeUdyamNumber || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, msmeUdyamNumber: e.target.value })}
+                    placeholder="UDYAM-MH-26-0038192"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* CARD 3: PLANT & OPERATIONAL ADDRESSES */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <MapPin size={15} className="text-orange-600" />
+                  <span>Facilities &amp; Plant Locations</span>
+                </h4>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Registered Corporate Office</label>
+                <textarea
+                  rows={2}
+                  value={companyProfile.registeredOffice}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, registeredOffice: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Unit 1 Manufacturing Plant (Delivery Destination)</label>
+                <textarea
+                  rows={2}
+                  value={companyProfile.unit1Plant}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, unit1Plant: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Dispatch Yard / Loading Gate Address</label>
+                <textarea
+                  rows={2}
+                  value={companyProfile.dispatchAddress || ''}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, dispatchAddress: e.target.value })}
+                  placeholder="Gate No. 3, Machine House Plant 1, Chakan Phase II, Pune - 410501"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                />
+              </div>
+            </div>
+
+            {/* CARD 4: COMMUNICATION & ACCOUNTS CONTACTS */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <Mail size={15} className="text-orange-600" />
+                  <span>Official Communication &amp; Emails</span>
+                </h4>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Purchase &amp; Sourcing Email</label>
+                  <input
+                    type="email"
+                    value={companyProfile.purchaseEmail}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, purchaseEmail: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Billing &amp; Accounts Email</label>
+                  <input
+                    type="email"
+                    value={companyProfile.billingEmail}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, billingEmail: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Plant Primary Phone</label>
+                  <input
+                    type="text"
+                    value={companyProfile.phone}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, phone: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Alternate / Mobile Phone</label>
+                  <input
+                    type="text"
+                    value={companyProfile.altPhone || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, altPhone: e.target.value })}
+                    placeholder="+91 98220 18490"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Official Website URL</label>
+                  <input
+                    type="text"
+                    value={companyProfile.websiteUrl || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, websiteUrl: e.target.value })}
+                    placeholder="https://machinehouse.in"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* CARD 5: BANKING & SETTLEMENT CREDENTIALS */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <CreditCard size={15} className="text-orange-600" />
+                  <span>Banking &amp; Remittance Details</span>
+                </h4>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Bank Name</label>
+                  <input
+                    type="text"
+                    value={companyProfile.bankName}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, bankName: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Branch Name</label>
+                  <input
+                    type="text"
+                    value={companyProfile.bankBranch}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, bankBranch: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Account Number</label>
+                  <input
+                    type="text"
+                    value={companyProfile.accountNumber}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, accountNumber: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Account Type</label>
+                  <input
+                    type="text"
+                    value={companyProfile.accountType || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, accountType: e.target.value })}
+                    placeholder="Current Account"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">IFSC Code</label>
+                  <input
+                    type="text"
+                    value={companyProfile.ifscCode}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, ifscCode: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">SWIFT / BIC Code</label>
+                  <input
+                    type="text"
+                    value={companyProfile.swiftCode || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, swiftCode: e.target.value })}
+                    placeholder="HDFCINBB"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* CARD 6: AUTHORIZED SIGNATORY & PLANT AUTHORITY */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+              <div className="pb-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <UserCheck size={15} className="text-orange-600" />
+                  <span>Authorized Signatory &amp; Approval Stamp</span>
+                </h4>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Authorized Signatory Full Name</label>
+                <input
+                  type="text"
+                  value={companyProfile.authorizedSignatory}
+                  onChange={(e) => setCompanyProfile({ ...companyProfile, authorizedSignatory: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-bold text-slate-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Designation</label>
+                  <input
+                    type="text"
+                    value={companyProfile.signatoryDesignation}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, signatoryDesignation: e.target.value })}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Department</label>
+                  <input
+                    type="text"
+                    value={companyProfile.department || ''}
+                    onChange={(e) => setCompanyProfile({ ...companyProfile, department: e.target.value })}
+                    placeholder="Corporate & Operations"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-medium"
+                  />
+                </div>
+              </div>
+
+              {/* Digital Stamp Preview */}
+              <div className="p-3 border-2 border-dashed border-orange-300 rounded-xl bg-orange-50/40 text-left">
+                <span className="text-[10px] font-black uppercase text-orange-700 tracking-wider block">
+                  Official Digital Approval Stamp Stamp Preview
+                </span>
+                <div className="text-[11px] font-bold text-slate-900 mt-1">
+                  For {companyProfile.legalEntityName}
+                </div>
+                <div className="text-[10px] text-slate-600 font-medium">
+                  {companyProfile.authorizedSignatory} ({companyProfile.signatoryDesignation})
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* CARD 7: STANDARD PURCHASE ORDER TERMS & CONDITIONS BUILDER */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+            <div className="pb-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-2">
+                  <FileText size={15} className="text-orange-600" />
+                  <span>Standard Outward Purchase Order Terms &amp; Conditions Clauses</span>
+                </h4>
+                <p className="text-xs text-slate-500 font-medium mt-0.5">
+                  These numbered clauses appear automatically on all Outward Purchase Order PDF sheets.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddPoTerm}
+                className="px-3.5 py-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Plus size={13} />
+                <span>Add Clause</span>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {companyProfile.standardPoTerms.map((term: string, idx: number) => (
+                <div key={idx} className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/50">
+                  <span className="w-6 h-6 rounded-lg bg-white border border-slate-300 text-slate-700 font-mono font-bold text-xs flex items-center justify-center shrink-0 mt-1">
+                    {idx + 1}
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={term}
+                    onChange={(e) => handleUpdatePoTerm(idx, e.target.value)}
+                    className="flex-1 px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500 font-medium leading-relaxed"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePoTerm(idx)}
+                    className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer shrink-0 mt-0.5"
+                    title="Remove Clause"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Bottom Save Action Bar */}
+          <div className="pt-2 flex justify-end">
+            <button
+              type="submit"
+              disabled={isSavingCompanyProfile}
+              className="px-8 py-3 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white font-bold text-xs shadow-xs shadow-orange-500/20 cursor-pointer transition-all flex items-center gap-2 disabled:opacity-50"
+            >
+              <Save size={15} />
+              <span>{isSavingCompanyProfile ? 'Saving Company Profile...' : 'Save Company Profile'}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* ADD / EDIT SUB-STAGE MODAL */}
       {subStageModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 md:p-6 overflow-y-auto">
@@ -995,7 +2167,7 @@ export default function PurchaseMastersTab({
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    {subStageModal.mode === 'CREATE' ? 'Add New Purchase Sub-Stage' : `Edit Sub-Stage — ${subStageForm.name}`}
+                    {subStageModal.mode === 'CREATE' ? 'Add New Purchase Sub-Stage' : `Edit Sub-Stage â€” ${subStageForm.name}`}
                   </h3>
                 </div>
               </div>
@@ -1185,7 +2357,7 @@ export default function PurchaseMastersTab({
                             dateStyle: 'medium',
                             timeStyle: 'short'
                           })
-                          : '—'}
+                          : 'â€”'}
                       </span>
                     </div>
                   </div>
@@ -1221,7 +2393,7 @@ export default function PurchaseMastersTab({
                             dateStyle: 'medium',
                             timeStyle: 'short'
                           })
-                          : '—'}
+                          : 'â€”'}
                       </span>
                     </div>
                   </div>
@@ -1244,7 +2416,7 @@ export default function PurchaseMastersTab({
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    {vendorModal.mode === 'CREATE' ? 'Add New Vendor' : `Edit Vendor — ${vendorForm.name}`}
+                    {vendorModal.mode === 'CREATE' ? 'Add New Vendor' : `Edit Vendor â€” ${vendorForm.name}`}
                   </h3>
                 </div>
               </div>
@@ -1483,7 +2655,7 @@ export default function PurchaseMastersTab({
                       />
                       <span>{previewVendor.isActive !== false ? 'Active' : 'Inactive'}</span>
                     </span>
-                    <span className="text-slate-300">•</span>
+                    <span className="text-slate-300">â€¢</span>
                     <span className="text-[11px] text-slate-500 font-medium">
                       {previewVendor.type || 'MANUFACTURER'}
                     </span>
@@ -1533,7 +2705,7 @@ export default function PurchaseMastersTab({
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">GSTIN</span>
                   <span className="text-xs font-bold font-mono text-slate-900 block mt-1">
-                    {previewVendor.gstin || '—'}
+                    {previewVendor.gstin || 'â€”'}
                   </span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
@@ -1554,19 +2726,19 @@ export default function PurchaseMastersTab({
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Contact Person</span>
                     <span className="text-xs font-semibold text-slate-800 block mt-0.5">
-                      {previewVendor.contactPerson || '—'}
+                      {previewVendor.contactPerson || 'â€”'}
                     </span>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Phone / Mobile</span>
                     <span className="text-xs font-mono font-semibold text-slate-800 block mt-0.5">
-                      {previewVendor.phone || '—'}
+                      {previewVendor.phone || 'â€”'}
                     </span>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Email Address</span>
                     <span className="text-xs font-semibold text-slate-800 block mt-0.5 truncate">
-                      {previewVendor.email || '—'}
+                      {previewVendor.email || 'â€”'}
                     </span>
                   </div>
                 </div>
@@ -1621,7 +2793,7 @@ export default function PurchaseMastersTab({
                             dateStyle: 'medium',
                             timeStyle: 'short'
                           })
-                          : '—'}
+                          : 'â€”'}
                       </span>
                     </div>
                   </div>
@@ -1657,7 +2829,7 @@ export default function PurchaseMastersTab({
                             dateStyle: 'medium',
                             timeStyle: 'short'
                           })
-                          : '—'}
+                          : 'â€”'}
                       </span>
                     </div>
                   </div>

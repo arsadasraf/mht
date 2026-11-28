@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { findInventoryItem } from '../../store/utils/inventoryRevision.helper.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -91,10 +92,10 @@ export const resolveScnCorrectiveAction = async (req, res, next) => {
 
     // Step 1 (Option A): Release rejectedQty from rejectedHoldQty -> Store Stock (acceptedQty)
     if (cleanCode && rejQty > 0 && !existing.stockReleased) {
-      const inv = await prisma.inventoryItem.findUnique({ where: { itemCode: cleanCode } });
+      const inv = await findInventoryItem(prisma, cleanCode, existing.revision);
       if (inv) {
         await prisma.inventoryItem.update({
-          where: { itemCode: cleanCode },
+          where: { id: inv.id },
           data: {
             rejectedHoldQty: Math.max(0, (inv.rejectedHoldQty || 0) - rejQty),
             acceptedQty: (inv.acceptedQty || 0) + rejQty,
@@ -144,10 +145,10 @@ export const resolveScnCorrectiveAction = async (req, res, next) => {
 
         // Deduct from available stock on DC dispatch so stock ledger stays balanced
         if (cleanCode && rejQty > 0) {
-          const invAfter = await prisma.inventoryItem.findUnique({ where: { itemCode: cleanCode } });
+          const invAfter = await findInventoryItem(prisma, cleanCode, existing.revision);
           if (invAfter) {
             await prisma.inventoryItem.update({
-              where: { itemCode: cleanCode },
+              where: { id: invAfter.id },
               data: {
                 acceptedQty: Math.max(0, (invAfter.acceptedQty || 0) - rejQty),
                 issuedQty: (invAfter.issuedQty || 0) + rejQty,
@@ -192,10 +193,10 @@ export const resolveScnCorrectiveAction = async (req, res, next) => {
 
         // Deduct from available stock on Vendor Return so stock ledger stays balanced
         if (cleanCode && rejQty > 0) {
-          const invAfter = await prisma.inventoryItem.findUnique({ where: { itemCode: cleanCode } });
+          const invAfter = await findInventoryItem(prisma, cleanCode, existing.revision);
           if (invAfter) {
             await prisma.inventoryItem.update({
-              where: { itemCode: cleanCode },
+              where: { id: invAfter.id },
               data: {
                 acceptedQty: Math.max(0, (invAfter.acceptedQty || 0) - rejQty),
                 updatedById: req.user?.id || null,

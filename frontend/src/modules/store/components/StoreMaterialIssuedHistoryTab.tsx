@@ -28,6 +28,7 @@ import {
   useGetMaterialRequestsQuery,
   useDeleteMaterialRequestMutation
 } from '../api/storeApi';
+import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import { ExcelColumnFilter } from '../../../components/ui/ExcelColumnFilter';
 import MaterialRequestModal from './modals/MaterialRequestModal';
 
@@ -51,9 +52,23 @@ export default function StoreMaterialIssuedHistoryTab() {
   };
 
   const { data: mrData, isLoading: isLoadingMrs } = useGetMaterialRequestsQuery({ status: 'ISSUED' });
+  const { data: projectsData } = useGetProjectsQuery({});
   const [deleteMrTrigger, { isLoading: isDeleting }] = useDeleteMaterialRequestMutation();
 
   const materialIssues = useMemo(() => mrData?.materialRequests || [], [mrData]);
+  const projects = useMemo(() => projectsData?.projects || [], [projectsData]);
+
+  const resolveCustomerForIssue = (projectId?: string) => {
+    if (!projectId) return null;
+    const norm = projectId.trim().toUpperCase();
+    return (
+      projects.find(
+        (p: any) =>
+          String(p.workOrderNumber || '').trim().toUpperCase() === norm ||
+          String(p.projectId || '').trim().toUpperCase() === norm
+      ) || null
+    );
+  };
   const timePolicy = mrData?.timePolicy || {
     allowIssueEdit: true,
     allowIssueDelete: true,
@@ -454,9 +469,23 @@ export default function StoreMaterialIssuedHistoryTab() {
                         {issue.mrNumber}
                       </td>
 
-                      {/* Work Order */}
-                      <td className="py-3 px-3 font-mono font-bold text-slate-900">
-                        {issue.projectId}
+                      {/* Work Order & Customer */}
+                      <td className="py-3 px-3">
+                        <div className="font-mono font-bold text-slate-900">{issue.projectId}</div>
+                        {(() => {
+                          const proj = resolveCustomerForIssue(issue.projectId);
+                          if (!proj || (!proj.customerCode && !proj.customerName)) return null;
+                          return (
+                            <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                              {proj.customerCode && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[9px] font-bold">
+                                  {proj.customerCode}
+                                </span>
+                              )}
+                              <span className="text-[11px] font-semibold text-slate-600">{proj.customerName}</span>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Department / Workstation */}

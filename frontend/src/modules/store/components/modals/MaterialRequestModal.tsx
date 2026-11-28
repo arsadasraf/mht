@@ -17,6 +17,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { useGetProjectsQuery } from '../../../project-setup/api/projectApi';
+import { useGetCustomersQuery } from '../../../crm/api/crmApi';
 import {
   useGetWorkOrderBomItemsQuery,
   useCreateMaterialRequestMutation,
@@ -24,6 +25,7 @@ import {
   useGetInventoryQuery
 } from '../../api/storeApi';
 import SmartSelect from '../../../../components/ui/SmartSelect';
+import { formatCustomerLabel } from '../../../../utils/customerDisplay';
 
 interface RequestLineItem {
   id: string;
@@ -64,27 +66,35 @@ export default function MaterialRequestModal({
   onSuccess,
   editingRequest
 }: MaterialRequestModalProps) {
-  // Projects / Work Orders Query
+  // Projects / Work Orders & Customers Query
   const { data: projectsData, isLoading: isLoadingProjects } = useGetProjectsQuery(
     {},
     { skip: !isOpen }
   );
+  const { data: customersData } = useGetCustomersQuery({}, { skip: !isOpen });
+
   const projects = useMemo(() => {
     const list = projectsData?.projects || [];
     return list.filter((p: any) => p.status !== 'DISPATCHED' && p.status !== 'COMPLETED');
   }, [projectsData]);
+  const customers = useMemo(() => customersData?.customers || [], [customersData]);
 
   // Form State
   const [selectedWorkOrder, setSelectedWorkOrder] = useState('');
+  const [selectedCustomerCode, setSelectedCustomerCode] = useState('');
+  const [selectedCustomerName, setSelectedCustomerName] = useState('');
   const [department, setDepartment] = useState('MECHANICAL_ASSEMBLY');
   const [priority, setPriority] = useState<'NORMAL' | 'HIGH' | 'LINE_STOP'>('NORMAL');
   const [requiredDate, setRequiredDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
   const [lineItems, setLineItems] = useState<RequestLineItem[]>([]);
   const [errorMessage, setErrorMessage] = useState('');
+  const [itemSearchTerm, setItemSearchTerm] = useState('');
+  const [isItemSearchOpen, setIsItemSearchOpen] = useState(false);
 
   // Selected Project Object
   const currentProject = useMemo(() => {
+    if (!selectedWorkOrder) return null;
     return projects.find(
       (p: any) =>
         (p.workOrderNumber && p.workOrderNumber.toUpperCase() === selectedWorkOrder.toUpperCase()) ||
@@ -95,14 +105,36 @@ export default function MaterialRequestModal({
   // Query Attached BOM Items for Selected Work Order
   const { data: bomData, isLoading: isLoadingBom } = useGetWorkOrderBomItemsQuery(
     currentProject?.projectId || selectedWorkOrder,
-    { skip: !isOpen || !selectedWorkOrder }
+    { skip: !isOpen || !selectedWorkOrder || selectedWorkOrder === 'GENERAL-STORE' }
   );
 
   const attachedBomItems = useMemo(() => bomData?.items || [], [bomData]);
 
-  // General inventory for custom line item live stock lookups
-  const { data: invData } = useGetInventoryQuery({ category: 'RM_BO' }, { skip: !isOpen });
-  const storeInventory = useMemo(() => invData?.items || [], [invData]);
+  // Available Store / Design Master Components (zero RM-BO, each revision treated as a separate part)
+  const { data: invData } = useGetInventoryQuery({ category: 'DRAWINGS' }, { skip: !isOpen });
+  const storeInventory = useMemo(
+    () =>
+      (Array.isArray(invData?.items) ? invData.items : []).map((it: any) => ({
+        ...it,
+        revision: String(it.revision || 'Rev 1.0').trim()
+      })),
+    [invData]
+  );
+
+  const filteredStoreItems = useMemo(() => {
+    if (!itemSearchTerm.trim()) return storeInventory.slice(0, 30);
+    const q = itemSearchTerm.toLowerCase().trim();
+    return storeInventory
+      .filter((it: any) => {
+        const code = (it.itemCode || it.drawingNumber || '').toLowerCase();
+        const name = (it.itemName || it.title || '').toLowerCase();
+        const rev = (it.revision || '').toLowerCase();
+        const make = (it.make || '').toLowerCase();
+        const cat = (it.category || '').toLowerCase();
+        return code.includes(q) || name.includes(q) || rev.includes(q) || make.includes(q) || cat.includes(q);
+      })
+      .slice(0, 35);
+  }, [storeInventory, itemSearchTerm]);
 
   // Mutations
   const [createMrTrigger, { isLoading: isCreating }] = useCreateMaterialRequestMutation();
@@ -112,6 +144,13 @@ export default function MaterialRequestModal({
   useEffect(() => {
     if (editingRequest) {
       setSelectedWorkOrder(editingRequest.projectId || '');
+      const proj = projects.find(
+        (p: any) =>
+          (p.workOrderNumber || '').toUpperCase() === String(editingRequest.projectId || '').toUpperCase() ||
+          (p.projectId || '').toUpperCase() === String(editingRequest.projectId || '').toUpperCase()
+      );
+      setSelectedCustomerCode(proj?.customerCode || '');
+      setSelectedCustomerName(proj?.customerName || '');
       setDepartment(editingRequest.department || 'MECHANICAL_ASSEMBLY');
       setNotes(editingRequest.notes || '');
       if (Array.isArray(editingRequest.items)) {
@@ -129,37 +168,42 @@ export default function MaterialRequestModal({
           }))
         );
       }
-    } else {
-      // Default to first open project if available
-      if (projects.length > 0 && !selectedWorkOrder) {
-        setSelectedWorkOrder(projects[0].workOrderNumber || projects[0].projectId);
-      }
     }
-  }, [editingRequest, projects, selectedWorkOrder]);
+  }, [editingRequest, projects]);
+
+  // Sync Customer automatically when Work Order changes
+  useEffect(() => {
+    if (currentProject) {
+      setSelectedCustomerCode(currentProject.customerCode || '');
+      setSelectedCustomerName(currentProject.customerName || '');
+    }
+  }, [currentProject]);
 
   if (!isOpen) return null;
 
-  // Transfer single item from attached BOM into request lines
+  // Transfer single item from attached BOM into request lines (keyed strictly by itemCode + revision)
   const handleFetchBomItem = (item: any) => {
-    if (item.liveAvailableStock <= 0) return; // Disallowed if out of stock
-    const code = item.itemCode.toUpperCase().trim();
-    const existingIdx = lineItems.findIndex((it) => it.itemCode.toUpperCase() === code);
+    if (Number(item.liveAvailableStock || 0) <= 0) return;
+    const code = String(item.itemCode || '').toUpperCase().trim();
+    const rev = String(item.revision || 'Rev 1.0').trim();
+    const existingIdx = lineItems.findIndex(
+      (it) =>
+        it.itemCode.toUpperCase() === code &&
+        String(it.revision || 'Rev 1.0').trim().toUpperCase() === rev.toUpperCase()
+    );
 
     const planned = Number(item.plannedQty || 1);
     const available = Number(item.liveAvailableStock || 0);
     const initialQty = Math.min(planned, available);
 
-    if (existingIdx >= 0) {
-      // Already added, focus or alert
-      return;
-    }
+    if (existingIdx >= 0) return;
 
     const newLine: RequestLineItem = {
-      id: `line-${code}-${Date.now()}`,
+      id: `line-${code}-${rev}-${Date.now()}`,
       itemCode: code,
       itemName: item.itemName,
       description: item.description || '',
-      revision: item.revision || 'Rev 1.0',
+      revision: rev,
       uom: item.uom || 'Nos',
       requestedQty: initialQty > 0 ? initialQty : 1,
       liveAvailableStock: available,
@@ -169,24 +213,29 @@ export default function MaterialRequestModal({
     setLineItems((prev) => [...prev, newLine]);
   };
 
-  // Fetch all in-stock attached items at once
+  // Fetch all in-stock attached items at once (keyed by itemCode + revision)
   const handleFetchAllInStockItems = () => {
     const inStock = attachedBomItems.filter((i: any) => Number(i.liveAvailableStock) > 0);
     if (inStock.length === 0) return;
 
     const newLines: RequestLineItem[] = [];
     inStock.forEach((item: any) => {
-      const code = item.itemCode.toUpperCase().trim();
-      const alreadyPresent = lineItems.some((it) => it.itemCode.toUpperCase() === code);
+      const code = String(item.itemCode || '').toUpperCase().trim();
+      const rev = String(item.revision || 'Rev 1.0').trim();
+      const alreadyPresent = lineItems.some(
+        (it) =>
+          it.itemCode.toUpperCase() === code &&
+          String(it.revision || 'Rev 1.0').trim().toUpperCase() === rev.toUpperCase()
+      );
       if (!alreadyPresent) {
         const planned = Number(item.plannedQty || 1);
         const available = Number(item.liveAvailableStock || 0);
         newLines.push({
-          id: `line-${code}-${Date.now()}-${Math.random()}`,
+          id: `line-${code}-${rev}-${Date.now()}-${Math.random()}`,
           itemCode: code,
           itemName: item.itemName,
           description: item.description || '',
-          revision: item.revision || 'Rev 1.0',
+          revision: rev,
           uom: item.uom || 'Nos',
           requestedQty: Math.min(planned, available),
           liveAvailableStock: available,
@@ -200,20 +249,44 @@ export default function MaterialRequestModal({
     }
   };
 
-  // Add empty custom line item
-  const handleAddCustomLine = () => {
-    setLineItems((prev) => [
-      ...prev,
-      {
-        id: `custom-${Date.now()}`,
-        itemCode: '',
-        itemName: '',
-        uom: 'Nos',
-        requestedQty: 1,
-        liveAvailableStock: 0,
-        remarks: ''
+  // Pick available Store / Design Master Component (each revision treated as a separate part)
+  const handleAddStoreItem = (mItem: any) => {
+    const available = Number(mItem.acceptedQty ?? mItem.stock ?? 0);
+    if (available <= 0) return;
+    const code = String(mItem.itemCode || mItem.drawingNumber || '').toUpperCase().trim();
+    const rev = String(mItem.revision || 'Rev 1.0').trim();
+    const name = String(mItem.itemName || mItem.title || code).trim();
+
+    setLineItems((prev) => {
+      const existingIdx = prev.findIndex(
+        (it) =>
+          it.itemCode.toUpperCase() === code &&
+          String(it.revision || 'Rev 1.0').trim().toUpperCase() === rev.toUpperCase()
+      );
+      if (existingIdx >= 0) {
+        return prev.map((line, i) =>
+          i === existingIdx
+            ? { ...line, requestedQty: Math.min(available, (Number(line.requestedQty) || 0) + 1) }
+            : line
+        );
       }
-    ]);
+      return [
+        ...prev,
+        {
+          id: `store-${code}-${rev}-${Date.now()}-${Math.random()}`,
+          itemCode: code,
+          itemName: name,
+          description: mItem.description || '',
+          revision: rev,
+          uom: mItem.baseUom || 'Nos',
+          requestedQty: 1,
+          liveAvailableStock: available,
+          remarks: ''
+        }
+      ];
+    });
+    setItemSearchTerm('');
+    setIsItemSearchOpen(false);
   };
 
   // Remove line item
@@ -261,13 +334,8 @@ export default function MaterialRequestModal({
     e.preventDefault();
     setErrorMessage('');
 
-    if (!selectedWorkOrder.trim()) {
-      setErrorMessage('Please select an Open Work Order to link this material request.');
-      return;
-    }
-
     if (lineItems.length === 0) {
-      setErrorMessage('Please add at least one line item to this request.');
+      setErrorMessage('Please add at least one line item from the attached BOM or available Store components.');
       return;
     }
 
@@ -286,12 +354,23 @@ export default function MaterialRequestModal({
     }
 
     try {
+      const customerNoteTag =
+        selectedCustomerCode || selectedCustomerName
+          ? `Customer: ${formatCustomerLabel(selectedCustomerCode, selectedCustomerName)}`
+          : '';
+      const combinedNotes =
+        customerNoteTag && !notes.includes(customerNoteTag)
+          ? notes.trim()
+            ? `${customerNoteTag} | ${notes.trim()}`
+            : customerNoteTag
+          : notes.trim();
+
       const payload = {
-        projectId: selectedWorkOrder.trim().toUpperCase(),
+        projectId: selectedWorkOrder.trim() ? selectedWorkOrder.trim().toUpperCase() : 'GENERAL-STORE',
         department,
         priority,
         requiredDate,
-        notes: notes.trim(),
+        notes: combinedNotes,
         items: lineItems.map((it) => ({
           itemCode: it.itemCode.trim().toUpperCase(),
           itemName: it.itemName.trim(),
@@ -324,22 +403,17 @@ export default function MaterialRequestModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl lg:max-w-6xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] xl:max-w-[1520px] max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header Ribbon Standard: Crisp White with Amber Stripe */}
         <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
               <Wrench size={18} />
             </div>
-            <div>
-              <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
-                {editingRequest ? `Edit Material Request (${editingRequest.mrNumber})` : 'New Material Request'}
-              </h3>
-              <p className="text-[11px] text-slate-500 font-medium">
-                Select an open Work Order, fetch attached BOM parts with live stock verification, and requisition materials
-              </p>
-            </div>
+            <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
+              {editingRequest ? `Edit Material Request — ${editingRequest.mrNumber}` : 'New Material Request'}
+            </h3>
           </div>
 
           <button
@@ -361,55 +435,73 @@ export default function MaterialRequestModal({
             </div>
           )}
 
-          {/* SECTION 1: Open Work Order Dropdown & Requisition Details */}
+          {/* SECTION 1: Work Order, Customer & Requisition Details */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 bg-slate-50/80 p-4 rounded-2xl border border-slate-200">
-            {/* Open Work Orders Dropdown */}
-            <div className="sm:col-span-6 space-y-1">
+            {/* Work Order Dropdown (Optional — links attached BOM & Customer) */}
+            <div className="sm:col-span-4 space-y-1">
               <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
-                Open Work Order <span className="text-red-500">*</span>
+                Work Order (Optional)
               </label>
               {isLoadingProjects ? (
-                <div className="text-xs text-slate-400 py-2">Loading open work orders...</div>
-              ) : projects.length === 0 ? (
-                <div className="text-xs text-amber-700 italic py-2">
-                  No active work orders found. You can enter a custom work order identifier below.
-                </div>
+                <div className="text-xs text-slate-400 py-2">Loading work orders...</div>
               ) : (
-                <div className="relative">
-                  <SmartSelect
-                    value={selectedWorkOrder}
-                    onChange={(e) => setSelectedWorkOrder(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 transition-all cursor-pointer"
-                    required
-                  >
-                    <option value="">-- Choose Open Work Order ({projects.length} Active) --</option>
-                    {projects.map((p: any) => {
-                      const woCode = p.workOrderNumber || p.projectId;
-                      return (
-                        <option key={p.id} value={woCode}>
-                          {woCode} • {p.customerName || 'Customer'} {p.machineModel ? `(${p.machineModel})` : ''}
-                        </option>
-                      );
-                    })}
-                  </SmartSelect>
-                </div>
-              )}
-              {currentProject && (
-                <p className="text-[11px] text-slate-500 font-medium">
-                  {currentProject.projectName} • Model: <span className="font-semibold text-slate-800">{currentProject.machineModel || 'N/A'}</span>
-                </p>
+                <SmartSelect
+                  value={selectedWorkOrder}
+                  onChange={(e) => setSelectedWorkOrder(e.target.value)}
+                  className="w-full"
+                >
+                  <option value="">General Shopfloor / No Work Order</option>
+                  {projects.map((p: any) => {
+                    const woCode = p.workOrderNumber || p.projectId;
+                    const custLabel = formatCustomerLabel(p.customerCode, p.customerName);
+                    return (
+                      <option key={p.id} value={woCode}>
+                        {woCode}
+                        {custLabel ? ` — ${custLabel}` : ''}
+                        {p.machineModel ? ` • ${p.machineModel}` : ''}
+                      </option>
+                    );
+                  })}
+                </SmartSelect>
               )}
             </div>
 
-            {/* Department / Workstation */}
-            <div className="sm:col-span-3 space-y-1">
+            {/* Customer (Auto-Linked from Work Order or Selectable) */}
+            <div className="sm:col-span-4 space-y-1">
               <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
-                Workstation / Bay <span className="text-red-500">*</span>
+                Customer
+              </label>
+              <SmartSelect
+                value={selectedCustomerCode || selectedCustomerName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const found = customers.find(
+                    (c: any) => c.customerCode === val || c.companyName === val
+                  );
+                  setSelectedCustomerCode(found?.customerCode || '');
+                  setSelectedCustomerName(found?.companyName || val);
+                }}
+                placeholder="Select Customer..."
+                className="w-full"
+              >
+                <option value="">No specific customer</option>
+                {customers.map((c: any) => (
+                  <option key={c.id} value={c.customerCode || c.companyName}>
+                    {formatCustomerLabel(c.customerCode, c.companyName)}
+                  </option>
+                ))}
+              </SmartSelect>
+            </div>
+
+            {/* Department / Workstation */}
+            <div className="sm:col-span-2 space-y-1">
+              <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                Workstation <span className="text-red-500">*</span>
               </label>
               <SmartSelect
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 transition-all cursor-pointer"
+                className="w-full"
               >
                 {WORKSTATIONS.map((ws) => (
                   <option key={ws.value} value={ws.value}>
@@ -420,14 +512,14 @@ export default function MaterialRequestModal({
             </div>
 
             {/* Priority */}
-            <div className="sm:col-span-3 space-y-1">
+            <div className="sm:col-span-2 space-y-1">
               <label className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
                 Priority
               </label>
               <SmartSelect
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as any)}
-                className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 transition-all cursor-pointer"
+                className="w-full"
               >
                 {PRIORITIES.map((pr) => (
                   <option key={pr.value} value={pr.value}>
@@ -492,13 +584,21 @@ export default function MaterialRequestModal({
                     <tbody className="divide-y divide-amber-100/60">
                       {attachedBomItems.map((bItem: any) => {
                         const inStock = Number(bItem.liveAvailableStock || 0) > 0;
+                        const bRev = String(bItem.revision || 'Rev 1.0').trim().toUpperCase();
                         const isAlreadyAdded = lineItems.some(
-                          (it) => it.itemCode.toUpperCase() === bItem.itemCode.toUpperCase()
+                          (it) =>
+                            it.itemCode.toUpperCase() === String(bItem.itemCode || '').toUpperCase() &&
+                            String(it.revision || 'Rev 1.0').trim().toUpperCase() === bRev
                         );
                         return (
                           <tr key={bItem.id} className="hover:bg-amber-50/50 transition-colors">
                             <td className="py-2 px-3">
-                              <div className="font-mono font-bold text-slate-900">{bItem.itemCode}</div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-bold text-slate-900">{bItem.itemCode}</span>
+                                <span className="text-[10px] font-mono font-extrabold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                  {bItem.revision || 'Rev 1.0'}
+                                </span>
+                              </div>
                               <div className="text-[11px] text-slate-500 truncate max-w-sm">
                                 {bItem.itemName}
                               </div>
@@ -552,27 +652,96 @@ export default function MaterialRequestModal({
             </div>
           )}
 
-          {/* SECTION 3: Request Lines Table with Strict Live Stock Ceiling Validation */}
+          {/* SECTION 3: Request Lines Table with Searchable Store Component Picker (Zero Custom / Zero RM-BO) */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <h4 className="text-xs font-extrabold text-slate-900 flex items-center gap-2">
-                  <Boxes size={15} className="text-orange-500" />
-                  <span>Requisition Line Items ({lineItems.length})</span>
-                </h4>
-                <p className="text-[10px] text-slate-500">
-                  Requested quantity cannot exceed live available stock in Store
-                </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
+              <div className="relative w-full sm:w-[440px]">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={itemSearchTerm}
+                    onFocus={() => setIsItemSearchOpen(true)}
+                    onChange={(e) => {
+                      setItemSearchTerm(e.target.value);
+                      setIsItemSearchOpen(true);
+                    }}
+                    placeholder="Search available store component, revision, make to add..."
+                    className="w-full pl-9 pr-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-orange-500 focus:outline-hidden"
+                  />
+                </div>
+
+                {isItemSearchOpen && (
+                  <div className="absolute left-0 top-full mt-1.5 w-full sm:w-[560px] bg-white rounded-2xl border border-slate-200 shadow-2xl z-50 max-h-80 overflow-y-auto divide-y divide-slate-100">
+                    <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-600 sticky top-0">
+                      <span>Available Store Components ({filteredStoreItems.length} matches)</span>
+                      <button
+                        type="button"
+                        onClick={() => setIsItemSearchOpen(false)}
+                        className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200/60 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    {filteredStoreItems.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-400">
+                        No matching components found in Store.
+                      </div>
+                    ) : (
+                      filteredStoreItems.map((mItem: any, idx: number) => {
+                        const avail = Number(mItem.acceptedQty ?? mItem.stock ?? 0);
+                        return (
+                          <button
+                            key={`${mItem.id || mItem._id || mItem.itemCode}-${mItem.revision || idx}`}
+                            type="button"
+                            disabled={avail <= 0}
+                            onClick={() => handleAddStoreItem(mItem)}
+                            className={`w-full text-left p-3 transition-colors flex items-center justify-between gap-3 ${
+                              avail > 0
+                                ? 'hover:bg-orange-50/70 cursor-pointer'
+                                : 'opacity-50 cursor-not-allowed bg-slate-50/60'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-bold text-slate-900 font-mono">
+                                  {mItem.itemCode || mItem.drawingNumber}
+                                </span>
+                                <span className="text-[10px] font-mono font-extrabold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                  {mItem.revision || 'Rev 1.0'}
+                                </span>
+                                {mItem.category && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200">
+                                    {mItem.category}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                                {mItem.itemName || mItem.title}
+                                {mItem.make ? ` • Make: ${mItem.make}` : ''}
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border shrink-0 ${
+                                avail > 0
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-red-50 text-red-700 border-red-200'
+                              }`}
+                            >
+                              {avail > 0 ? `Stock: ${avail} ${mItem.baseUom || 'Nos'}` : 'Out of Stock'}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={handleAddCustomLine}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors shrink-0 cursor-pointer"
-              >
-                <Plus size={14} />
-                <span>Custom Item</span>
-              </button>
+              <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
+                <Boxes size={15} className="text-orange-500" />
+                <span>Requisition Line Items ({lineItems.length})</span>
+              </div>
             </div>
 
             {/* Table */}
@@ -614,39 +783,20 @@ export default function MaterialRequestModal({
                           >
                             <td className="py-3 px-3 text-center text-slate-400 font-bold">{idx + 1}</td>
 
-                            {/* Item Code & Description */}
+                            {/* Item Code, Revision & Name */}
                             <td className="py-3 px-3">
-                              <div className="space-y-1">
-                                <input
-                                  type="text"
-                                  value={item.itemCode}
-                                  onChange={(e) =>
-                                    handleUpdateLine(item.id, 'itemCode', e.target.value.toUpperCase())
-                                  }
-                                  placeholder="Item code..."
-                                  className="font-mono font-bold text-orange-600 text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white focus:border-orange-500 w-44"
-                                  required
-                                />
-                                <input
-                                  type="text"
-                                  value={item.itemName}
-                                  onChange={(e) => handleUpdateLine(item.id, 'itemName', e.target.value)}
-                                  placeholder="Item description..."
-                                  className="w-full text-xs font-semibold text-slate-900 px-2 py-1 rounded-lg border border-slate-200 bg-white focus:border-orange-500"
-                                  required
-                                />
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-bold text-orange-600 text-xs">{item.itemCode}</span>
+                                <span className="text-[10px] font-mono font-extrabold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                  {item.revision || 'Rev 1.0'}
+                                </span>
                               </div>
+                              <div className="text-xs font-semibold text-slate-900 mt-0.5">{item.itemName}</div>
                             </td>
 
                             {/* UOM */}
-                            <td className="py-3 px-3">
-                              <input
-                                type="text"
-                                value={item.uom}
-                                onChange={(e) => handleUpdateLine(item.id, 'uom', e.target.value)}
-                                className="w-full font-mono font-bold text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white focus:border-orange-500 text-slate-700"
-                                required
-                              />
+                            <td className="py-3 px-3 font-mono font-bold text-xs text-slate-700">
+                              {item.uom}
                             </td>
 
                             {/* Live Available Stock (Bucket 3: acceptedQty) */}

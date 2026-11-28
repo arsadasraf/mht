@@ -61,6 +61,33 @@ export const dispatchApi = apiSlice.injectEndpoints({
         method: 'DELETE'
       }),
       invalidatesTags: ['Milestone']
+    }),
+    getPackingLists: builder.query<any, { projectId?: string } | void>({
+      query: (params) => ({
+        url: '/dispatch/packing-lists',
+        params: params || {}
+      }),
+      providesTags: ['Project', 'Milestone']
+    }),
+    savePackingList: builder.mutation<any, any>({
+      query: (body) => ({
+        url: '/dispatch/packing-lists',
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['Project', 'Milestone']
+    }),
+    getDispatchCompanyInfo: builder.query<any, void | Record<string, any>>({
+      query: () => '/dispatch/company-info',
+      providesTags: ['User']
+    }),
+    updateDispatchCompanyInfo: builder.mutation<any, any>({
+      query: (body) => ({
+        url: '/dispatch/company-info',
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: ['User']
     })
   })
 });
@@ -73,5 +100,9 @@ export const {
   useGetDispatchSubStagesQuery,
   useCreateDispatchSubStageMutation,
   useUpdateDispatchSubStageMutation,
-  useDeleteDispatchSubStageMutation
+  useDeleteDispatchSubStageMutation,
+  useGetPackingListsQuery,
+  useSavePackingListMutation,
+  useGetDispatchCompanyInfoQuery,
+  useUpdateDispatchCompanyInfoMutation
 } = dispatchApi;

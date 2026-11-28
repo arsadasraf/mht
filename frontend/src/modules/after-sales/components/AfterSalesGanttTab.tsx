@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   CalendarCheck,
   FolderGit2,
@@ -28,6 +29,7 @@ import SearchableSelect, { SearchableSelectOption } from '../../../components/ui
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
 type ViewMode = 'PROJECT' | 'ENGINEER';
 type TimeScale = 'DAY' | 'WEEK' | 'MONTH';
@@ -71,6 +73,8 @@ interface GanttGroup {
 
 export default function AfterSalesGanttTab() {
   const dispatch = useAppDispatch();
+  const searchParams = useSearchParams();
+  const urlProjectId = searchParams?.get('projectId') || '';
 
   // Filters & View Modes
   const [viewMode, setViewMode] = useState<ViewMode>('PROJECT');
@@ -102,12 +106,26 @@ export default function AfterSalesGanttTab() {
   const rawProjects = useMemo(() => projectsData?.projects || [], [projectsData]);
   const teamMembers = useMemo(() => teamData?.members || [], [teamData]);
 
+  // Sync Work Order filter from ?projectId= query param
+  useEffect(() => {
+    if (!urlProjectId || rawProjects.length === 0) return;
+    const match = rawProjects.find(
+      (p: any) =>
+        p.id === urlProjectId ||
+        p.workOrderNumber === urlProjectId ||
+        p.projectId === urlProjectId
+    );
+    if (match) {
+      setSelectedProjectId(match.id);
+    }
+  }, [urlProjectId, rawProjects]);
+
   // Project options for SearchableSelect
   const projectOptions: SearchableSelectOption[] = useMemo(() => {
     return rawProjects.map((p: any) => ({
       value: p.id,
       label: p.workOrderNumber || p.projectId,
-      subLabel: `${p.customerName || 'Customer'} • ${p.machineModel || p.projectName}`
+      subLabel: `${formatCustomerLabel(p.customerCode, p.customerName) || p.customerName || 'Customer'} • ${p.machineModel || p.projectName}`
     }));
   }, [rawProjects]);
 
@@ -295,11 +313,11 @@ export default function AfterSalesGanttTab() {
 
   return (
     <div className="space-y-4 pb-20">
-      {/* Top Filter & View Mode Ribbon */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2 flex-1">
-          {/* Live Search */}
-          <div className="relative min-w-[200px]">
+      {/* Top Filter & View Mode Ribbon (2-Row Spacious Layout) */}
+      <div className="space-y-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+        {/* Row 1: Search + Spacious Work Order Filter */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+          <div className="relative md:col-span-5">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -318,22 +336,25 @@ export default function AfterSalesGanttTab() {
             )}
           </div>
 
-          {/* SearchableSelect: Work Order Filter */}
-          <SearchableSelect
-            label="Work Order"
-            options={projectOptions}
-            value={selectedProjectId}
-            onChange={(val) => setSelectedProjectId(val)}
-            placeholder="All Work Orders"
-            allOptionLabel="All Work Orders"
-            className="w-48 sm:w-56"
-          />
+          <div className="md:col-span-7">
+            <SearchableSelect
+              label="Work Order"
+              options={projectOptions}
+              value={selectedProjectId}
+              onChange={(val) => setSelectedProjectId(val)}
+              placeholder="All Work Orders"
+              allOptionLabel="All Work Orders"
+              className="w-full"
+            />
+          </div>
+        </div>
 
-          {/* Grouping Toggle */}
+        {/* Row 2: Grouping Toggle + Date Window Navigation */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
             <button
               onClick={() => setViewMode('PROJECT')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 viewMode === 'PROJECT'
                   ? 'bg-orange-500 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -344,7 +365,7 @@ export default function AfterSalesGanttTab() {
             </button>
             <button
               onClick={() => setViewMode('ENGINEER')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 viewMode === 'ENGINEER'
                   ? 'bg-orange-500 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -354,10 +375,9 @@ export default function AfterSalesGanttTab() {
               <span>By Engineer</span>
             </button>
           </div>
-        </div>
 
-        {/* Date Window Navigation */}
-        <div className="flex items-center gap-2 shrink-0">
+          {/* Date Window Navigation */}
+          <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80">
             <button
               onClick={() => setCurrentDateOffset((prev) => prev - 7)}
@@ -379,6 +399,7 @@ export default function AfterSalesGanttTab() {
             >
               <ChevronRight className="w-4 h-4" />
             </button>
+          </div>
           </div>
         </div>
       </div>

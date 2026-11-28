@@ -202,6 +202,7 @@ const formatCustomerPo = async (po, { resolveS3 = true } = {}) => {
   return {
     ...po,
     _id: po.id,
+    customerCode: po.customer?.customerCode || '',
     customerPoNumber: po.poNumber,
     presignedDownloadUrl,
     createdByName,
@@ -292,11 +293,17 @@ const normalizeItemsAndTotals = (body) => {
         ? Number(it.taxAmount.amount || 0)
         : Math.round((baseLinePrice * taxRate) / 100);
 
+    // Line item totalAmount is always the clean pre-tax line amount (Qty * Unit Rate)
+    // so it matches Items Subtotal and never double-counts GST.
     const totalAmount =
-      rawTotalAmount > 0 && baseLinePrice === 0 ? rawTotalAmount : baseLinePrice + taxAmount;
+      qtyType === 'NUMERIC'
+        ? baseLinePrice > 0
+          ? baseLinePrice
+          : rawTotalAmount
+        : 0;
 
     if (qtyType === 'NUMERIC') {
-      calculatedSubtotal += baseLinePrice > 0 ? baseLinePrice : rawTotalAmount;
+      calculatedSubtotal += totalAmount;
       calculatedTax += taxAmount;
     }
 
@@ -318,6 +325,21 @@ const normalizeItemsAndTotals = (body) => {
     };
   });
 
+  const hasExplicitSubtotal =
+    body.subtotalAmount !== undefined &&
+    body.subtotalAmount !== null &&
+    (typeof body.subtotalAmount !== 'object' || body.subtotalAmount.amount !== undefined);
+
+  const hasExplicitTax =
+    body.totalTaxAmount !== undefined &&
+    body.totalTaxAmount !== null &&
+    (typeof body.totalTaxAmount !== 'object' || body.totalTaxAmount.amount !== undefined);
+
+  const hasExplicitGrandTotal =
+    body.totalAmount !== undefined &&
+    body.totalAmount !== null &&
+    (typeof body.totalAmount !== 'object' || body.totalAmount.amount !== undefined);
+
   const rawSubtotal =
     typeof body.subtotalAmount === 'object' && body.subtotalAmount !== null
       ? Number(body.subtotalAmount.amount ?? calculatedSubtotal)
@@ -333,10 +355,13 @@ const normalizeItemsAndTotals = (body) => {
       ? Number(body.totalAmount.amount ?? rawSubtotal + rawTax)
       : Number(body.totalAmount ?? rawSubtotal + rawTax);
 
-  const finalSubtotal = isLumpSumTotal && rawSubtotal > 0 ? rawSubtotal : calculatedSubtotal || rawSubtotal;
-  const finalTax = isLumpSumTotal && rawTax >= 0 ? rawTax : calculatedTax || rawTax;
-  const finalGrandTotal =
-    isLumpSumTotal && rawGrandTotal > 0 ? rawGrandTotal : finalSubtotal + finalTax || rawGrandTotal;
+  // Respect explicit frontend financials (which include Packing, Freight, GST Inclusive/Extra & PO-level taxRate),
+  // falling back to item-summed calculations only when omitted.
+  const finalSubtotal = hasExplicitSubtotal ? Math.max(0, Math.round(rawSubtotal)) : calculatedSubtotal;
+  const finalTax = hasExplicitTax ? Math.max(0, Math.round(rawTax)) : calculatedTax;
+  const finalGrandTotal = hasExplicitGrandTotal
+    ? Math.max(0, Math.round(rawGrandTotal))
+    : finalSubtotal + finalTax;
 
   return {
     currency,
@@ -602,6 +627,7 @@ export const createCustomerPo = async (req, res, next) => {
         statusHistory: initialStatusHistory,
         customerId: body.customerId && UUID_REGEX.test(body.customerId) ? body.customerId : null,
         quotationId: body.quotationId || null,
+        quotationNumber: (body.quotationNumber || '').trim(),
         leadId: body.leadId || null,
         companyName: body.companyName.trim(),
         customerName: (body.customerName || body.companyName).trim(),
@@ -786,6 +812,12 @@ export const updateCustomerPo = async (req, res, next) => {
               ? body.customerId
               : null
             : existingPo.customerId,
+        quotationId:
+          body.quotationId !== undefined ? body.quotationId || null : existingPo.quotationId,
+        quotationNumber:
+          body.quotationNumber !== undefined
+            ? String(body.quotationNumber || '').trim()
+            : existingPo.quotationNumber,
         companyName: body.companyName ? body.companyName.trim() : existingPo.companyName,
         customerName:
           body.customerName !== undefined ? body.customerName.trim() : existingPo.customerName,
@@ -1143,7 +1175,7 @@ export const convertCustomerPoToProject = async (req, res, next) => {
 
     const poModels = (customerPo.items || [])
       .filter((it) => it.qtyType !== 'EXTRA')
-      .map((it) => it.modelCode || it.description)
+      .map((it) => it.description || it.modelCode)
       .filter(Boolean)
       .join(', ');
     const machineModel = poModels || 'Precision Winding Machine';
@@ -1161,7 +1193,7 @@ export const convertCustomerPoToProject = async (req, res, next) => {
         machineModel,
         customerPoId: customerPo.id,
         customerPoNumber: customerPo.poNumber,
-        quotationRef: customerPo.quotationId || '',
+        quotationRef: customerPo.quotationNumber || customerPo.quotationId || '',
         contractValue: customerPo.totalAmount || { currency: 'INR', amount: 0, exchangeRate: 1, baseAmountINR: 0 },
         startDate,
         targetDispatchDate,
@@ -1340,6 +1372,382 @@ export const exportCustomerPosExcel = async (req, res, next) => {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     return res.send(Buffer.from(buffer));
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================================================
+// CUSTOMER PO FINANCE & PAYMENT / ADVANCE LEDGER (MASTER TIME-POLICY GOVERNED)
+// ============================================================================
+
+const DEFAULT_PO_PAYMENT_TIME_POLICY = {
+  editHours: 24,
+  deleteHours: 12,
+  label: 'Customer PO Payment / Advance'
+};
+
+/**
+ * Fetches live Edit/Delete time window for Customer PO Payment transactions
+ * from CRM Module Governance Settings (`module_governance_configs` where moduleKey='crm').
+ */
+async function getPoPaymentTimePolicy() {
+  const gov = await prisma.moduleGovernanceConfig
+    .findUnique({ where: { moduleKey: 'crm' } })
+    .catch(() => null);
+  const rawPolicy =
+    gov?.timePolicy && typeof gov.timePolicy === 'object' ? gov.timePolicy.poPaymentTransaction : null;
+
+  const editHours =
+    rawPolicy && rawPolicy.editHours !== undefined && rawPolicy.editHours !== null
+      ? Number(rawPolicy.editHours)
+      : DEFAULT_PO_PAYMENT_TIME_POLICY.editHours;
+
+  const deleteHours =
+    rawPolicy && rawPolicy.deleteHours !== undefined && rawPolicy.deleteHours !== null
+      ? Number(rawPolicy.deleteHours)
+      : DEFAULT_PO_PAYMENT_TIME_POLICY.deleteHours;
+
+  return {
+    editHours: Number.isNaN(editHours) ? 24 : editHours,
+    deleteHours: Number.isNaN(deleteHours) ? 12 : deleteHours,
+    label: rawPolicy?.label || DEFAULT_PO_PAYMENT_TIME_POLICY.label
+  };
+}
+
+function computePoPaymentSummary(po, payments) {
+  const poGrandTotal = Number(po?.totalAmount?.baseAmountINR ?? po?.totalAmount?.amount ?? 0);
+  const totalReceived = Math.round(
+    (payments || []).reduce((acc, p) => acc + (Number(p.amount) || 0), 0) * 100
+  ) / 100;
+  const balancePending = Math.round((poGrandTotal - totalReceived) * 100) / 100;
+  const receivedPercent =
+    poGrandTotal > 0 ? Math.round((totalReceived / poGrandTotal) * 1000) / 10 : 0;
+
+  return {
+    poGrandTotal,
+    totalReceived,
+    balancePending,
+    receivedPercent,
+    paymentCount: (payments || []).length
+  };
+}
+
+/**
+ * GET /api/v1/crm/customer-pos/:id/payments
+ */
+export const getCustomerPoPayments = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid Customer PO ID.' });
+    }
+
+    const [po, payments, timePolicy] = await Promise.all([
+      prisma.customerPo.findUnique({ where: { id } }),
+      prisma.customerPoPayment.findMany({
+        where: { customerPoId: id },
+        orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }]
+      }),
+      getPoPaymentTimePolicy()
+    ]);
+
+    if (!po) {
+      return res.status(404).json({ success: false, message: 'Customer PO not found.' });
+    }
+
+    const formattedPayments = payments.map((p) => ({ ...p, _id: p.id }));
+    const summary = computePoPaymentSummary(po, formattedPayments);
+
+    res.status(200).json({
+      success: true,
+      payments: formattedPayments,
+      summary,
+      timePolicy
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/crm/customer-pos/:id/payments
+ */
+export const addCustomerPoPayment = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid Customer PO ID.' });
+    }
+
+    const po = await prisma.customerPo.findUnique({ where: { id } });
+    if (!po) {
+      return res.status(404).json({ success: false, message: 'Customer PO not found.' });
+    }
+
+    const {
+      paymentType = 'ADVANCE',
+      amount,
+      paymentDate,
+      paymentMode = 'NEFT',
+      transactionId = '',
+      bankName = '',
+      receiptUrl = '',
+      receiptName = '',
+      remarks = ''
+    } = req.body || {};
+
+    const numericAmount = Number(amount);
+    if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid payment amount greater than 0.'
+      });
+    }
+
+    if (!paymentDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select the payment date.'
+      });
+    }
+
+    const actorName = getActorName(req.user);
+
+    const created = await prisma.customerPoPayment.create({
+      data: {
+        customerPoId: id,
+        paymentType: String(paymentType || 'ADVANCE').trim().toUpperCase(),
+        amount: Math.round(numericAmount * 100) / 100,
+        currency: po.currency || 'INR',
+        paymentDate: new Date(paymentDate),
+        paymentMode: String(paymentMode || 'NEFT').trim().toUpperCase(),
+        transactionId: String(transactionId || '').trim(),
+        bankName: String(bankName || '').trim(),
+        receiptUrl: String(receiptUrl || '').trim(),
+        receiptName: String(receiptName || '').trim(),
+        remarks: String(remarks || '').trim(),
+        createdById: req.user?.id || null,
+        createdByName: actorName,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    const allPayments = await prisma.customerPoPayment.findMany({
+      where: { customerPoId: id },
+      orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }]
+    });
+    const summary = computePoPaymentSummary(po, allPayments);
+
+    await logAuditEvent({
+      req,
+      action: 'CUSTOMER_PO_PAYMENT_CREATED',
+      module: 'crm',
+      entityId: created.id,
+      entityType: 'CustomerPoPayment',
+      afterData: {
+        poNumber: po.poNumber,
+        paymentType: created.paymentType,
+        amount: created.amount,
+        paymentMode: created.paymentMode,
+        transactionId: created.transactionId
+      },
+      notes: `Recorded ${created.paymentType} payment of ₹${created.amount} against PO ${po.poNumber} (Ref: ${created.transactionId || 'N/A'}).`
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'All set! Payment transaction recorded.',
+      payment: { ...created, _id: created.id },
+      summary
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PUT /api/v1/crm/customer-pos/:id/payments/:paymentId
+ */
+export const updateCustomerPoPayment = async (req, res, next) => {
+  try {
+    const { id, paymentId } = req.params;
+    if (!UUID_REGEX.test(id) || !UUID_REGEX.test(paymentId)) {
+      return res.status(400).json({ success: false, message: 'Invalid PO or Payment ID.' });
+    }
+
+    const [po, existing, timePolicy] = await Promise.all([
+      prisma.customerPo.findUnique({ where: { id } }),
+      prisma.customerPoPayment.findFirst({ where: { id: paymentId, customerPoId: id } }),
+      getPoPaymentTimePolicy()
+    ]);
+
+    if (!po || !existing) {
+      return res.status(404).json({ success: false, message: 'Payment transaction not found.' });
+    }
+
+    // Strict Master Time Policy enforcement (no role bypass; change CRM Time Policy to Unlimited if needed)
+    const editHours = timePolicy.editHours;
+    if (editHours === 0) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Editing payment transactions is currently locked in CRM Master Time Policies. Update the Edit Window in CRM Masters → Settings → Time Policies to Unlimited if you need to edit this entry.'
+      });
+    }
+    if (editHours > 0) {
+      const elapsedHours = (Date.now() - new Date(existing.createdAt).getTime()) / (1000 * 60 * 60);
+      if (elapsedHours > editHours) {
+        return res.status(403).json({
+          success: false,
+          message: `The ${editHours}h edit window for this payment transaction has expired. To edit it, change the Edit Window in CRM Masters → Settings → Time Policies to Unlimited.`
+        });
+      }
+    }
+
+    const body = req.body || {};
+    const numericAmount =
+      body.amount !== undefined ? Number(body.amount) : Number(existing.amount);
+    if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid payment amount greater than 0.'
+      });
+    }
+
+    const actorName = getActorName(req.user);
+
+    const updated = await prisma.customerPoPayment.update({
+      where: { id: paymentId },
+      data: {
+        paymentType:
+          body.paymentType !== undefined
+            ? String(body.paymentType).trim().toUpperCase()
+            : existing.paymentType,
+        amount: Math.round(numericAmount * 100) / 100,
+        paymentDate: body.paymentDate ? new Date(body.paymentDate) : existing.paymentDate,
+        paymentMode:
+          body.paymentMode !== undefined
+            ? String(body.paymentMode).trim().toUpperCase()
+            : existing.paymentMode,
+        transactionId:
+          body.transactionId !== undefined
+            ? String(body.transactionId).trim()
+            : existing.transactionId,
+        bankName:
+          body.bankName !== undefined ? String(body.bankName).trim() : existing.bankName,
+        receiptUrl:
+          body.receiptUrl !== undefined ? String(body.receiptUrl).trim() : existing.receiptUrl,
+        receiptName:
+          body.receiptName !== undefined ? String(body.receiptName).trim() : existing.receiptName,
+        remarks: body.remarks !== undefined ? String(body.remarks).trim() : existing.remarks,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    const allPayments = await prisma.customerPoPayment.findMany({
+      where: { customerPoId: id },
+      orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }]
+    });
+    const summary = computePoPaymentSummary(po, allPayments);
+
+    await logAuditEvent({
+      req,
+      action: 'CUSTOMER_PO_PAYMENT_UPDATED',
+      module: 'crm',
+      entityId: updated.id,
+      entityType: 'CustomerPoPayment',
+      beforeData: {
+        amount: existing.amount,
+        paymentMode: existing.paymentMode,
+        transactionId: existing.transactionId
+      },
+      afterData: {
+        amount: updated.amount,
+        paymentMode: updated.paymentMode,
+        transactionId: updated.transactionId
+      },
+      notes: `Updated payment transaction (${updated.transactionId || updated.id}) for PO ${po.poNumber}.`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Great! Payment transaction updated.',
+      payment: { ...updated, _id: updated.id },
+      summary
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/v1/crm/customer-pos/:id/payments/:paymentId
+ */
+export const deleteCustomerPoPayment = async (req, res, next) => {
+  try {
+    const { id, paymentId } = req.params;
+    if (!UUID_REGEX.test(id) || !UUID_REGEX.test(paymentId)) {
+      return res.status(400).json({ success: false, message: 'Invalid PO or Payment ID.' });
+    }
+
+    const [po, existing, timePolicy] = await Promise.all([
+      prisma.customerPo.findUnique({ where: { id } }),
+      prisma.customerPoPayment.findFirst({ where: { id: paymentId, customerPoId: id } }),
+      getPoPaymentTimePolicy()
+    ]);
+
+    if (!po || !existing) {
+      return res.status(404).json({ success: false, message: 'Payment transaction not found.' });
+    }
+
+    // Strict Master Time Policy enforcement (-1 or 0 = Strict Lock; >0 = allowed within deleteHours)
+    const deleteHours = timePolicy.deleteHours;
+    if (deleteHours <= 0) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Deleting payment transactions is locked in CRM Master Time Policies. Update the Delete Window in CRM Masters → Settings → Time Policies if you need to remove this entry.'
+      });
+    }
+    const elapsedHours = (Date.now() - new Date(existing.createdAt).getTime()) / (1000 * 60 * 60);
+    if (elapsedHours > deleteHours) {
+      return res.status(403).json({
+        success: false,
+        message: `The ${deleteHours}h delete window for this payment transaction has expired. Update the Delete Window in CRM Masters → Settings → Time Policies if you need to remove it.`
+      });
+    }
+
+    await prisma.customerPoPayment.delete({ where: { id: paymentId } });
+
+    const remainingPayments = await prisma.customerPoPayment.findMany({
+      where: { customerPoId: id },
+      orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }]
+    });
+    const summary = computePoPaymentSummary(po, remainingPayments);
+
+    await logAuditEvent({
+      req,
+      action: 'CUSTOMER_PO_PAYMENT_DELETED',
+      module: 'crm',
+      entityId: existing.id,
+      entityType: 'CustomerPoPayment',
+      beforeData: {
+        poNumber: po.poNumber,
+        amount: existing.amount,
+        paymentMode: existing.paymentMode,
+        transactionId: existing.transactionId
+      },
+      notes: `Deleted payment transaction of ₹${existing.amount} (Ref: ${existing.transactionId || 'N/A'}) from PO ${po.poNumber}.`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Payment transaction deleted.',
+      summary
+    });
   } catch (error) {
     next(error);
   }

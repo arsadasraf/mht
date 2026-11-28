@@ -335,7 +335,16 @@ export default function StoreWorkOrderWipTab() {
                         </div>
                         <div className="text-[11px] text-slate-500 truncate max-w-xs">{wo.projectName}</div>
                       </td>
-                      <td className="py-3.5 px-3 font-semibold text-slate-800">{wo.customerName}</td>
+                      <td className="py-3.5 px-3 font-semibold text-slate-800">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(wo as any).customerCode && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                              {(wo as any).customerCode}
+                            </span>
+                          )}
+                          <span>{wo.customerName}</span>
+                        </div>
+                      </td>
                       <td className="py-3.5 px-3 text-slate-600 font-medium">{wo.machineModel}</td>
                       <td className="py-3.5 px-3 text-center">
                         <span className="font-bold text-slate-800 bg-slate-100 px-2.5 py-0.5 rounded-lg text-xs">

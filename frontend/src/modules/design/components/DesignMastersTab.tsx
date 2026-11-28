@@ -4,15 +4,13 @@ import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import * as XLSX from 'xlsx';
-import RmBoBulkImportModal from './RmBoBulkImportModal';
 import FgBulkImportModal from './FgBulkImportModal';
 import FgBomEditorPanel, { BomLineItem } from './FgBomEditorPanel';
 import FgEcnHistoryTab from './FgEcnHistoryTab';
 import {
+  DESIGN_COMPONENT_CATEGORIES,
   downloadFgTemplateExcel,
-  exportFgItemsExcel,
-  downloadRmBoTemplateExcel,
-  exportRmBoItemsExcel
+  exportFgItemsExcel
 } from '../utils/designExcelTemplates';
 import {
   Layers,
@@ -69,11 +67,6 @@ import {
   useUpdateDesignCategoryMutation,
   useDeleteDesignCategoryMutation,
   useUpdateDesignMasterConfigMutation,
-  useGetRmItemsQuery,
-  useCreateRmItemMutation,
-  useUpdateRmItemMutation,
-  useDeleteRmItemMutation,
-  useLazyGetRmWhereUsedQuery,
   useGetFgItemsQuery,
   useCreateFgItemMutation,
   useUpdateFgItemMutation,
@@ -92,7 +85,7 @@ import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/Exc
 import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import SmartSelect from '../../../components/ui/SmartSelect';
 
-export type DesignMasterSubTab = 'rm-bo' | 'fg' | 'categories' | 'sub-stages' | 'prefix-policy' | 'settings' | 'team';
+export type DesignMasterSubTab = 'fg' | 'belongs-to' | 'categories' | 'sub-stages' | 'prefix-policy' | 'settings' | 'team';
 
 interface DesignMastersTabProps {
   initialSubTab?: DesignMasterSubTab;
@@ -100,7 +93,7 @@ interface DesignMastersTabProps {
 }
 
 export default function DesignMastersTab({
-  initialSubTab = 'rm-bo',
+  initialSubTab = 'fg',
   settingsSubTab = 'prefix'
 }: DesignMastersTabProps) {
   const pathname = usePathname();
@@ -110,18 +103,23 @@ export default function DesignMastersTab({
     (pathname?.endsWith('/approval')
       ? 'approval'
       : pathname?.endsWith('/time-policy')
-      ? 'time-policy'
-      : 'prefix');
+        ? 'time-policy'
+        : 'prefix');
 
   // Determine active sub-tab from URL pathname or initial prop
   const currentSubTab: DesignMasterSubTab = useMemo(() => {
     if (pathname?.includes('/design/masters/team')) return 'team';
     if (pathname?.includes('/design/masters/settings') || pathname?.includes('/design/masters/prefix-policy')) return 'settings';
     if (pathname?.includes('/design/masters/sub-stages')) return 'sub-stages';
-    if (pathname?.includes('/design/masters/categories') || pathname?.includes('/design/masters/category')) return 'categories';
+    if (
+      pathname?.includes('/design/masters/belongs-to') ||
+      pathname?.includes('/design/masters/categories') ||
+      pathname?.includes('/design/masters/category')
+    ) {
+      return 'belongs-to';
+    }
     if (pathname?.includes('/design/masters/fg')) return 'fg';
-    if (pathname?.includes('/design/masters/rm-bo')) return 'rm-bo';
-    return initialSubTab;
+    return initialSubTab === 'categories' ? 'belongs-to' : initialSubTab;
   }, [pathname, initialSubTab]);
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -140,16 +138,8 @@ export default function DesignMastersTab({
   } | null>(null);
   const [previewFgItem, setPreviewFgItem] = useState<any | null>(null);
 
-  // 1. Fetch RM & BO Items from dedicated rm_item_masters API (lazy-loaded on FG tab only when modal/preview opens)
-  const {
-    data: rmData,
-    isLoading: isRmLoading,
-    refetch: refetchRm
-  } = useGetRmItemsQuery(undefined, {
-    skip: currentSubTab !== 'rm-bo' && !(currentSubTab === 'fg' && (Boolean(fgModal?.isOpen) || Boolean(previewFgItem)))
-  });
-
-  // 1.1 Fetch FG Items from dedicated fg_item_masters API
+  // 1. Fetch Design & Drawing Components from fg_item_masters API
+  const rmItems: any[] = [];
   const {
     data: fgData,
     isLoading: isFgLoading,
@@ -202,10 +192,10 @@ export default function DesignMastersTab({
     revisionChangeNotes: ''
   });
   const [showBomCostingSection, setShowBomCostingSection] = useState(false);
-  const [fgCostingMode, setFgCostingMode] = useState<'L2' | 'EXPLODED_RM_BO'>('L2');
+  const [fgCostingMode, setFgCostingMode] = useState<'L2' | 'EXPLODED_COMPONENTS'>('L2');
   const [fgBomViewMode, setFgBomViewMode] = useState<'consolidated' | 'tree'>('consolidated');
   const [fgBomSearch, setFgBomSearch] = useState('');
-  const [fgBomCategoryFilter, setFgBomCategoryFilter] = useState<'ALL' | 'RM_BO' | 'COMPONENT' | 'SUB_ASSEMBLY'>('ALL');
+  const [fgBomCategoryFilter, setFgBomCategoryFilter] = useState<'ALL' | 'COMPONENT' | 'SUB_ASSEMBLY'>('ALL');
   const [fgBomPricingFilter, setFgBomPricingFilter] = useState<'ALL' | 'PRICED' | 'MISSING'>('ALL');
   const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
   const [quickRateModal, setQuickRateModal] = useState<{
@@ -220,8 +210,9 @@ export default function DesignMastersTab({
   const [fgForm, setFgForm] = useState({
     name: '',
     classification: 'COMPONENT' as 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY',
-    categoryCode: '',
-    categoryName: '',
+    categoryCode: DESIGN_COMPONENT_CATEGORIES[0] as string,
+    categoryName: DESIGN_COMPONENT_CATEGORIES[0] as string,
+    belongsTo: [] as string[],
     revision: 'Rev 1.0',
     description: '',
     make: '',
@@ -249,57 +240,8 @@ export default function DesignMastersTab({
   const [fgFormError, setFgFormError] = useState('');
   const [isUploadingFgMedia, setIsUploadingFgMedia] = useState(false);
 
-  // Dedicated RM In-Line Search Bar State
-  const [rmSearch, setRmSearch] = useState('');
-
-  // RM Column-Based Excel Filter States (null = all values allowed)
-  const [rmExcelFilters, setRmExcelFilters] = useState<{
-    name: string[] | null;
-    make: string[] | null;
-    category: string[] | null;
-    uom: string[] | null;
-    hsnCode: string[] | null;
-    status: string[] | null;
-  }>({
-    name: null,
-    make: null,
-    category: null,
-    uom: null,
-    hsnCode: null,
-    status: null
-  });
-
-  // RM Table Sorting
-  const [rmSortField, setRmSortField] = useState<string>('name');
-  const [rmSortDirection, setRmSortDirection] = useState<'asc' | 'desc'>('asc');
-
-  const handleRmSortChange = (field: string, direction: 'asc' | 'desc') => {
-    setRmSortField(field);
-    setRmSortDirection(direction);
-  };
-
-  const [createRmItem, { isLoading: isCreatingRm }] = useCreateRmItemMutation();
-  const [updateRmItem, { isLoading: isUpdatingRm }] = useUpdateRmItemMutation();
-  const [deleteRmItem] = useDeleteRmItemMutation();
   const [uploadDirectToS3] = useUploadDirectToS3Mutation();
-  const [fetchRmWhereUsed, { data: rmWhereUsedData, isFetching: isRmWhereUsedFetching }] = useLazyGetRmWhereUsedQuery();
   const [fetchFgWhereUsed, { data: fgWhereUsedData, isFetching: isFgWhereUsedFetching }] = useLazyGetFgWhereUsedQuery();
-
-  // RM Creation & Edit Modal State
-  const [rmModal, setRmModal] = useState<{
-    isOpen: boolean;
-    mode: 'CREATE' | 'EDIT';
-    item?: any;
-  } | null>(null);
-
-  // RM Preview Dossier Modal State
-  const [previewRmItem, setPreviewRmItem] = useState<any | null>(null);
-
-  useEffect(() => {
-    if (previewRmItem?.id) {
-      fetchRmWhereUsed(previewRmItem.id);
-    }
-  }, [previewRmItem?.id, fetchRmWhereUsed]);
 
   useEffect(() => {
     if (previewFgItem?.id) {
@@ -314,47 +256,21 @@ export default function DesignMastersTab({
     title: string;
   } | null>(null);
 
-  const [rmForm, setRmForm] = useState({
-    name: '',
-    description: '',
-    make: '',
-    categoryCode: '',
-    categoryName: '',
-    uom: 'Nos',
-    hsnCode: '8483',
-    standardRateINR: 0,
-    photos: [] as string[],
-    photoUrl: '',
-    pdfUrl: '',
-    pdfName: ''
-  });
-
-  // Local File Upload States
-  const [selectedPhotoFiles, setSelectedPhotoFiles] = useState<File[]>([]);
-  const [photoPreviews, setPhotoPreviews] = useState<string[]>([]);
-  const [selectedPdfFile, setSelectedPdfFile] = useState<File | null>(null);
-  const [pdfPreviewName, setPdfPreviewName] = useState<string>('');
-  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
-
-  const [categorySearchKeyword, setCategorySearchKeyword] = useState('');
-  const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
-  const [rmFormError, setRmFormError] = useState('');
-
   // 2. Fetch Design Master Items for Finished Goods (FG)
   const { data: mastersData, isLoading: isMastersLoading, refetch: refetchMasters } = useGetDesignMastersQuery(
     { itemType: 'FG' },
     { skip: currentSubTab !== 'fg' }
   );
 
-  // 3. Fetch Design Categories (lazy-loaded on FG tab only when Add/Edit modal opens)
+  // 3. Fetch Belongs To Masters (loaded on Belongs To tab or when Component modal opens)
   const {
     data: categoriesData,
     isLoading: isCategoriesLoading,
     refetch: refetchCategories
   } = useGetDesignCategoriesQuery(
-    currentSubTab === 'categories' ? { includeInactive: true } : undefined,
+    currentSubTab === 'belongs-to' ? { includeInactive: true } : undefined,
     {
-      skip: currentSubTab !== 'categories' && currentSubTab !== 'rm-bo' && !fgModal?.isOpen
+      skip: currentSubTab !== 'belongs-to' && !fgModal?.isOpen
     }
   );
 
@@ -488,23 +404,12 @@ export default function DesignMastersTab({
   // 5. Policy Mutation
   const [updateDesignConfig, { isLoading: isSavingPolicy }] = useUpdateDesignMasterConfigMutation();
 
-  const rmItems = rmData?.items || [];
   const boAndFgItems = mastersData?.items || [];
   const categories = categoriesData?.categories || [];
   const subStages = subStagesData?.subStages || [];
   const teamUsers = teamData?.users || [];
   const backendPolicy = mastersData?.prefixLockPolicy;
 
-  // Filtered categories for searchable dropdown inside modal
-  const filteredModalCategories = useMemo(() => {
-    if (!categorySearchKeyword.trim()) return categories;
-    const q = categorySearchKeyword.toLowerCase();
-    return categories.filter(
-      (c: any) =>
-        c.name?.toLowerCase().includes(q) ||
-        c.description?.toLowerCase().includes(q)
-    );
-  }, [categories, categorySearchKeyword]);
 
   // Prefix & Lock Policy local edit state
   const [policyForm, setPolicyForm] = useState({
@@ -553,404 +458,6 @@ export default function DesignMastersTab({
       reader.onload = () => resolve(reader.result as string);
       reader.onerror = (error) => reject(error);
     });
-  };
-
-  // Open Create RM Modal
-  const handleOpenCreateRm = () => {
-    const defaultCat = categories[0] || {
-      name: 'Raw Material - Steel & Alloys'
-    };
-
-    setRmForm({
-      name: '',
-      description: '',
-      make: '',
-      categoryCode: defaultCat.name,
-      categoryName: defaultCat.name,
-      uom: 'Nos',
-      hsnCode: '7228',
-      standardRateINR: 0,
-      photos: [],
-      photoUrl: '',
-      pdfUrl: '',
-      pdfName: ''
-    });
-    setSelectedPhotoFiles([]);
-    setPhotoPreviews([]);
-    setSelectedPdfFile(null);
-    setPdfPreviewName('');
-    setCategorySearchKeyword('');
-    setIsCategoryDropdownOpen(false);
-    setRmFormError('');
-    setRmModal({ isOpen: true, mode: 'CREATE' });
-  };
-
-  // Open Edit RM Modal
-  const handleOpenEditRm = (it: any) => {
-    const initialPhotos = Array.isArray(it.photos) ? it.photos : (it.photoUrl ? [it.photoUrl] : []);
-    setRmForm({
-      name: it.name || '',
-      description: it.description || '',
-      make: it.make || '',
-      categoryCode: it.categoryCode || '',
-      categoryName: it.categoryName || '',
-      uom: it.uom || 'Nos',
-      hsnCode: it.hsnCode || '8483',
-      standardRateINR: Number(it.standardRateINR || 0),
-      photos: initialPhotos,
-      photoUrl: it.photoUrl || (initialPhotos.length > 0 ? initialPhotos[0] : ''),
-      pdfUrl: it.pdfUrl || '',
-      pdfName: it.pdfName || ''
-    });
-    setSelectedPhotoFiles([]);
-    setPhotoPreviews([]);
-    setSelectedPdfFile(null);
-    setPdfPreviewName(it.pdfName || '');
-    setCategorySearchKeyword('');
-    setIsCategoryDropdownOpen(false);
-    setRmFormError('');
-    setRmModal({ isOpen: true, mode: 'EDIT', item: it });
-  };
-
-  // Submit RM & BO Form
-  const handleSaveRm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!rmForm.name.trim()) {
-      setRmFormError('Item Name is compulsory.');
-      return;
-    }
-
-    setIsUploadingMedia(true);
-    setRmFormError('');
-
-    try {
-      const itemSlug = (rmForm.name || 'item')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'item';
-
-      // 1. Upload any newly selected Photos into S3 subfolder design/items/photos/{itemSlug}/
-      let uploadedPhotoUrls = [...rmForm.photos];
-      for (const pFile of selectedPhotoFiles) {
-        try {
-          const base64 = await fileToBase64(pFile);
-          const cleanName = pFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-          const key = `design/items/photos/${itemSlug}/${Date.now()}_${cleanName}`;
-          const uploadRes = await uploadDirectToS3({
-            key,
-            contentType: pFile.type || 'image/jpeg',
-            base64Data: base64
-          }).unwrap();
-          if (uploadRes?.url) {
-            uploadedPhotoUrls.push(uploadRes.url);
-          } else {
-            uploadedPhotoUrls.push(base64);
-          }
-        } catch (uploadErr) {
-          console.warn('S3 photo upload fallback to base64', uploadErr);
-          const base64 = await fileToBase64(pFile);
-          uploadedPhotoUrls.push(base64);
-        }
-      }
-
-      // 2. Upload any newly selected PDF into S3 subfolder design/items/documents/{itemSlug}/
-      let finalPdfUrl = rmForm.pdfUrl;
-      let finalPdfName = rmForm.pdfName;
-      if (selectedPdfFile) {
-        try {
-          const base64 = await fileToBase64(selectedPdfFile);
-          const cleanName = selectedPdfFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-          const key = `design/items/documents/${itemSlug}/${Date.now()}_${cleanName}`;
-          const uploadRes = await uploadDirectToS3({
-            key,
-            contentType: selectedPdfFile.type || 'application/pdf',
-            base64Data: base64
-          }).unwrap();
-          finalPdfUrl = uploadRes?.url || base64;
-          finalPdfName = selectedPdfFile.name;
-        } catch (uploadErr) {
-          console.warn('S3 PDF upload fallback to base64', uploadErr);
-          const base64 = await fileToBase64(selectedPdfFile);
-          finalPdfUrl = base64;
-          finalPdfName = selectedPdfFile.name;
-        }
-      }
-
-      const payload = {
-        name: rmForm.name.trim(),
-        description: rmForm.description.trim(),
-        make: rmForm.make.trim(),
-        categoryCode: rmForm.categoryCode,
-        categoryName: rmForm.categoryName,
-        uom: rmForm.uom,
-        hsnCode: rmForm.hsnCode,
-        standardRateINR: Number(rmForm.standardRateINR || 0),
-        photos: uploadedPhotoUrls,
-        photoUrl: uploadedPhotoUrls[0] || null,
-        pdfUrl: finalPdfUrl || null,
-        pdfName: finalPdfName || null
-      };
-
-      if (rmModal?.mode === 'CREATE') {
-        const res: any = await createRmItem(payload).unwrap();
-        showToast(res?.message || 'All set! Item created successfully.', 'success');
-      } else {
-        const res: any = await updateRmItem({
-          id: rmModal?.item?.id || rmModal?.item?._id,
-          ...payload
-        }).unwrap();
-        showToast(res?.message || 'All set! Changes updated.', 'success');
-      }
-      setRmModal(null);
-      refetchRm();
-    } catch (err: any) {
-      setRmFormError(err?.data?.message || err?.message || 'We could not save this item right now.');
-    } finally {
-      setIsUploadingMedia(false);
-    }
-  };
-
-  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const filesArray = Array.from(e.target.files);
-      setSelectedPhotoFiles((prev) => [...prev, ...filesArray]);
-      const newPreviews = filesArray.map((file) => URL.createObjectURL(file));
-      setPhotoPreviews((prev) => [...prev, ...newPreviews]);
-    }
-  };
-
-  const handleRemoveExistingPhoto = (index: number) => {
-    setRmForm((prev) => {
-      const updatedPhotos = prev.photos.filter((_, i) => i !== index);
-      return {
-        ...prev,
-        photos: updatedPhotos,
-        photoUrl: updatedPhotos[0] || ''
-      };
-    });
-  };
-
-  const handleRemoveNewPhoto = (index: number) => {
-    setSelectedPhotoFiles((prev) => prev.filter((_, i) => i !== index));
-    setPhotoPreviews((prev) => {
-      if (prev[index]) {
-        try {
-          URL.revokeObjectURL(prev[index]);
-        } catch {
-          // ignore
-        }
-      }
-      return prev.filter((_, i) => i !== index);
-    });
-  };
-
-  const handlePdfFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setSelectedPdfFile(file);
-      setPdfPreviewName(file.name);
-    }
-  };
-
-  const handleRemovePdf = () => {
-    setSelectedPdfFile(null);
-    setPdfPreviewName('');
-    setRmForm((prev) => ({
-      ...prev,
-      pdfUrl: '',
-      pdfName: ''
-    }));
-  };
-
-  // Delete or Deactivate RM Item (3-Scenario Policy)
-  const handleToggleRmActive = async (it: any) => {
-    try {
-      const res: any = await deleteRmItem(it.id || it._id).unwrap();
-      if (res?.isDeleted) {
-        showToast(res.message, 'success');
-      } else if (res?.isDeactivated) {
-        showToast(res.message, 'info');
-      } else {
-        showToast(res?.message || 'Updated status.', 'success');
-      }
-      refetchRm();
-    } catch (err: any) {
-      showToast(err?.data?.message || 'Could not delete or deactivate item.', 'error');
-    }
-  };
-
-  // Distinct RM values for Excel column filter popovers
-  const distinctRmNames = useMemo<DistinctValueItem[]>(() => {
-    const map = new Map<string, number>();
-    rmItems.forEach((it: any) => {
-      const val = it.name?.trim() || 'N/A';
-      map.set(val, (map.get(val) || 0) + 1);
-    });
-    return Array.from(map.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value));
-  }, [rmItems]);
-
-  const distinctRmMakes = useMemo<DistinctValueItem[]>(() => {
-    const map = new Map<string, number>();
-    rmItems.forEach((it: any) => {
-      const val = it.make?.trim() || 'Unspecified';
-      map.set(val, (map.get(val) || 0) + 1);
-    });
-    return Array.from(map.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value));
-  }, [rmItems]);
-
-  const distinctRmCategories = useMemo<DistinctValueItem[]>(() => {
-    const map = new Map<string, number>();
-    rmItems.forEach((it: any) => {
-      const val = it.categoryName || it.categoryCode || 'General RM';
-      map.set(val, (map.get(val) || 0) + 1);
-    });
-    return Array.from(map.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value));
-  }, [rmItems]);
-
-  const distinctRmUoms = useMemo<DistinctValueItem[]>(() => {
-    const map = new Map<string, number>();
-    rmItems.forEach((it: any) => {
-      const val = it.uom || 'Kg';
-      map.set(val, (map.get(val) || 0) + 1);
-    });
-    return Array.from(map.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value));
-  }, [rmItems]);
-
-  const distinctRmHsns = useMemo<DistinctValueItem[]>(() => {
-    const map = new Map<string, number>();
-    rmItems.forEach((it: any) => {
-      const val = it.hsnCode || 'N/A';
-      map.set(val, (map.get(val) || 0) + 1);
-    });
-    return Array.from(map.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value));
-  }, [rmItems]);
-
-  const distinctRmStatuses = useMemo<DistinctValueItem[]>(() => {
-    const map = new Map<string, number>();
-    rmItems.forEach((it: any) => {
-      const val = it.isActive ? 'Active' : 'Inactive';
-      map.set(val, (map.get(val) || 0) + 1);
-    });
-    return Array.from(map.entries())
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => a.value.localeCompare(b.value));
-  }, [rmItems]);
-
-  // Filtered and Sorted RM Items
-  const filteredAndSortedRmItems = useMemo(() => {
-    let result = [...rmItems];
-
-    // Left Dedicated Search Bar
-    if (rmSearch.trim()) {
-      const q = rmSearch.toLowerCase().trim();
-      result = result.filter(
-        (it: any) =>
-          it.name?.toLowerCase().includes(q) ||
-          it.make?.toLowerCase().includes(q) ||
-          it.description?.toLowerCase().includes(q) ||
-          it.categoryName?.toLowerCase().includes(q) ||
-          it.categoryCode?.toLowerCase().includes(q) ||
-          it.hsnCode?.toLowerCase().includes(q) ||
-          it.uom?.toLowerCase().includes(q)
-      );
-    }
-
-    // Column Filters
-    if (rmExcelFilters.name !== null) {
-      const set = new Set(rmExcelFilters.name);
-      result = result.filter((it: any) => set.has(it.name?.trim() || 'N/A'));
-    }
-    if (rmExcelFilters.make !== null) {
-      const set = new Set(rmExcelFilters.make);
-      result = result.filter((it: any) => set.has(it.make?.trim() || 'Unspecified'));
-    }
-    if (rmExcelFilters.category !== null) {
-      const set = new Set(rmExcelFilters.category);
-      result = result.filter((it: any) => set.has(it.categoryName || it.categoryCode || 'General RM'));
-    }
-    if (rmExcelFilters.uom !== null) {
-      const set = new Set(rmExcelFilters.uom);
-      result = result.filter((it: any) => set.has(it.uom || 'Kg'));
-    }
-    if (rmExcelFilters.hsnCode !== null) {
-      const set = new Set(rmExcelFilters.hsnCode);
-      result = result.filter((it: any) => set.has(it.hsnCode || 'N/A'));
-    }
-    if (rmExcelFilters.status !== null) {
-      const set = new Set(rmExcelFilters.status);
-      result = result.filter((it: any) => set.has(it.isActive ? 'Active' : 'Inactive'));
-    }
-
-    // Sort
-    if (rmSortField) {
-      result.sort((a: any, b: any) => {
-        let valA = a[rmSortField] ?? '';
-        let valB = b[rmSortField] ?? '';
-
-        if (rmSortField === 'standardRateINR') {
-          return rmSortDirection === 'asc' ? Number(valA) - Number(valB) : Number(valB) - Number(valA);
-        }
-
-        if (rmSortField === 'categoryName') {
-          valA = a.categoryName || a.categoryCode || '';
-          valB = b.categoryName || b.categoryCode || '';
-        }
-
-        if (rmSortField === 'status') {
-          valA = a.isActive ? 'Active' : 'Inactive';
-          valB = b.isActive ? 'Active' : 'Inactive';
-        }
-
-        if (typeof valA === 'string') {
-          valA = valA.toLowerCase();
-          valB = String(valB ?? '').toLowerCase();
-        }
-
-        if (valA < valB) return rmSortDirection === 'asc' ? -1 : 1;
-        if (valA > valB) return rmSortDirection === 'asc' ? 1 : -1;
-        return 0;
-      });
-    }
-
-    return result;
-  }, [rmItems, rmSearch, rmExcelFilters, rmSortField, rmSortDirection]);
-
-  // Is any filter or search active for RM table?
-  const hasActiveRmFilters = useMemo(() => {
-    return (
-      Boolean(rmSearch.trim()) ||
-      rmExcelFilters.name !== null ||
-      rmExcelFilters.make !== null ||
-      rmExcelFilters.category !== null ||
-      rmExcelFilters.uom !== null ||
-      rmExcelFilters.hsnCode !== null ||
-      rmExcelFilters.status !== null
-    );
-  }, [rmSearch, rmExcelFilters]);
-
-  // Reset all RM filters and search
-  const handleResetRmFilters = () => {
-    setRmSearch('');
-    setRmExcelFilters({
-      name: null,
-      make: null,
-      category: null,
-      uom: null,
-      hsnCode: null,
-      status: null
-    });
-    setRmSortField('name');
-    setRmSortDirection('asc');
   };
 
   // Distinct FG values for Excel column filters
@@ -1139,20 +646,14 @@ export default function DesignMastersTab({
     setFgSortDirection('asc');
   };
 
-  // Excel Actions Dropdowns and Bulk Import Modals
-  const [isRmExcelMenuOpen, setIsRmExcelMenuOpen] = useState(false);
+  // Excel Actions Dropdown and Bulk Import Modal
   const [isFgExcelMenuOpen, setIsFgExcelMenuOpen] = useState(false);
-  const [isRmBulkImportOpen, setIsRmBulkImportOpen] = useState(false);
   const [isFgBulkImportOpen, setIsFgBulkImportOpen] = useState(false);
-  const rmExcelMenuRef = useRef<HTMLDivElement>(null);
   const fgExcelMenuRef = useRef<HTMLDivElement>(null);
 
-  // Click outside to close excel dropdown menus
+  // Click outside to close excel dropdown menu
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (rmExcelMenuRef.current && !rmExcelMenuRef.current.contains(e.target as Node)) {
-        setIsRmExcelMenuOpen(false);
-      }
       if (fgExcelMenuRef.current && !fgExcelMenuRef.current.contains(e.target as Node)) {
         setIsFgExcelMenuOpen(false);
       }
@@ -1161,17 +662,7 @@ export default function DesignMastersTab({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // RM Export & Template Handlers (single source of truth via designExcelTemplates)
-  const handleExportRmExcel = () => {
-    setIsRmExcelMenuOpen(false);
-    exportRmBoItemsExcel(filteredAndSortedRmItems);
-  };
-
-  const handleDownloadRmTemplate = () => {
-    downloadRmBoTemplateExcel();
-  };
-
-  // FG Export & Template Handlers (single source of truth via designExcelTemplates)
+  // Component Export & Template Handlers (single source of truth via designExcelTemplates)
   const handleExportFgExcel = () => {
     setIsFgExcelMenuOpen(false);
     exportFgItemsExcel(filteredAndSortedFgItems);
@@ -1289,15 +780,12 @@ export default function DesignMastersTab({
 
   // Open Create FG Modal
   const handleOpenCreateFg = () => {
-    const defaultCat = categories[0] || {
-      name: 'Machined Component - Headstock & Spindle'
-    };
-
     setFgForm({
       name: '',
       classification: 'COMPONENT',
-      categoryCode: defaultCat.name,
-      categoryName: defaultCat.name,
+      categoryCode: '',
+      categoryName: '',
+      belongsTo: [],
       revision: 'Rev 1.0',
       description: '',
       make: '',
@@ -1321,12 +809,14 @@ export default function DesignMastersTab({
   const handleOpenEditFg = (it: any) => {
     const initialPhotos = Array.isArray(it.photos) ? it.photos : (it.photoUrl ? [it.photoUrl] : []);
     const initialBom = Array.isArray(it.bomItems) ? it.bomItems : [];
+    const initialBelongsTo = Array.isArray(it.belongsTo) ? it.belongsTo : [];
 
     setFgForm({
       name: it.name || '',
       classification: it.classification || 'COMPONENT',
-      categoryCode: it.categoryCode || '',
-      categoryName: it.categoryName || '',
+      categoryCode: it.categoryCode || it.categoryName || DESIGN_COMPONENT_CATEGORIES[0],
+      categoryName: it.categoryName || it.categoryCode || DESIGN_COMPONENT_CATEGORIES[0],
+      belongsTo: initialBelongsTo,
       revision: it.revision || 'Rev 1.0',
       description: it.description || '',
       make: it.make || '',
@@ -1350,6 +840,7 @@ export default function DesignMastersTab({
   const handleOpenRevisionFg = (it: any) => {
     const initialPhotos = Array.isArray(it.photos) ? it.photos : (it.photoUrl ? [it.photoUrl] : []);
     const initialBom = Array.isArray(it.bomItems) ? it.bomItems : [];
+    const initialBelongsTo = Array.isArray(it.belongsTo) ? it.belongsTo : [];
 
     // Calculate next suggested revision code e.g. Rev 1.0 -> Rev 2.0
     let nextRev = 'Rev 2.0';
@@ -1362,8 +853,9 @@ export default function DesignMastersTab({
     setFgForm({
       name: it.name || '',
       classification: it.classification || 'COMPONENT',
-      categoryCode: it.categoryCode || '',
-      categoryName: it.categoryName || '',
+      categoryCode: it.categoryCode || it.categoryName || DESIGN_COMPONENT_CATEGORIES[0],
+      categoryName: it.categoryName || it.categoryCode || DESIGN_COMPONENT_CATEGORIES[0],
+      belongsTo: initialBelongsTo,
       revision: nextRev,
       description: it.description || '',
       make: it.make || '',
@@ -1412,8 +904,34 @@ export default function DesignMastersTab({
       setFgFormError('Item Name is compulsory.');
       return;
     }
+    if (!fgForm.categoryName.trim()) {
+      setFgFormError('Category is compulsory. Please select a category.');
+      return;
+    }
     if (!fgForm.revision.trim()) {
       setFgFormError('Revision code is compulsory.');
+      return;
+    }
+
+    // Block duplicate BOM components with exact line numbers
+    const bomSeen = new Map<string, number[]>();
+    const bomNames = new Map<string, string>();
+    (fgForm.bomItems || []).forEach((b, idx) => {
+      const k = String(b.itemName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!k) return;
+      if (!bomNames.has(k)) bomNames.set(k, b.itemName.trim());
+      const arr = bomSeen.get(k) || [];
+      arr.push(idx + 1);
+      bomSeen.set(k, arr);
+    });
+    const bomDupes: string[] = [];
+    bomSeen.forEach((lines, key) => {
+      if (lines.length > 1) {
+        bomDupes.push(`"${bomNames.get(key)}" (Lines #${lines.join(', #')})`);
+      }
+    });
+    if (bomDupes.length > 0) {
+      setFgFormError(`Duplicate BOM component(s) found: ${bomDupes.join('; ')}. Please remove duplicates or combine quantities.`);
       return;
     }
 
@@ -1488,6 +1006,7 @@ export default function DesignMastersTab({
         classification: fgForm.classification,
         categoryCode: fgForm.categoryCode,
         categoryName: fgForm.categoryName,
+        belongsTo: fgForm.belongsTo,
         revision: fgForm.revision.trim(),
         description: fgForm.description.trim(),
         make: fgForm.make.trim(),
@@ -1518,10 +1037,10 @@ export default function DesignMastersTab({
           ...payload,
           ...(isRevisionChanging
             ? {
-                changeCategory: fgEcnForm.changeCategory,
-                impactScope: fgEcnForm.impactScope,
-                revisionChangeNotes: fgEcnForm.revisionChangeNotes.trim()
-              }
+              changeCategory: fgEcnForm.changeCategory,
+              impactScope: fgEcnForm.impactScope,
+              revisionChangeNotes: fgEcnForm.revisionChangeNotes.trim()
+            }
             : {})
         }).unwrap();
         showToast(res?.message || 'All set! Design Drawing updated.', 'success');
@@ -1560,11 +1079,12 @@ export default function DesignMastersTab({
   interface BomLineNode {
     key: string;
     level: number;
-    rawType: 'RM-BO' | 'FG';
-    itemType: 'RM_BO' | 'COMPONENT' | 'SUB_ASSEMBLY';
+    rawType: 'FG';
+    itemType: 'COMPONENT' | 'SUB_ASSEMBLY';
     name: string;
     description: string;
     category: string;
+    make: string;
     parentName: string;
     parentUsage: string;
     quantity: number;
@@ -1578,7 +1098,7 @@ export default function DesignMastersTab({
     children?: BomLineNode[];
   }
 
-  // Recursive Multi-Level BOM & Costing Calculator (Zero separation of RM & BO)
+  // Recursive Multi-Level BOM & Costing Calculator (Components & Sub-Assemblies Only)
   const multiLevelBomData = useMemo(() => {
     if (!previewFgItem) {
       return {
@@ -1589,8 +1109,8 @@ export default function DesignMastersTab({
         pricedCount: 0,
         missingCount: 0,
         priceCoverage: 0,
-        rmBoCost: 0,
-        fgCost: 0
+        componentCost: 0,
+        subAssemblyCost: 0
       };
     }
 
@@ -1609,92 +1129,70 @@ export default function DesignMastersTab({
         const key = `${parentKey}-${level}-${idx}-${line.itemName || idx}`;
         const directQty = Number(line.quantity || 0);
         const effectiveQty = directQty * parentQtyMultiplier;
-        const isFg = line.itemType === 'FG';
 
-        if (isFg) {
-          const childFg = fgItems.find(
-            (f: any) =>
-              f.name?.toLowerCase().trim() === line.itemName?.toLowerCase().trim() ||
-              (line.itemId && (f.id === line.itemId || f._id === line.itemId))
+        const childFg = fgItems.find(
+          (f: any) =>
+            (line.itemId && (f.id === line.itemId || f._id === line.itemId)) ||
+            f.name?.toLowerCase().trim() === line.itemName?.toLowerCase().trim()
+        );
+        const rawClass = String(childFg?.classification || 'COMPONENT').toUpperCase();
+        const classification: 'COMPONENT' | 'SUB_ASSEMBLY' =
+          rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUB-ASSEMBLY' ? 'SUB_ASSEMBLY' : 'COMPONENT';
+
+        let nestedChildren: BomLineNode[] = [];
+        if (
+          childFg &&
+          Array.isArray(childFg.bomItems) &&
+          childFg.bomItems.length > 0 &&
+          !visitedFg.has(childFg.name)
+        ) {
+          visitedFg.add(childFg.name);
+          nestedChildren = parseChildren(
+            childFg.bomItems,
+            childFg.name,
+            effectiveQty,
+            level + 1,
+            key
           );
-          const rawClass = String(childFg?.classification || 'COMPONENT').toUpperCase();
-          const classification: 'COMPONENT' | 'SUB_ASSEMBLY' =
-            rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUB-ASSEMBLY' ? 'SUB_ASSEMBLY' : 'COMPONENT';
-
-          let nestedChildren: BomLineNode[] = [];
-          if (
-            childFg &&
-            Array.isArray(childFg.bomItems) &&
-            childFg.bomItems.length > 0 &&
-            !visitedFg.has(childFg.name)
-          ) {
-            visitedFg.add(childFg.name);
-            nestedChildren = parseChildren(
-              childFg.bomItems,
-              childFg.name,
-              effectiveQty,
-              level + 1,
-              key
-            );
-            visitedFg.delete(childFg.name);
-          }
-
-          const childCost = nestedChildren.reduce((sum, c) => sum + c.extendedCost, 0);
-          const unitRate = directQty > 0 ? childCost / directQty : 0;
-          const extendedCost = childCost;
-
-          return {
-            key,
-            level,
-            rawType: 'FG',
-            itemType: classification,
-            name: line.itemName || childFg?.name || 'Child Assembly',
-            description: line.description || childFg?.description || '',
-            category: childFg?.categoryName || (classification === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component'),
-            parentName,
-            parentUsage: `L${level} ${parentName}: ${directQty} ${line.uom || 'NOS'}`,
-            quantity: effectiveQty,
-            directQuantity: directQty,
-            uom: line.uom || childFg?.uom || 'NOS',
-            unitRate,
-            extendedCost,
-            hasRate: unitRate > 0,
-            makeOrVendor: childFg ? `${childFg.revision || 'Rev 1.0'} (${classification})` : classification,
-            rawRef: childFg,
-            children: nestedChildren
-          };
-        } else {
-          // RM-BO Combined
-          const matchedRm = rmItems.find(
-            (r: any) =>
-              r.name?.toLowerCase().trim() === line.itemName?.toLowerCase().trim() ||
-              (line.itemId && (r.id === line.itemId || r._id === line.itemId))
-          );
-
-          const unitRate = Number(matchedRm?.standardRateINR || 0);
-          const extendedCost = effectiveQty * unitRate;
-
-          return {
-            key,
-            level,
-            rawType: 'RM-BO',
-            itemType: 'RM_BO',
-            name: line.itemName || matchedRm?.name || 'Raw Material / Bought-Out',
-            description: line.description || matchedRm?.description || '',
-            category: matchedRm?.categoryName || 'RM & BO Item',
-            parentName,
-            parentUsage: `L${level} ${parentName}: ${directQty} ${line.uom || matchedRm?.uom || 'Nos'}`,
-            quantity: effectiveQty,
-            directQuantity: directQty,
-            uom: line.uom || matchedRm?.uom || 'Nos',
-            unitRate,
-            extendedCost,
-            hasRate: unitRate > 0,
-            makeOrVendor: matchedRm?.make || (unitRate > 0 ? 'Standard Rate' : 'Pending Rate'),
-            rawRef: matchedRm,
-            children: []
-          };
+          visitedFg.delete(childFg.name);
         }
+
+        const nestedCost = nestedChildren.reduce((sum, c) => sum + c.extendedCost, 0);
+        const ownUnitRate = Number(childFg?.standardRateINR || 0);
+        const unitRate =
+          nestedChildren.length > 0
+            ? directQty > 0
+              ? nestedCost / directQty
+              : 0
+            : ownUnitRate;
+        const extendedCost =
+          nestedChildren.length > 0 ? nestedCost : effectiveQty * ownUnitRate;
+        const itemMake = String(childFg?.make || '').trim();
+
+        return {
+          key,
+          level,
+          rawType: 'FG',
+          itemType: classification,
+          name: line.itemName || childFg?.name || 'Component',
+          description: line.description || childFg?.description || '',
+          category:
+            childFg?.categoryName ||
+            childFg?.categoryCode ||
+            (classification === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component'),
+          make: itemMake || '—',
+          parentName,
+          parentUsage: `L${level} ${parentName}: ${directQty} ${line.uom || childFg?.uom || 'NOS'}`,
+          quantity: effectiveQty,
+          directQuantity: directQty,
+          uom: line.uom || childFg?.uom || 'NOS',
+          unitRate,
+          extendedCost,
+          hasRate: unitRate > 0,
+          makeOrVendor: itemMake || (childFg?.revision || 'Rev 1.0'),
+          rawRef: childFg,
+          children: nestedChildren
+        };
       });
     };
 
@@ -1717,16 +1215,16 @@ export default function DesignMastersTab({
     if (fgCostingMode === 'L2') {
       consolidated = tree;
     } else {
-      // Exploded leaf RM-BO items
-      consolidated = allFlat.filter((n) => n.itemType === 'RM_BO');
+      // Exploded leaf Components across the entire assembly tree
+      consolidated = allFlat.filter((n) => !n.children || n.children.length === 0);
     }
 
     let totalCost = 0;
     let totalPartsQty = 0;
     let pricedCount = 0;
     let missingCount = 0;
-    let rmBoCost = 0;
-    let fgCost = 0;
+    let componentCost = 0;
+    let subAssemblyCost = 0;
 
     consolidated.forEach((part) => {
       totalCost += part.extendedCost;
@@ -1734,8 +1232,8 @@ export default function DesignMastersTab({
       if (part.hasRate) pricedCount++;
       else missingCount++;
 
-      if (part.itemType === 'RM_BO') rmBoCost += part.extendedCost;
-      else fgCost += part.extendedCost;
+      if (part.itemType === 'SUB_ASSEMBLY') subAssemblyCost += part.extendedCost;
+      else componentCost += part.extendedCost;
     });
 
     const totalParts = pricedCount + missingCount;
@@ -1749,10 +1247,10 @@ export default function DesignMastersTab({
       pricedCount,
       missingCount,
       priceCoverage,
-      rmBoCost,
-      fgCost
+      componentCost,
+      subAssemblyCost
     };
-  }, [previewFgItem, fgItems, rmItems, fgCostingMode]);
+  }, [previewFgItem, fgItems, fgCostingMode]);
 
   // BOM Excel-Style Column Filters State
   const [bomExcelFilters, setBomExcelFilters] = useState<{
@@ -1802,7 +1300,7 @@ export default function DesignMastersTab({
   const distinctBomClassifications = useMemo<DistinctValueItem[]>(() => {
     const map = new Map<string, number>();
     multiLevelBomData.consolidated.forEach((p) => {
-      const val = p.itemType === 'RM_BO' ? 'RM-BO' : p.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component';
+      const val = p.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component';
       map.set(val, (map.get(val) || 0) + 1);
     });
     return Array.from(map.entries())
@@ -1868,7 +1366,7 @@ export default function DesignMastersTab({
     }
     if (bomExcelFilters.classification && bomExcelFilters.classification.length > 0) {
       result = result.filter((p) => {
-        const label = p.itemType === 'RM_BO' ? 'RM-BO' : p.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component';
+        const label = p.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component';
         return bomExcelFilters.classification!.includes(label);
       });
     }
@@ -1935,14 +1433,13 @@ export default function DesignMastersTab({
     setBomSortDirection('asc');
   };
 
-  // BOM Category counts for filter pills (RM-BO Combined)
+  // BOM Category counts for filter pills (Components & Sub-Assemblies only)
   const bomCategoryCounts = useMemo(() => {
-    const counts = { ALL: 0, RM_BO: 0, COMPONENT: 0, SUB_ASSEMBLY: 0 };
+    const counts = { ALL: 0, COMPONENT: 0, SUB_ASSEMBLY: 0 };
     multiLevelBomData.consolidated.forEach((p) => {
       counts.ALL++;
-      if (p.itemType === 'RM_BO') counts.RM_BO++;
-      else if (p.itemType === 'COMPONENT') counts.COMPONENT++;
-      else if (p.itemType === 'SUB_ASSEMBLY') counts.SUB_ASSEMBLY++;
+      if (p.itemType === 'SUB_ASSEMBLY') counts.SUB_ASSEMBLY++;
+      else counts.COMPONENT++;
     });
     return counts;
   }, [multiLevelBomData.consolidated]);
@@ -2009,25 +1506,8 @@ export default function DesignMastersTab({
   const handleSaveQuickRate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickRateModal) return;
-
-    try {
-      if (quickRateModal.item && (quickRateModal.item.id || quickRateModal.item._id)) {
-        await updateRmItem({
-          id: quickRateModal.item.id || quickRateModal.item._id,
-          standardRateINR: Number(quickRateModal.rate)
-        }).unwrap();
-        showToast(
-          `Updated standard rate for ${quickRateModal.name} to ₹${quickRateModal.rate}/${quickRateModal.uom}`,
-          'success'
-        );
-        refetchRm();
-      } else {
-        showToast('Only RM & BO items standard rates can be updated directly.', 'error');
-      }
-      setQuickRateModal(null);
-    } catch (err: any) {
-      showToast(err?.data?.message || 'Could not update rate.', 'error');
-    }
+    showToast('Standard rates are managed in Purchase → Price List.', 'info');
+    setQuickRateModal(null);
   };
 
   // Filter BO & FG items by search
@@ -2380,13 +1860,12 @@ export default function DesignMastersTab({
       {/* Toast Notification */}
       {toastMessage && (
         <div
-          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl shadow-xl flex items-center gap-2.5 text-xs font-semibold text-white transition-all ${
-            toastMessage.type === 'success'
-              ? 'bg-emerald-600'
-              : toastMessage.type === 'info'
+          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl shadow-xl flex items-center gap-2.5 text-xs font-semibold text-white transition-all ${toastMessage.type === 'success'
+            ? 'bg-emerald-600'
+            : toastMessage.type === 'info'
               ? 'bg-slate-800'
               : 'bg-red-600'
-          }`}
+            }`}
         >
           {toastMessage.type === 'success' ? (
             <CheckCircle2 size={16} />
@@ -2402,35 +1881,16 @@ export default function DesignMastersTab({
       {/* Top Button-Type Sub-Tabs Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
-          {/* RM & BO Items */}
-          <Link
-            href="/design/masters/rm-bo"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'rm-bo'
-                ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-            }`}
-          >
-            <Layers size={14} />
-            <span>RM &amp; BO Items</span>
-            {currentSubTab === 'rm-bo' && rmItems.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white text-orange-600 font-bold">
-                {rmItems.length}
-              </span>
-            )}
-          </Link>
-
-          {/* Design Drawing */}
+          {/* Design & Drawing Components */}
           <Link
             href="/design/masters/fg"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'fg'
-                ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-            }`}
+            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'fg'
+              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
+              }`}
           >
             <Boxes size={14} />
-            <span>Design Drawing</span>
+            <span>Design &amp; Drawing Components</span>
             {currentSubTab === 'fg' && fgItems.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white text-orange-600 font-bold">
                 {fgItems.length}
@@ -2438,22 +1898,20 @@ export default function DesignMastersTab({
             )}
           </Link>
 
-          {/* Categories */}
+          {/* Belongs To */}
           <Link
-            href="/design/masters/categories"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'categories'
-                ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-            }`}
+            href="/design/masters/belongs-to"
+            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'belongs-to'
+              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
+              }`}
           >
             <Tag size={14} />
-            <span>Categories</span>
+            <span>Belongs To</span>
             {categories.length > 0 && (
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
-                  currentSubTab === 'categories' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
-                }`}
+                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${currentSubTab === 'belongs-to' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
+                  }`}
               >
                 {categories.length}
               </span>
@@ -2463,19 +1921,17 @@ export default function DesignMastersTab({
           {/* Project Sub-Stages */}
           <Link
             href="/design/masters/sub-stages"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'sub-stages'
-                ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-            }`}
+            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'sub-stages'
+              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
+              }`}
           >
             <Workflow size={14} />
             <span>Sub-Stages</span>
             {subStages.length > 0 && (
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
-                  currentSubTab === 'sub-stages' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
-                }`}
+                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${currentSubTab === 'sub-stages' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
+                  }`}
               >
                 {subStages.length}
               </span>
@@ -2485,11 +1941,10 @@ export default function DesignMastersTab({
           {/* Settings */}
           <Link
             href="/design/masters/settings/prefix"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'settings'
-                ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-            }`}
+            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'settings'
+              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
+              }`}
           >
             <Settings size={14} />
             <span>Settings</span>
@@ -2498,19 +1953,17 @@ export default function DesignMastersTab({
           {/* Design Team */}
           <Link
             href="/design/masters/team"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${
-              currentSubTab === 'team'
-                ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-            }`}
+            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'team'
+              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
+              }`}
           >
             <Users size={14} />
             <span>Design Team</span>
             {teamUsers.length > 0 && (
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
-                  currentSubTab === 'team' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
-                }`}
+                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${currentSubTab === 'team' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
+                  }`}
               >
                 {teamUsers.length}
               </span>
@@ -2519,7 +1972,7 @@ export default function DesignMastersTab({
         </div>
 
         {/* Search Input (Shown for other tabs with table searches) */}
-        {currentSubTab !== 'prefix-policy' && currentSubTab !== 'rm-bo' && (
+        {currentSubTab !== 'prefix-policy' && currentSubTab !== 'fg' && currentSubTab !== 'belongs-to' && (
           <div className="relative w-full sm:w-60">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
@@ -2529,9 +1982,7 @@ export default function DesignMastersTab({
               placeholder={
                 currentSubTab === 'team'
                   ? 'Search team members...'
-                  : currentSubTab === 'categories'
-                  ? 'Search categories...'
-                  : `Search ${currentSubTab.toUpperCase()} items...`
+                  : `Search ${currentSubTab.toUpperCase()}...`
               }
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:bg-white focus:border-orange-500 text-slate-800"
             />
@@ -2539,364 +1990,6 @@ export default function DesignMastersTab({
         )}
       </div>
 
-      {/* SUB-TAB 1: RM & BO ITEMS */}
-      {currentSubTab === 'rm-bo' && (
-        <div className="space-y-4">
-          {/* Dedicated In-Line Table Action Toolbar (Search on Left, Add New & Reset on Right) */}
-          <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-            {/* Left: Dedicated In-Line Search Bar */}
-            <div className="relative flex-1 min-w-[260px] max-w-lg">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search RM & BO items by name, make, category, HSN..."
-                value={rmSearch}
-                onChange={(e) => setRmSearch(e.target.value)}
-                className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
-              />
-              {rmSearch && (
-                <button
-                  type="button"
-                  onClick={() => setRmSearch('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  title="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            {/* Right: Excel Actions + Reset Filters + Add RM/BO Item Button */}
-            <div className="flex items-center gap-2 shrink-0">
-              {/* Excel Actions Dropdown Menu */}
-              <div className="relative" ref={rmExcelMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setIsRmExcelMenuOpen((prev) => !prev)}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer shadow-2xs"
-                  title="Excel Export, Import & Template Actions"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Excel Actions</span>
-                  <ChevronDown className="w-3 h-3 text-slate-400" />
-                </button>
-
-                {isRmExcelMenuOpen && (
-                  <div className="absolute right-0 mt-1.5 w-60 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100">
-                    <button
-                      type="button"
-                      onClick={handleExportRmExcel}
-                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-orange-600 flex items-center gap-2 cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 text-slate-400" />
-                      <span>Export RM &amp; BO Items (Excel)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsRmExcelMenuOpen(false);
-                        setIsRmBulkImportOpen(true);
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-orange-600 flex items-center gap-2 cursor-pointer"
-                    >
-                      <Upload className="w-4 h-4 text-emerald-600" />
-                      <span>Import in Bulk (Excel / CSV)</span>
-                    </button>
-
-                    <div className="border-t border-slate-100 my-1" />
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsRmExcelMenuOpen(false);
-                        handleDownloadRmTemplate();
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-orange-600 flex items-center gap-2 cursor-pointer"
-                    >
-                      <FileSpreadsheet className="w-4 h-4 text-orange-500" />
-                      <span>Download Sample Template</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {hasActiveRmFilters && (
-                <button
-                  type="button"
-                  onClick={handleResetRmFilters}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-all cursor-pointer shadow-2xs"
-                  title="Reset all active column filters and search"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Filters</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleOpenCreateRm}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
-              >
-                <Plus size={14} />
-                <span>Add RM / BO Item</span>
-              </button>
-            </div>
-          </div>
-
-          {/* RM & BO Items Table with Column-Based Excel Filters */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
-                  <tr>
-                    {/* Non-Filter Header: Row Serial Number */}
-                    <th className="py-3 px-4 w-12 text-center">#</th>
-
-                    {/* Excel Filter: Item Name */}
-                    <th className="py-3 px-4 min-w-[240px]">
-                      <ExcelColumnFilter
-                        title="Item Name *"
-                        columnKey="name"
-                        distinctValues={distinctRmNames}
-                        selectedValues={rmExcelFilters.name}
-                        onFilterChange={(selected) => setRmExcelFilters((prev) => ({ ...prev, name: selected }))}
-                        currentSortField={rmSortField}
-                        currentSortDirection={rmSortDirection}
-                        onSortChange={handleRmSortChange}
-                      />
-                    </th>
-
-                    {/* Non-Filter Header: Description */}
-                    <th className="py-3 px-4 min-w-[200px]">Description &amp; Specifications</th>
-
-                    {/* Excel Filter: Make / Brand */}
-                    <th className="py-3 px-4 min-w-[140px]">
-                      <ExcelColumnFilter
-                        title="Make / Brand"
-                        columnKey="make"
-                        distinctValues={distinctRmMakes}
-                        selectedValues={rmExcelFilters.make}
-                        onFilterChange={(selected) => setRmExcelFilters((prev) => ({ ...prev, make: selected }))}
-                        currentSortField={rmSortField}
-                        currentSortDirection={rmSortDirection}
-                        onSortChange={handleRmSortChange}
-                      />
-                    </th>
-
-                    {/* Excel Filter: Category */}
-                    <th className="py-3 px-4 min-w-[170px]">
-                      <ExcelColumnFilter
-                        title="Category"
-                        columnKey="categoryName"
-                        distinctValues={distinctRmCategories}
-                        selectedValues={rmExcelFilters.category}
-                        onFilterChange={(selected) => setRmExcelFilters((prev) => ({ ...prev, category: selected }))}
-                        currentSortField={rmSortField}
-                        currentSortDirection={rmSortDirection}
-                        onSortChange={handleRmSortChange}
-                      />
-                    </th>
-
-                    {/* Excel Filter: UOM */}
-                    <th className="py-3 px-4 text-center min-w-[90px]">
-                      <ExcelColumnFilter
-                        title="UOM"
-                        columnKey="uom"
-                        distinctValues={distinctRmUoms}
-                        selectedValues={rmExcelFilters.uom}
-                        onFilterChange={(selected) => setRmExcelFilters((prev) => ({ ...prev, uom: selected }))}
-                        currentSortField={rmSortField}
-                        currentSortDirection={rmSortDirection}
-                        onSortChange={handleRmSortChange}
-                        align="left"
-                      />
-                    </th>
-
-                    {/* Excel Filter: HSN Code */}
-                    <th className="py-3 px-4 text-center min-w-[110px]">
-                      <ExcelColumnFilter
-                        title="HSN Code"
-                        columnKey="hsnCode"
-                        distinctValues={distinctRmHsns}
-                        selectedValues={rmExcelFilters.hsnCode}
-                        onFilterChange={(selected) => setRmExcelFilters((prev) => ({ ...prev, hsnCode: selected }))}
-                        currentSortField={rmSortField}
-                        currentSortDirection={rmSortDirection}
-                        onSortChange={handleRmSortChange}
-                        align="left"
-                      />
-                    </th>
-
-                    {/* Non-Filter Header: Standard Rate */}
-                    <th className="py-3 px-4 text-right min-w-[120px]">Standard Rate (₹)</th>
-
-                    {/* Excel Filter: Status */}
-                    <th className="py-3 px-4 text-center min-w-[100px]">
-                      <ExcelColumnFilter
-                        title="Status"
-                        columnKey="status"
-                        distinctValues={distinctRmStatuses}
-                        selectedValues={rmExcelFilters.status}
-                        onFilterChange={(selected) => setRmExcelFilters((prev) => ({ ...prev, status: selected }))}
-                        currentSortField={rmSortField}
-                        currentSortDirection={rmSortDirection}
-                        onSortChange={handleRmSortChange}
-                        align="right"
-                      />
-                    </th>
-
-                    {/* Non-Filter Header: Actions */}
-                    <th className="py-3 px-4 text-center min-w-[90px]">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {isRmLoading ? (
-                    <tr>
-                      <td colSpan={10} className="py-8 text-center text-slate-400">
-                        Loading Raw Materials...
-                      </td>
-                    </tr>
-                  ) : filteredAndSortedRmItems.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-12 text-center">
-                        <div className="flex flex-col items-center justify-center text-slate-400 space-y-2">
-                          <Layers size={32} className="text-slate-300" />
-                          <span className="text-xs font-semibold text-slate-600">
-                            {hasActiveRmFilters ? 'No raw materials match your filters' : 'No Raw Material items found'}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            {hasActiveRmFilters
-                              ? 'Try clearing column filters or search term'
-                              : 'Click "Add RM Item" to record your first raw stock.'}
-                          </span>
-                          {hasActiveRmFilters && (
-                            <button
-                              type="button"
-                              onClick={handleResetRmFilters}
-                              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 transition-all cursor-pointer shadow-xs"
-                            >
-                              <RotateCcw size={13} />
-                              <span>Reset All Filters</span>
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredAndSortedRmItems.map((item: any, idx: number) => (
-                      <tr key={item.id || idx} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewRmItem(item)}
-                              className="font-extrabold text-slate-900 hover:text-orange-600 transition-colors text-left cursor-pointer group block"
-                              title="Click to view details & audit trail"
-                            >
-                              <span className="underline decoration-slate-300 group-hover:decoration-orange-500 underline-offset-2">
-                                {item.name}
-                              </span>
-                            </button>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {((Array.isArray(item.photos) && item.photos.length > 0) || item.photoUrl) && (
-                                <span
-                                  className="p-1 rounded-md bg-amber-50 text-amber-700 border border-amber-200"
-                                  title={`${(item.photos?.length) || 1} photo(s) attached`}
-                                >
-                                  <ImageIcon size={11} />
-                                </span>
-                              )}
-                              {item.pdfUrl && (
-                                <span
-                                  className="p-1 rounded-md bg-red-50 text-red-600 border border-red-200"
-                                  title="Technical datasheet PDF attached"
-                                >
-                                  <FileText size={11} />
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="text-[11px] text-slate-600 max-w-sm truncate" title={item.description}>
-                            {item.description || '—'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-800 border border-slate-200">
-                            {item.make || 'Commercial'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="text-slate-700 font-medium">
-                            {item.categoryName || item.categoryCode || 'Raw Material'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">
-                          {item.uom || 'Kg'}
-                        </td>
-                        <td className="py-3 px-4 text-center font-mono text-slate-600">
-                          {item.hsnCode || '7228'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                          ₹{Number(item.standardRateINR || 0).toLocaleString('en-IN')}
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                              item.isActive
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-500 border border-slate-200'
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${item.isActive ? 'bg-emerald-500' : 'bg-slate-400'}`}
-                            />
-                            <span>{item.isActive ? 'Active' : 'Inactive'}</span>
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewRmItem(item)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-orange-50 text-slate-500 hover:text-orange-600 transition-colors cursor-pointer"
-                              title="Preview Details & Audit Trail"
-                            >
-                              <Eye size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditRm(item)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
-                              title="Edit Raw Material"
-                            >
-                              <Edit2 size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleRmActive(item)}
-                              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                                item.isActive
-                                  ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
-                                  : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
-                              }`}
-                              title={item.isActive ? 'Deactivate' : 'Activate'}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* SUB-TAB 2: FG ITEMS */}
       {currentSubTab === 'fg' && (
@@ -2997,7 +2090,7 @@ export default function DesignMastersTab({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
               >
                 <Plus size={14} />
-                <span>Add Design Drawing</span>
+                <span>Add Component</span>
               </button>
             </div>
           </div>
@@ -3072,7 +2165,7 @@ export default function DesignMastersTab({
                     </th>
 
                     {/* Excel Filter: Category */}
-                    <th className="py-3 px-4 min-w-[170px]">
+                    <th className="py-3 px-4 min-w-[190px]">
                       <ExcelColumnFilter
                         title="Category"
                         columnKey="categoryName"
@@ -3084,6 +2177,9 @@ export default function DesignMastersTab({
                         onSortChange={handleFgSortChange}
                       />
                     </th>
+
+                    {/* Belongs To */}
+                    <th className="py-3 px-4 min-w-[160px]">Belongs To</th>
 
                     {/* Non-Filter Header: BOM Materials */}
                     <th className="py-3 px-4 text-center min-w-[120px]">BOM Attached</th>
@@ -3183,13 +2279,12 @@ export default function DesignMastersTab({
                           {/* Classification Badge */}
                           <td className="py-3 px-4">
                             <span
-                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border tracking-wider uppercase inline-flex items-center gap-1 ${
-                                isAssembly
-                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                  : isSubAssembly
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border tracking-wider uppercase inline-flex items-center gap-1 ${isAssembly
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : isSubAssembly
                                   ? 'bg-purple-50 text-purple-700 border-purple-200'
                                   : 'bg-sky-50 text-sky-700 border-sky-200'
-                              }`}
+                                }`}
                             >
                               {isAssembly ? 'Assembly' : isSubAssembly ? 'Sub-Assembly' : 'Component'}
                             </span>
@@ -3267,18 +2362,40 @@ export default function DesignMastersTab({
                           {/* Category */}
                           <td className="py-3 px-4">
                             <span className="text-slate-700 font-medium">
-                              {item.categoryName || item.categoryCode || 'Component Master'}
+                              {item.categoryName || item.categoryCode || '—'}
                             </span>
+                          </td>
+
+                          {/* Belongs To */}
+                          <td className="py-3 px-4">
+                            {Array.isArray(item.belongsTo) && item.belongsTo.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {item.belongsTo.slice(0, 3).map((tag: string) => (
+                                  <span
+                                    key={tag}
+                                    className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200"
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
+                                {item.belongsTo.length > 3 && (
+                                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">
+                                    +{item.belongsTo.length - 3}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-300 italic">—</span>
+                            )}
                           </td>
 
                           {/* BOM Attached Count */}
                           <td className="py-3 px-4 text-center">
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                                bomCount > 0
-                                  ? 'bg-orange-50 text-orange-700 border-orange-200'
-                                  : 'bg-slate-50 text-slate-400 border-slate-200'
-                              }`}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${bomCount > 0
+                                ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                : 'bg-slate-50 text-slate-400 border-slate-200'
+                                }`}
                             >
                               {bomCount} {bomCount === 1 ? 'Material' : 'Materials'}
                             </span>
@@ -3297,11 +2414,10 @@ export default function DesignMastersTab({
                           {/* Status */}
                           <td className="py-3 px-4 text-center">
                             <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                item.isActive
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
-                              }`}
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${item.isActive
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
                             >
                               <span
                                 className={`w-1.5 h-1.5 rounded-full ${item.isActive ? 'bg-emerald-500' : 'bg-slate-400'}`}
@@ -3347,11 +2463,10 @@ export default function DesignMastersTab({
                               <button
                                 type="button"
                                 onClick={() => handleToggleFgActive(item)}
-                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                                  item.isActive
-                                    ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
-                                    : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
-                                }`}
+                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${item.isActive
+                                  ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
+                                  : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
+                                  }`}
                                 title={item.isActive ? 'Deactivate Design Drawing' : 'Activate Design Drawing'}
                               >
                                 {item.isActive ? <Lock size={13} /> : <CheckCircle2 size={13} />}
@@ -3369,8 +2484,8 @@ export default function DesignMastersTab({
         </div>
       )}
 
-      {/* SUB-TAB 3: CATEGORIES */}
-      {currentSubTab === 'categories' && (
+      {/* SUB-TAB 3: BELONGS TO */}
+      {currentSubTab === 'belongs-to' && (
         <div className="space-y-4">
           {/* Dedicated In-Line Table Action Toolbar (Search on Left, Add New & Reset on Right) */}
           <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
@@ -3379,7 +2494,7 @@ export default function DesignMastersTab({
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search categories by code, name, type, description..."
+                placeholder="Search Belongs To by name, description..."
                 value={categorySearch}
                 onChange={(e) => setCategorySearch(e.target.value)}
                 className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
@@ -3396,7 +2511,7 @@ export default function DesignMastersTab({
               )}
             </div>
 
-            {/* Right: Reset Filters + Add Category Button */}
+            {/* Right: Reset Filters + Add Belongs To Button */}
             <div className="flex items-center gap-2 shrink-0">
               {hasActiveCategoryFilters && (
                 <button
@@ -3415,12 +2530,12 @@ export default function DesignMastersTab({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
               >
                 <Plus size={14} />
-                <span>Add Category</span>
+                <span>Add Belongs To</span>
               </button>
             </div>
           </div>
 
-          {/* Categories Table with Column-Based Excel Filters */}
+          {/* Belongs To Table with Column-Based Excel Filters */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -3429,10 +2544,10 @@ export default function DesignMastersTab({
                     {/* Non-Filter Header: Row Serial Number */}
                     <th className="py-3 px-4 w-12 text-center">#</th>
 
-                    {/* Excel Filter: Category Name */}
+                    {/* Excel Filter: Belongs To Name */}
                     <th className="py-3 px-4 min-w-[280px]">
                       <ExcelColumnFilter
-                        title="Category Name *"
+                        title="Belongs To Name *"
                         columnKey="name"
                         distinctValues={distinctCategoryNames}
                         selectedValues={categoryExcelFilters.name}
@@ -3527,11 +2642,10 @@ export default function DesignMastersTab({
                           {/* Status */}
                           <td className="py-3 px-4 text-center">
                             <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                isActive
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
-                              }`}
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isActive
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
                             >
                               <span
                                 className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-slate-400'}`}
@@ -3567,11 +2681,10 @@ export default function DesignMastersTab({
                               <button
                                 type="button"
                                 onClick={() => handleToggleCategoryActive(cat)}
-                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                                  isActive
-                                    ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
-                                    : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
-                                }`}
+                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${isActive
+                                  ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
+                                  : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
+                                  }`}
                                 title={isActive ? 'Deactivate Category' : 'Activate Category'}
                               >
                                 {isActive ? <Lock size={13} /> : <CheckCircle2 size={13} />}
@@ -3748,16 +2861,14 @@ export default function DesignMastersTab({
                           {/* Status */}
                           <td className="py-3 px-4 text-center">
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                isActive
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
-                              }`}
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${isActive
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
                             >
                               <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  isActive ? 'bg-emerald-500' : 'bg-slate-400'
-                                }`}
+                                className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                                  }`}
                               />
                               <span>{isActive ? 'Active' : 'Inactive'}</span>
                             </span>
@@ -3790,11 +2901,10 @@ export default function DesignMastersTab({
                               <button
                                 type="button"
                                 onClick={() => handleToggleSubStageActive(s)}
-                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                                  isActive
-                                    ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
-                                    : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
-                                }`}
+                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${isActive
+                                  ? 'border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600'
+                                  : 'border-emerald-200 hover:bg-emerald-50 text-emerald-600'
+                                  }`}
                                 title={isActive ? 'Deactivate Sub-Stage' : 'Activate Sub-Stage'}
                               >
                                 {isActive ? <Lock size={13} /> : <CheckCircle2 size={13} />}
@@ -3886,16 +2996,15 @@ export default function DesignMastersTab({
                     </tr>
                   ) : (
                     filteredTeam.map((member: any, idx: number) => {
-                      const initials = `${(member.firstName || member.name || 'D')[0]}${
-                        (member.lastName || '')[0] || ''
-                      }`.toUpperCase();
+                      const initials = `${(member.firstName || member.name || 'D')[0]}${(member.lastName || '')[0] || ''
+                        }`.toUpperCase();
 
                       const isToggling = togglingUserId === member.id;
 
                       return (
                         <tr key={member.id || idx} className="hover:bg-slate-50/70 transition-colors">
                           <td className="py-3.5 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
-                          
+
                           <td className="py-3.5 px-4">
                             <div className="flex items-center gap-3">
                               <div className="relative w-9 h-9 rounded-xl bg-orange-100 border border-orange-200 flex items-center justify-center font-bold text-orange-700 text-xs shrink-0">
@@ -4008,759 +3117,11 @@ export default function DesignMastersTab({
         </div>
       )}
 
-      {/* RM ITEM CREATION & EDIT MODAL (Standard Action Form Sizing & Ribbon) */}
-      {rmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 md:p-6 overflow-y-auto">
-          <div className="w-full max-w-3xl lg:max-w-4xl max-h-[90vh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto">
-            {/* Header Ribbon Standard */}
-            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                  <Layers size={18} />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    {rmModal.mode === 'EDIT' ? 'Edit RM & BO Item' : 'Add New RM / BO Item'}
-                  </h3>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRmModal(null)}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
-              >
-                <X size={20} />
-              </button>
-            </div>
 
-            {/* Modal Form */}
-            <form onSubmit={handleSaveRm} className="flex-1 flex flex-col min-h-0">
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
-                {rmFormError && (
-                  <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2.5">
-                    <AlertCircle size={16} className="text-red-600 shrink-0" />
-                    <span className="font-medium">{rmFormError}</span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Name (Compulsory & Unique) */}
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Item Name * <span className="text-orange-600 font-normal">(Compulsory &amp; Unique Identifier)</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={rmForm.name}
-                      onChange={(e) => setRmForm({ ...rmForm, name: e.target.value })}
-                      placeholder="e.g. EN24 Alloy Steel Round Bar Dia 40mm or Siemens 1FK7 Servo Motor"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                    />
-                  </div>
-
-                  {/* Make / Brand */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Make / Brand / Manufacturer
-                    </label>
-                    <input
-                      type="text"
-                      value={rmForm.make}
-                      onChange={(e) => setRmForm({ ...rmForm, make: e.target.value })}
-                      placeholder="e.g. Tata Steel, Siemens, THK, Festo, Jindal, Omron"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500"
-                    />
-                  </div>
-
-                  {/* Category (Searchable from Category Master) */}
-                  <div className="relative">
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Category * <span className="text-slate-400 font-normal">(from Category Master)</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setIsCategoryDropdownOpen(!isCategoryDropdownOpen)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-left text-slate-900 flex items-center justify-between hover:bg-white hover:border-orange-500 transition-colors cursor-pointer"
-                    >
-                      <span className="truncate">{rmForm.categoryName || 'Select Category...'}</span>
-                      <ChevronDown size={14} className="text-slate-400 shrink-0 ml-1" />
-                    </button>
-
-                    {isCategoryDropdownOpen && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl border border-slate-200 shadow-2xl z-50 p-2 space-y-1.5 max-h-56 overflow-y-auto">
-                        <div className="relative">
-                          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                          <input
-                            type="text"
-                            autoFocus
-                            value={categorySearchKeyword}
-                            onChange={(e) => setCategorySearchKeyword(e.target.value)}
-                            placeholder="Type keyword to filter categories..."
-                            className="w-full pl-8 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                          />
-                        </div>
-                        <div className="space-y-0.5">
-                          {filteredModalCategories.map((c: any) => (
-                            <button
-                              key={c.id || c.name}
-                              type="button"
-                              onClick={() => {
-                                setRmForm({ ...rmForm, categoryCode: c.name, categoryName: c.name });
-                                setIsCategoryDropdownOpen(false);
-                                setCategorySearchKeyword('');
-                              }}
-                              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between hover:bg-orange-50 hover:text-orange-900 transition-colors cursor-pointer ${
-                                rmForm.categoryName === c.name ? 'bg-orange-100/70 text-orange-950 font-bold' : 'text-slate-700'
-                              }`}
-                            >
-                              <div className="truncate pr-2">
-                                <div className="font-semibold text-slate-900">{c.name}</div>
-                                {c.description && <div className="text-[10px] text-slate-400 truncate">{c.description}</div>}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* UOM */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Unit of Measurement (UOM) *
-                    </label>
-                    <SmartSelect
-                      value={rmForm.uom}
-                      onChange={(e) => setRmForm({ ...rmForm, uom: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:border-orange-500"
-                    >
-                      <option value="Kg">Kg (Kilograms)</option>
-                      <option value="Meters">Meters</option>
-                      <option value="Nos">Nos (Pieces)</option>
-                      <option value="Sheet">Sheet</option>
-                      <option value="Bar">Bar</option>
-                      <option value="Feet">Feet</option>
-                      <option value="Roll">Roll</option>
-                    </SmartSelect>
-                  </div>
-
-                  {/* HSN Code */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      HSN / Tariff Code
-                    </label>
-                    <input
-                      type="text"
-                      value={rmForm.hsnCode}
-                      onChange={(e) => setRmForm({ ...rmForm, hsnCode: e.target.value })}
-                      placeholder="e.g. 7228, 7208, 7407"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:border-orange-500"
-                    />
-                  </div>
-
-                  {/* Standard Rate INR */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Standard Rate (₹ per {rmForm.uom})
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={rmForm.standardRateINR}
-                      onChange={(e) => setRmForm({ ...rmForm, standardRateINR: Number(e.target.value) })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:bg-white focus:border-orange-500"
-                    />
-                  </div>
-
-                  {/* Description */}
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Description &amp; Technical Specifications
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={rmForm.description}
-                      onChange={(e) => setRmForm({ ...rmForm, description: e.target.value })}
-                      placeholder="e.g. Ultrasonic tested EN24 rod for main winding spindle shaft, tolerance ±0.1mm, annealed condition..."
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500"
-                    />
-                  </div>
-
-                  {/* Photos Upload Section */}
-                  <div className="sm:col-span-2 space-y-2 pt-1 border-t border-slate-100">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                        <ImageIcon size={14} className="text-orange-500" />
-                        <span>Item Photos &amp; Images</span>
-                      </label>
-                      <span className="text-[10px] text-slate-400">Organized in S3 photos folder</span>
-                    </div>
-
-                    {/* Previews Grid & Upload Trigger */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3">
-                      {/* Existing Photos */}
-                      {rmForm.photos.map((photoUrl, pIdx) => (
-                        <div key={`existing-${pIdx}`} className="relative group aspect-square rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shadow-2xs">
-                          <img
-                            src={photoUrl}
-                            alt={`Item Photo ${pIdx + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveExistingPhoto(pIdx)}
-                            className="absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-black/60 hover:bg-red-600 text-white flex items-center justify-center transition-colors cursor-pointer"
-                            title="Remove photo"
-                          >
-                            <X size={12} />
-                          </button>
-                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-black/60 text-white">
-                            Saved
-                          </span>
-                        </div>
-                      ))}
-
-                      {/* Newly Selected Photos Previews */}
-                      {photoPreviews.map((previewUrl, nIdx) => (
-                        <div key={`new-${nIdx}`} className="relative group aspect-square rounded-xl border-2 border-orange-400 bg-orange-50/20 overflow-hidden shadow-2xs">
-                          <img
-                            src={previewUrl}
-                            alt={`New Photo ${nIdx + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveNewPhoto(nIdx)}
-                            className="absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-black/60 hover:bg-red-600 text-white flex items-center justify-center transition-colors cursor-pointer"
-                            title="Remove photo"
-                          >
-                            <X size={12} />
-                          </button>
-                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-orange-500 text-white">
-                            New
-                          </span>
-                        </div>
-                      ))}
-
-                      {/* Add Photos Dropzone / Button */}
-                      <label className="aspect-square flex flex-col items-center justify-center p-3 border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-xl bg-slate-50 hover:bg-orange-50/30 transition-all cursor-pointer group text-center">
-                        <Upload size={18} className="text-slate-400 group-hover:text-orange-500 transition-colors mb-1" />
-                        <span className="text-[11px] font-bold text-slate-600 group-hover:text-orange-600 transition-colors">
-                          Add Photos
-                        </span>
-                        <span className="text-[9px] text-slate-400 mt-0.5">JPG, PNG, WebP</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          onChange={handlePhotoFileChange}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Technical Datasheet / Drawing PDF Section */}
-                  <div className="sm:col-span-2 space-y-2 pt-1 border-t border-slate-100">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                        <FileText size={14} className="text-red-500" />
-                        <span>Technical Datasheet / Drawing (PDF)</span>
-                      </label>
-                      <span className="text-[10px] text-slate-400">Organized in S3 documents folder</span>
-                    </div>
-
-                    {(selectedPdfFile || rmForm.pdfUrl) ? (
-                      <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
-                            <FileText size={18} />
-                          </div>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-900 truncate block">
-                              {selectedPdfFile ? selectedPdfFile.name : (rmForm.pdfName || 'Technical_Datasheet.pdf')}
-                            </span>
-                            <div className="flex items-center gap-2 mt-0.5">
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-red-100 text-red-700 font-mono">
-                                PDF
-                              </span>
-                              {selectedPdfFile ? (
-                                <span className="text-[10px] font-semibold text-orange-600">
-                                  Ready to upload ({(selectedPdfFile.size / 1024).toFixed(0)} KB)
-                                </span>
-                              ) : (
-                                <a
-                                  href={rmForm.pdfUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-[10px] text-sky-600 hover:text-sky-800 font-semibold underline flex items-center gap-0.5"
-                                >
-                                  View Current File
-                                  <ExternalLink size={10} />
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <label className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-[11px] font-bold cursor-pointer transition-colors">
-                            Replace
-                            <input
-                              type="file"
-                              accept=".pdf,application/pdf"
-                              onChange={handlePdfFileChange}
-                              className="hidden"
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={handleRemovePdf}
-                            className="p-1.5 rounded-lg border border-slate-200 hover:bg-red-50 text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
-                            title="Remove PDF"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <label className="flex flex-col sm:flex-row items-center justify-between p-3.5 border-2 border-dashed border-slate-300 hover:border-orange-500 rounded-xl bg-slate-50 hover:bg-orange-50/20 transition-all cursor-pointer group">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 text-slate-400 group-hover:text-orange-500 group-hover:border-orange-300 flex items-center justify-center transition-colors shrink-0">
-                            <Upload size={16} />
-                          </div>
-                          <div>
-                            <span className="text-xs font-bold text-slate-800 group-hover:text-orange-600 transition-colors block">
-                              Attach Technical Datasheet / Specification Drawing (PDF)
-                            </span>
-                            <span className="text-[10px] text-slate-400 block mt-0.5">
-                              Saves in dedicated design documents folder in S3 storage
-                            </span>
-                          </div>
-                        </div>
-                        <span className="mt-2 sm:mt-0 px-3 py-1.5 rounded-lg bg-white group-hover:bg-orange-500 text-slate-700 group-hover:text-white border border-slate-200 group-hover:border-orange-500 text-[11px] font-bold shadow-2xs transition-all">
-                          Select PDF
-                        </span>
-                        <input
-                          type="file"
-                          accept=".pdf,application/pdf"
-                          onChange={handlePdfFileChange}
-                          className="hidden"
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Modal Footer */}
-              <div className="bg-white border-t border-slate-200 px-6 py-4 flex items-center justify-end gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setRmModal(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-bold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isCreatingRm || isUpdatingRm || isUploadingMedia}
-                  className="inline-flex items-center gap-1.5 px-6 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-md cursor-pointer transition-all disabled:opacity-50"
-                >
-                  <Save size={14} />
-                  <span>
-                    {isUploadingMedia
-                      ? 'Uploading Files to S3...'
-                      : isCreatingRm || isUpdatingRm
-                      ? 'Saving...'
-                      : rmModal.mode === 'EDIT'
-                      ? 'Update Item'
-                      : 'Save Item'}
-                  </span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* RM & BO PREVIEW DOSSIER MODAL WITH FULL AUDIT TRAIL */}
-      {previewRmItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 md:p-6 overflow-y-auto">
-          <div className="w-full max-w-3xl lg:max-w-4xl max-h-[92vh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
-            {/* Header Ribbon Standard (Crisp White Header with Amber Top Stripe) */}
-            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                  <Layers size={18} />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    {previewRmItem.name}
-                  </h3>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200 font-mono">
-                      {previewRmItem.categoryCode?.toUpperCase().includes('BO') ? 'BO' : 'RM'}
-                    </span>
-                    <span className="text-[11px] text-slate-500 font-medium">
-                      {previewRmItem.categoryName || previewRmItem.categoryCode || 'Engineering Item'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const it = previewRmItem;
-                    setPreviewRmItem(null);
-                    handleOpenEditRm(it);
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
-                >
-                  <Edit2 size={13} className="text-slate-500" />
-                  <span>Edit</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewRmItem(null)}
-                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-            </div>
-
-            {/* Dossier Body */}
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
-              {/* Key Attributes Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Make / Brand</span>
-                  <span className="text-xs font-bold text-slate-900 block mt-1">
-                    {previewRmItem.make || 'Commercial / Unspecified'}
-                  </span>
-                </div>
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Unit of Measure (UOM)</span>
-                  <span className="text-xs font-bold font-mono text-slate-900 block mt-1">
-                    {previewRmItem.uom || 'Kg'}
-                  </span>
-                </div>
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">HSN / Tariff Code</span>
-                  <span className="text-xs font-bold font-mono text-slate-900 block mt-1">
-                    {previewRmItem.hsnCode || '—'}
-                  </span>
-                </div>
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Standard Rate</span>
-                  <span className="text-xs font-bold font-mono text-slate-900 block mt-1">
-                    ₹{Number(previewRmItem.standardRateINR || 0).toLocaleString('en-IN')} / {previewRmItem.uom || 'Kg'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Description & Technical Specifications */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
-                <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                  <Layers size={14} className="text-orange-500" />
-                  Description &amp; Specifications
-                </span>
-                <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
-                  {previewRmItem.description || 'No detailed specifications recorded for this raw material.'}
-                </p>
-              </div>
-
-              {/* Photos Gallery Preview (if photos exist) */}
-              {(() => {
-                const photosList: string[] = Array.isArray(previewRmItem.photos) && previewRmItem.photos.length > 0
-                  ? previewRmItem.photos
-                  : (previewRmItem.photoUrl ? [previewRmItem.photoUrl] : []);
-
-                if (photosList.length === 0) return null;
-
-                return (
-                  <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 shadow-2xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                        <ImageIcon size={14} className="text-orange-500" />
-                        <span>Item Photos &amp; Visuals ({photosList.length})</span>
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-medium">Click any image to enlarge</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {photosList.map((pUrl, pIdx) => (
-                        <div
-                          key={pIdx}
-                          onClick={() =>
-                            setPhotoViewerModal({
-                              isOpen: true,
-                              url: pUrl,
-                              title: `${previewRmItem.name} — Photo ${pIdx + 1}`
-                            })
-                          }
-                          className="group relative aspect-square rounded-xl border border-slate-200 bg-slate-100 overflow-hidden cursor-pointer shadow-2xs hover:shadow-md transition-all hover:border-orange-400"
-                        >
-                          <img
-                            src={pUrl}
-                            alt={`${previewRmItem.name} photo ${pIdx + 1}`}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                          />
-                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
-                            <ZoomIn size={20} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* PDF Technical Datasheet / Drawing Document (if PDF exists) */}
-              {previewRmItem.pdfUrl && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 shadow-2xs">
-                  <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                    <FileText size={14} className="text-red-500" />
-                    <span>Technical Datasheet &amp; Drawing Document</span>
-                  </span>
-
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
-                        <FileText size={20} />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs font-bold text-slate-900 block truncate">
-                          {previewRmItem.pdfName || `${previewRmItem.name}_Datasheet.pdf`}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
-                          PDF Technical Document • Stored in S3 Documents
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-                      {/* See PDF Button */}
-                      <a
-                        href={previewRmItem.pdfUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-bold shadow-2xs transition-colors"
-                      >
-                        <ExternalLink size={13} className="text-slate-500" />
-                        <span>See PDF</span>
-                      </a>
-
-                      {/* Download PDF Button */}
-                      <a
-                        href={previewRmItem.pdfUrl}
-                        download={previewRmItem.pdfName || `${previewRmItem.name}_Datasheet.pdf`}
-                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors"
-                      >
-                        <Download size={13} />
-                        <span>Download PDF</span>
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Status & Category Info */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-slate-700">Category Classification</span>
-                  <span className="text-xs font-semibold text-slate-900">
-                    {previewRmItem.categoryName || previewRmItem.categoryCode || 'Raw Material'}
-                  </span>
-                </div>
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-slate-700">Material Status</span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                      previewRmItem.isActive
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-slate-100 text-slate-500 border border-slate-200'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        previewRmItem.isActive ? 'bg-emerald-500' : 'bg-slate-400'
-                      }`}
-                    />
-                    <span>{previewRmItem.isActive ? 'Active Material' : 'Deactivated'}</span>
-                  </span>
-                </div>
-              </div>
-
-              {/* Where-Used / BOM Attachments & Transaction Footprint */}
-              <div className="pt-2">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-2.5 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <Layers size={14} className="text-orange-500" />
-                    <span>Where-Used &amp; BOM Attachments</span>
-                  </span>
-                  {rmWhereUsedData?.bomCheck && (
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        rmWhereUsedData.bomCheck.isAttached
-                          ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      }`}
-                    >
-                      {rmWhereUsedData.bomCheck.isAttached
-                        ? `Attached to ${rmWhereUsedData.bomCheck.count} BOM(s)`
-                        : 'Zero BOM Attachments'}
-                    </span>
-                  )}
-                </span>
-
-                <div className="space-y-2.5">
-                  {isRmWhereUsedFetching ? (
-                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-center text-xs text-slate-500 font-medium">
-                      Loading BOM attachment references...
-                    </div>
-                  ) : rmWhereUsedData?.bomCheck?.isAttached ? (
-                    <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs">
-                      <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-700">
-                        <span>Attached Assembly / Project BOM</span>
-                        <span>Quantity Required</span>
-                      </div>
-                      <div className="divide-y divide-slate-100 max-h-36 overflow-y-auto text-xs">
-                        {rmWhereUsedData.bomCheck.attachments.map((att: any, aIdx: number) => (
-                          <div key={aIdx} className="px-3.5 py-2 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <span className="px-1.5 py-0.5 bg-slate-100 rounded text-[10px] font-bold text-slate-600">
-                                {att.classification || att.type}
-                              </span>
-                              <span className="font-bold text-slate-900">{att.name || att.assemblyName}</span>
-                            </div>
-                            <span className="font-semibold text-slate-700 text-[11px]">
-                              {att.quantity} {att.uom || 'Nos'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-medium flex items-center gap-2">
-                      <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                      <span>Not attached to any BOM. (Safe to delete if no past transactions exist).</span>
-                    </div>
-                  )}
-
-                  {rmWhereUsedData?.txCheck && (
-                    <div
-                      className={`p-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
-                        rmWhereUsedData.txCheck.hasTransactions
-                          ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                          : 'bg-slate-50 border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      <span className="font-bold">Transaction History:</span>
-                      <span className="text-[11px]">
-                        {rmWhereUsedData.txCheck.hasTransactions
-                          ? `${rmWhereUsedData.txCheck.summary} (Deactivation only)`
-                          : 'No past transactions (Clean record)'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Record Audit & Universal Action Tracking Trail */}
-              <div className="pt-2">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-2.5 flex items-center gap-1.5">
-                  <ShieldCheck size={14} className="text-orange-500" />
-                  <span>Audit Trail &amp; Record History</span>
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {/* Created By Card */}
-                  <div className="p-3.5 rounded-xl border border-slate-200 bg-white flex items-start justify-between gap-3 shadow-2xs">
-                    <div className="flex items-start gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
-                        <UserCheck size={16} />
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                          Created By
-                        </span>
-                        <span className="text-xs font-bold text-slate-900 block mt-0.5">
-                          {previewRmItem.createdByName || 'System Provisioned'}
-                        </span>
-                        {previewRmItem.createdById && (
-                          <span className="text-[10px] font-mono text-slate-400 block">
-                            User ID: {previewRmItem.createdById.slice(0, 8)}...
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-end gap-1">
-                        <Clock size={11} className="text-slate-400" />
-                        Created At
-                      </span>
-                      <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
-                        {previewRmItem.createdAt
-                          ? new Date(previewRmItem.createdAt).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short'
-                            })
-                          : '—'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Last Updated By Card */}
-                  <div className="p-3.5 rounded-xl border border-slate-200 bg-white flex items-start justify-between gap-3 shadow-2xs">
-                    <div className="flex items-start gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
-                        <UserCheck size={16} />
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                          Last Updated By
-                        </span>
-                        <span className="text-xs font-bold text-slate-900 block mt-0.5">
-                          {previewRmItem.updatedByName || previewRmItem.createdByName || 'System Provisioned'}
-                        </span>
-                        {previewRmItem.updatedById && (
-                          <span className="text-[10px] font-mono text-slate-400 block">
-                            User ID: {previewRmItem.updatedById.slice(0, 8)}...
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-end gap-1">
-                        <Clock size={11} className="text-slate-400" />
-                        Updated At
-                      </span>
-                      <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
-                        {previewRmItem.updatedAt
-                          ? new Date(previewRmItem.updatedAt).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short'
-                            })
-                          : '—'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ADD / EDIT / REVISION FG ITEM MODAL */}
+      {/* ADD / EDIT / REVISION COMPONENT MODAL */}
       {fgModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 md:p-6 overflow-y-auto">
-          <div className="w-full max-w-6xl xl:max-w-7xl max-h-[92vh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-[96vw] xl:max-w-[1600px] 2xl:max-w-[1760px] max-h-[95vh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
             {/* Header Ribbon Standard (Crisp White Header with Amber Top Stripe) */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
@@ -4770,10 +3131,10 @@ export default function DesignMastersTab({
                 <div>
                   <h3 className="text-base font-extrabold tracking-tight text-slate-900">
                     {fgModal.mode === 'CREATE'
-                      ? 'Add New Design Drawing'
+                      ? 'Add New Component'
                       : fgModal.mode === 'REVISION'
-                      ? `Create New Revision — ${fgForm.name}`
-                      : `Edit Design Drawing — ${fgForm.name}`}
+                        ? `Create New Revision — ${fgForm.name}`
+                        : `Edit Component — ${fgForm.name}`}
                   </h3>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase font-mono">
@@ -4799,7 +3160,7 @@ export default function DesignMastersTab({
 
             {/* Modal Form Body (2-Column Master Layout) */}
             <form onSubmit={handleSaveFg} className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 pb-44">
                 {fgFormError && (
                   <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center gap-2">
                     <AlertCircle size={16} className="shrink-0" />
@@ -4842,12 +3203,13 @@ export default function DesignMastersTab({
                           </SmartSelect>
                         </div>
 
-                        {/* Category */}
+                        {/* Category (Compulsory) */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                            Category
+                            Category *
                           </label>
                           <SmartSelect
+                            required
                             value={fgForm.categoryName}
                             onChange={(e) => {
                               setFgForm({
@@ -4856,12 +3218,12 @@ export default function DesignMastersTab({
                                 categoryName: e.target.value
                               });
                             }}
-                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:border-orange-500 truncate"
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500 truncate"
                           >
                             <option value="">Select Category...</option>
-                            {categories.map((c: any) => (
-                              <option key={c.id || c.name} value={c.name}>
-                                {c.name}
+                            {DESIGN_COMPONENT_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
                               </option>
                             ))}
                           </SmartSelect>
@@ -4881,6 +3243,62 @@ export default function DesignMastersTab({
                             required
                           />
                         </div>
+                      </div>
+
+                      {/* Belongs To (Multi-Select from Belongs To Master) */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                          Belongs To (Multiple Allowed)
+                        </label>
+                        <SmartSelect
+                          value=""
+                          onChange={(e) => {
+                            const val = e.target.value.trim();
+                            if (!val) return;
+                            setFgForm((prev) => ({
+                              ...prev,
+                              belongsTo: prev.belongsTo.some((b) => b.toLowerCase() === val.toLowerCase())
+                                ? prev.belongsTo
+                                : [...prev.belongsTo, val]
+                            }));
+                          }}
+                          searchPlaceholder="Search & add Belongs To..."
+                          className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500"
+                        >
+                          <option value="">+ Add Belongs To...</option>
+                          {categories
+                            .filter((c: any) => c.isActive !== false)
+                            .map((c: any) => (
+                              <option key={c.id || c.name} value={c.name}>
+                                {c.name}
+                              </option>
+                            ))}
+                        </SmartSelect>
+                        {fgForm.belongsTo.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                            {fgForm.belongsTo.map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 text-orange-700 border border-orange-200 text-[11px] font-bold"
+                              >
+                                <span>{tag}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFgForm((prev) => ({
+                                      ...prev,
+                                      belongsTo: prev.belongsTo.filter((b) => b !== tag)
+                                    }))
+                                  }
+                                  className="text-orange-500 hover:text-red-600 cursor-pointer"
+                                  title="Remove"
+                                >
+                                  <X size={11} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {/* Item Name */}
@@ -4936,79 +3354,79 @@ export default function DesignMastersTab({
                       {(fgModal.mode === 'REVISION' ||
                         (fgModal.mode === 'EDIT' &&
                           fgForm.revision.trim().toLowerCase() !==
-                            String(fgModal.item?.revision || '').trim().toLowerCase())) && (
-                        <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-300 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-extrabold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
-                              <GitBranch size={13} className="text-orange-600" />
-                              <span>Engineering Change Notice (ECN)</span>
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-[10px] font-mono font-bold text-orange-700">
-                              Auto ECN-{new Date().getFullYear()}-XXXX
-                            </span>
-                          </div>
+                          String(fgModal.item?.revision || '').trim().toLowerCase())) && (
+                          <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-300 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-extrabold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
+                                <GitBranch size={13} className="text-orange-600" />
+                                <span>Engineering Change Notice (ECN)</span>
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-[10px] font-mono font-bold text-orange-700">
+                                Auto ECN-{new Date().getFullYear()}-XXXX
+                              </span>
+                            </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-[10px] font-bold text-slate-700 mb-1">
-                                Change Category
-                              </label>
-                              <SmartSelect
-                                value={fgEcnForm.changeCategory}
-                                onChange={(e) =>
-                                  setFgEcnForm((prev) => ({ ...prev, changeCategory: e.target.value }))
-                                }
-                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
-                              >
-                                <option value="DIMENSIONAL_CHANGE">Dimensional / Tolerance</option>
-                                <option value="MATERIAL_CHANGE">Material / Make Change</option>
-                                <option value="BOM_UPDATE">BOM Update</option>
-                                <option value="CUSTOMER_REQUEST">Customer Request</option>
-                                <option value="MANUFACTURABILITY_DFM">DFM / Manufacturing</option>
-                                <option value="COST_OPTIMIZATION">Cost Optimization</option>
-                                <option value="DEFECT_CORRECTION">Defect / QC Correction</option>
-                              </SmartSelect>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10px] font-bold text-slate-700 mb-1">
+                                  Change Category
+                                </label>
+                                <SmartSelect
+                                  value={fgEcnForm.changeCategory}
+                                  onChange={(e) =>
+                                    setFgEcnForm((prev) => ({ ...prev, changeCategory: e.target.value }))
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                                >
+                                  <option value="DIMENSIONAL_CHANGE">Dimensional / Tolerance</option>
+                                  <option value="MATERIAL_CHANGE">Material / Make Change</option>
+                                  <option value="BOM_UPDATE">BOM Update</option>
+                                  <option value="CUSTOMER_REQUEST">Customer Request</option>
+                                  <option value="MANUFACTURABILITY_DFM">DFM / Manufacturing</option>
+                                  <option value="COST_OPTIMIZATION">Cost Optimization</option>
+                                  <option value="DEFECT_CORRECTION">Defect / QC Correction</option>
+                                </SmartSelect>
+                              </div>
+
+                              <div>
+                                <label className="block text-[10px] font-bold text-slate-700 mb-1">
+                                  Stock / Shopfloor Impact
+                                </label>
+                                <SmartSelect
+                                  value={fgEcnForm.impactScope}
+                                  onChange={(e) =>
+                                    setFgEcnForm((prev) => ({ ...prev, impactScope: e.target.value }))
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                                >
+                                  <option value="INTERCHANGEABLE">Interchangeable (Use Existing Stock)</option>
+                                  <option value="DRAWING_ONLY">Drawing Update Only</option>
+                                  <option value="STOCK_REWORK">Rework Existing Stock</option>
+                                  <option value="NEW_PROCUREMENT">Scrap Old &amp; Procure New</option>
+                                </SmartSelect>
+                              </div>
                             </div>
 
                             <div>
-                              <label className="block text-[10px] font-bold text-slate-700 mb-1">
-                                Stock / Shopfloor Impact
+                              <label className="block text-[10px] font-bold text-slate-800 mb-1">
+                                Revision Change Notes *
                               </label>
-                              <SmartSelect
-                                value={fgEcnForm.impactScope}
+                              <textarea
+                                rows={2}
+                                required
+                                value={fgEcnForm.revisionChangeNotes}
                                 onChange={(e) =>
-                                  setFgEcnForm((prev) => ({ ...prev, impactScope: e.target.value }))
+                                  setFgEcnForm((prev) => ({
+                                    ...prev,
+                                    revisionChangeNotes: e.target.value
+                                  }))
                                 }
-                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
-                              >
-                                <option value="INTERCHANGEABLE">Interchangeable (Use Existing Stock)</option>
-                                <option value="DRAWING_ONLY">Drawing Update Only</option>
-                                <option value="STOCK_REWORK">Rework Existing Stock</option>
-                                <option value="NEW_PROCUREMENT">Scrap Old &amp; Procure New</option>
-                              </SmartSelect>
+                                placeholder="Describe what changed in this revision and why..."
+                                className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
+                              />
                             </div>
                           </div>
-
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-800 mb-1">
-                              Revision Change Notes *
-                            </label>
-                            <textarea
-                              rows={2}
-                              required
-                              value={fgEcnForm.revisionChangeNotes}
-                              onChange={(e) =>
-                                setFgEcnForm((prev) => ({
-                                  ...prev,
-                                  revisionChangeNotes: e.target.value
-                                }))
-                              }
-                              placeholder="Describe what changed in this revision and why..."
-                              className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
-                            />
-                          </div>
-                        </div>
-                      )}
+                        )}
                     </div>
 
                     {/* CARD 2: UNITS & TAX CLASSIFICATION */}
@@ -5235,14 +3653,14 @@ export default function DesignMastersTab({
                     {isUploadingFgMedia
                       ? 'Uploading media to S3...'
                       : isCreatingFg
-                      ? 'Saving Design Drawing...'
-                      : isCreatingFgRevision
-                      ? 'Branching Revision...'
-                      : fgModal.mode === 'REVISION'
-                      ? 'Create Revision'
-                      : fgModal.mode === 'EDIT'
-                      ? 'Update Design Drawing'
-                      : 'Save Design Drawing'}
+                        ? 'Saving Design Drawing...'
+                        : isCreatingFgRevision
+                          ? 'Branching Revision...'
+                          : fgModal.mode === 'REVISION'
+                            ? 'Create Revision'
+                            : fgModal.mode === 'EDIT'
+                              ? 'Update Design Drawing'
+                              : 'Save Design Drawing'}
                   </span>
                 </button>
               </div>
@@ -5253,8 +3671,8 @@ export default function DesignMastersTab({
 
       {/* FG PREVIEW DOSSIER MODAL WITH FULL AUDIT TRAIL & BOM BREAKDOWN & COSTING WORKBENCH */}
       {previewFgItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 md:p-6 overflow-y-auto">
-          <div className="w-full max-w-6xl xl:max-w-7xl max-h-[94vh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-3 md:p-4 overflow-y-auto">
+          <div className="w-full max-w-[96vw] xl:max-w-[1600px] 2xl:max-w-[1760px] max-h-[94vh] flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
             {/* Header Ribbon Standard (Crisp White Header with Amber Top Stripe) */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-xs">
               <div className="flex items-center gap-3 min-w-0">
@@ -5356,11 +3774,10 @@ export default function DesignMastersTab({
               <button
                 type="button"
                 onClick={() => setActiveFgPreviewTab('details')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  activeFgPreviewTab === 'details'
-                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeFgPreviewTab === 'details'
+                  ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  }`}
               >
                 <Info size={14} />
                 <span>Basic Details</span>
@@ -5369,20 +3786,18 @@ export default function DesignMastersTab({
               <button
                 type="button"
                 onClick={() => setActiveFgPreviewTab('bom')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  activeFgPreviewTab === 'bom'
-                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeFgPreviewTab === 'bom'
+                  ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  }`}
               >
                 <Layers size={14} />
                 <span>BOM Breakdown &amp; Costing</span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                    activeFgPreviewTab === 'bom'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-100 text-slate-700 border border-slate-200'
-                  }`}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${activeFgPreviewTab === 'bom'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200'
+                    }`}
                 >
                   {multiLevelBomData.consolidated.length} Items
                 </span>
@@ -5391,11 +3806,10 @@ export default function DesignMastersTab({
               <button
                 type="button"
                 onClick={() => setActiveFgPreviewTab('ecn')}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  activeFgPreviewTab === 'ecn'
-                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${activeFgPreviewTab === 'ecn'
+                  ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  }`}
               >
                 <GitBranch size={14} />
                 <span>Revision &amp; ECN History</span>
@@ -5487,41 +3901,66 @@ export default function DesignMastersTab({
                           <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
                             <tr>
                               <th className="py-2.5 px-3 w-10 text-center">#</th>
-                              <th className="py-2.5 px-3 min-w-[90px]">Type</th>
                               <th className="py-2.5 px-3 min-w-[200px]">Item Name</th>
-                              <th className="py-2.5 px-3 text-right min-w-[80px]">Quantity</th>
-                              <th className="py-2.5 px-3 text-center min-w-[70px]">UOM</th>
+                              <th className="py-2.5 px-3 min-w-[120px]">Classification</th>
+                              <th className="py-2.5 px-3 min-w-[160px]">Category</th>
+                              <th className="py-2.5 px-3 min-w-[100px]">Make</th>
+                              <th className="py-2.5 px-3 text-right min-w-[75px]">Quantity</th>
+                              <th className="py-2.5 px-3 text-center min-w-[65px]">UOM</th>
                               <th className="py-2.5 px-3 min-w-[160px]">Notes</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {previewFgItem.bomItems.map((bItem: any, bIdx: number) => {
-                              const isRm = bItem.itemType === 'RM-BO';
+                              const matchedChild = fgItems.find(
+                                (f: any) =>
+                                  (bItem.itemId && (f.id === bItem.itemId || f._id === bItem.itemId)) ||
+                                  f.name?.toLowerCase().trim() === bItem.itemName?.toLowerCase().trim()
+                              );
+                              const rawClass = String(matchedChild?.classification || 'COMPONENT').toUpperCase();
+                              const classLabel =
+                                rawClass === 'ASSEMBLY'
+                                  ? 'Assembly'
+                                  : rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUB-ASSEMBLY'
+                                  ? 'Sub-Assembly'
+                                  : 'Component';
+                              const classBadge =
+                                rawClass === 'ASSEMBLY'
+                                  ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                  : rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUB-ASSEMBLY'
+                                  ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200';
+                              const categoryLabel =
+                                matchedChild?.categoryName || matchedChild?.categoryCode || '—';
+                              const makeLabel = matchedChild?.make || '—';
+
                               return (
                                 <tr key={bIdx} className="hover:bg-slate-50/70 transition-colors">
                                   <td className="py-2.5 px-3 text-center font-mono text-slate-400">{bIdx + 1}</td>
-                                  <td className="py-2.5 px-3">
-                                    <span
-                                      className={`px-2 py-0.5 rounded-md text-[9px] font-bold font-mono uppercase border ${
-                                        isRm
-                                          ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                          : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                      }`}
-                                    >
-                                      {isRm ? 'RM-BO' : 'Design Drawing'}
-                                    </span>
-                                  </td>
                                   <td className="py-2.5 px-3 font-bold text-slate-900">
                                     {bItem.itemName}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md text-[9px] font-bold font-mono uppercase border ${classBadge}`}
+                                    >
+                                      {classLabel}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-slate-700 font-medium">
+                                    {categoryLabel}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-slate-700 font-semibold">
+                                    {makeLabel}
                                   </td>
                                   <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
                                     {bItem.quantity}
                                   </td>
                                   <td className="py-2.5 px-3 text-center font-mono text-slate-700">
-                                    {bItem.uom || 'NOS'}
+                                    {bItem.uom || matchedChild?.uom || 'NOS'}
                                   </td>
                                   <td className="py-2.5 px-3 text-slate-500 text-[11px]">
-                                    {bItem.description || '—'}
+                                    {bItem.description || matchedChild?.description || '—'}
                                   </td>
                                 </tr>
                               );
@@ -5631,16 +4070,14 @@ export default function DesignMastersTab({
                   <div className="p-3.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between">
                     <span className="text-[11px] font-bold text-slate-700">Item Lifecycle Status</span>
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                        previewFgItem.isActive
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${previewFgItem.isActive
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                        }`}
                     >
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          previewFgItem.isActive ? 'bg-emerald-500' : 'bg-slate-400'
-                        }`}
+                        className={`w-1.5 h-1.5 rounded-full ${previewFgItem.isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                          }`}
                       />
                       <span>{previewFgItem.isActive ? 'Active Design' : 'Deactivated'}</span>
                     </span>
@@ -5655,11 +4092,10 @@ export default function DesignMastersTab({
                       </span>
                       {fgWhereUsedData?.bomCheck && (
                         <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            fgWhereUsedData.bomCheck.isAttached
-                              ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${fgWhereUsedData.bomCheck.isAttached
+                            ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
                         >
                           {fgWhereUsedData.bomCheck.isAttached
                             ? `Attached to ${fgWhereUsedData.bomCheck.count} BOM(s)`
@@ -5704,11 +4140,10 @@ export default function DesignMastersTab({
 
                       {fgWhereUsedData?.txCheck && (
                         <div
-                          className={`p-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
-                            fgWhereUsedData.txCheck.hasTransactions
-                              ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                              : 'bg-slate-50 border-slate-200 text-slate-600'
-                          }`}
+                          className={`p-3 rounded-xl border text-xs font-medium flex items-center justify-between ${fgWhereUsedData.txCheck.hasTransactions
+                            ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                            }`}
                         >
                           <span className="font-bold">Transaction History:</span>
                           <span className="text-[11px]">
@@ -5756,9 +4191,9 @@ export default function DesignMastersTab({
                           <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                             {previewFgItem.createdAt
                               ? new Date(previewFgItem.createdAt).toLocaleString('en-IN', {
-                                  dateStyle: 'medium',
-                                  timeStyle: 'short'
-                                })
+                                dateStyle: 'medium',
+                                timeStyle: 'short'
+                              })
                               : '—'}
                           </span>
                         </div>
@@ -5792,9 +4227,9 @@ export default function DesignMastersTab({
                           <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                             {previewFgItem.updatedAt
                               ? new Date(previewFgItem.updatedAt).toLocaleString('en-IN', {
-                                  dateStyle: 'medium',
-                                  timeStyle: 'short'
-                                })
+                                dateStyle: 'medium',
+                                timeStyle: 'short'
+                              })
                               : '—'}
                           </span>
                         </div>
@@ -5812,18 +4247,16 @@ export default function DesignMastersTab({
                     <button
                       type="button"
                       onClick={() => setShowBomCostingSection(!showBomCostingSection)}
-                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
-                        showBomCostingSection
-                          ? 'bg-orange-500 text-white border-orange-500 shadow-xs'
-                          : 'bg-white text-slate-700 hover:bg-slate-50 border-slate-200 shadow-2xs'
-                      }`}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${showBomCostingSection
+                        ? 'bg-orange-500 text-white border-orange-500 shadow-xs'
+                        : 'bg-white text-slate-700 hover:bg-slate-50 border-slate-200 shadow-2xs'
+                        }`}
                     >
                       <Sparkles size={14} className={showBomCostingSection ? 'text-white' : 'text-orange-500'} />
                       <span>{showBomCostingSection ? 'Hide Costing & Price Analytics' : 'Show Costing & Price Analytics'}</span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                          showBomCostingSection ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-800'
-                        }`}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${showBomCostingSection ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-800'
+                          }`}
                       >
                         Est. ₹{multiLevelBomData.totalCost.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
@@ -5837,7 +4270,7 @@ export default function DesignMastersTab({
                   {/* Dynamic Assembly Costing Mode Bar & 5 KPI Cards (Rendered only when toggled open) */}
                   {showBomCostingSection && (
                     <div className="space-y-3.5 animate-in fade-in duration-150">
-                      {/* Dynamic Assembly Costing Mode Bar (Unified RM-BO) */}
+                      {/* Dynamic Assembly Costing Mode Bar (Components & Sub-Assemblies) */}
                       <div className="p-3.5 sm:p-4 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-2xs">
                         <div>
                           <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-900">
@@ -5846,8 +4279,8 @@ export default function DesignMastersTab({
                           </div>
                           <p className="text-[11px] text-slate-500 mt-0.5">
                             {fgCostingMode === 'L2'
-                              ? 'Mode 1 (Default): Cost calculated strictly from Level 2 (L2) direct items (RM-BO + direct Sub-assemblies).'
-                              : 'Mode 2: Pure leaf-level raw materials & bought-out breakdown across the entire assembly tree.'}
+                              ? 'Mode 1 (Default): Cost calculated strictly from Level 2 (L2) direct Components & Sub-Assemblies.'
+                              : 'Mode 2: Exploded leaf-level Components across the entire assembly tree.'}
                           </p>
                         </div>
 
@@ -5855,24 +4288,22 @@ export default function DesignMastersTab({
                           <button
                             type="button"
                             onClick={() => setFgCostingMode('L2')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                              fgCostingMode === 'L2'
-                                ? 'bg-orange-500 text-white shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                            }`}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${fgCostingMode === 'L2'
+                              ? 'bg-orange-500 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                              }`}
                           >
                             1. Direct (L2) Items Costing
                           </button>
                           <button
                             type="button"
-                            onClick={() => setFgCostingMode('EXPLODED_RM_BO')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                              fgCostingMode === 'EXPLODED_RM_BO'
-                                ? 'bg-orange-500 text-white shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                            }`}
+                            onClick={() => setFgCostingMode('EXPLODED_COMPONENTS')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${fgCostingMode === 'EXPLODED_COMPONENTS'
+                              ? 'bg-orange-500 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                              }`}
                           >
-                            2. Exploded (Deep RM-BO) Costing
+                            2. Exploded (Leaf Components) Costing
                           </button>
                         </div>
                       </div>
@@ -5947,18 +4378,18 @@ export default function DesignMastersTab({
                           </span>
                         </div>
 
-                        {/* 5: COST BY TYPE (Combined RM-BO) */}
+                        {/* 5: COST BY CLASSIFICATION (Components & Sub-Assemblies) */}
                         <div className="p-3.5 rounded-2xl border border-slate-200 bg-white shadow-2xs text-[11px] space-y-1">
                           <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-                            Cost by Type
+                            Cost by Classification
                           </span>
                           <div className="flex justify-between font-mono text-[11px] pt-1">
-                            <span className="text-slate-600">RM-BO Items:</span>
-                            <span className="font-bold text-slate-900">₹{multiLevelBomData.rmBoCost.toFixed(2)}</span>
+                            <span className="text-slate-600">Components:</span>
+                            <span className="font-bold text-slate-900">₹{multiLevelBomData.componentCost.toFixed(2)}</span>
                           </div>
                           <div className="flex justify-between font-mono text-[11px] pt-0.5">
-                            <span className="text-slate-600">Design Drawing / Sub-Assy:</span>
-                            <span className="font-bold text-slate-900">₹{multiLevelBomData.fgCost.toFixed(2)}</span>
+                            <span className="text-slate-600">Sub-Assemblies:</span>
+                            <span className="font-bold text-slate-900">₹{multiLevelBomData.subAssemblyCost.toFixed(2)}</span>
                           </div>
                         </div>
                       </div>
@@ -6009,11 +4440,10 @@ export default function DesignMastersTab({
                         <button
                           type="button"
                           onClick={() => setFgBomViewMode('consolidated')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            fgBomViewMode === 'consolidated'
-                              ? 'bg-white text-orange-600 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${fgBomViewMode === 'consolidated'
+                            ? 'bg-white text-orange-600 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                            }`}
                         >
                           <Layers size={13} />
                           <span>Consolidated Table</span>
@@ -6021,11 +4451,10 @@ export default function DesignMastersTab({
                         <button
                           type="button"
                           onClick={() => setFgBomViewMode('tree')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            fgBomViewMode === 'tree'
-                              ? 'bg-white text-orange-600 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${fgBomViewMode === 'tree'
+                            ? 'bg-white text-orange-600 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                            }`}
                         >
                           <GitBranch size={13} />
                           <span>Tree View</span>
@@ -6035,52 +4464,38 @@ export default function DesignMastersTab({
 
                     {/* Filter Category & Pricing Pills */}
                     <div className="space-y-2">
-                      {/* Category Pills (Combined RM-BO) */}
+                      {/* Classification Pills (Components & Sub-Assemblies only) */}
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mr-1">
-                          Category:
+                          Classification:
                         </span>
                         <button
                           type="button"
                           onClick={() => setFgBomCategoryFilter('ALL')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomCategoryFilter === 'ALL'
-                              ? 'bg-orange-500 text-white shadow-2xs'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${fgBomCategoryFilter === 'ALL'
+                            ? 'bg-orange-500 text-white shadow-2xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
                         >
                           All Items ({bomCategoryCounts.ALL})
                         </button>
                         <button
                           type="button"
-                          onClick={() => setFgBomCategoryFilter('RM_BO')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomCategoryFilter === 'RM_BO'
-                              ? 'bg-amber-500 text-white shadow-2xs'
-                              : 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200'
-                          }`}
-                        >
-                          RM-BO Items ({bomCategoryCounts.RM_BO})
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => setFgBomCategoryFilter('COMPONENT')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomCategoryFilter === 'COMPONENT'
-                              ? 'bg-indigo-500 text-white shadow-2xs'
-                              : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${fgBomCategoryFilter === 'COMPONENT'
+                            ? 'bg-indigo-500 text-white shadow-2xs'
+                            : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200'
+                            }`}
                         >
                           Components ({bomCategoryCounts.COMPONENT})
                         </button>
                         <button
                           type="button"
                           onClick={() => setFgBomCategoryFilter('SUB_ASSEMBLY')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomCategoryFilter === 'SUB_ASSEMBLY'
-                              ? 'bg-purple-500 text-white shadow-2xs'
-                              : 'bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${fgBomCategoryFilter === 'SUB_ASSEMBLY'
+                            ? 'bg-purple-500 text-white shadow-2xs'
+                            : 'bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200'
+                            }`}
                         >
                           Sub-Assemblies ({bomCategoryCounts.SUB_ASSEMBLY})
                         </button>
@@ -6094,33 +4509,30 @@ export default function DesignMastersTab({
                         <button
                           type="button"
                           onClick={() => setFgBomPricingFilter('ALL')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomPricingFilter === 'ALL'
-                              ? 'bg-slate-800 text-white'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${fgBomPricingFilter === 'ALL'
+                            ? 'bg-slate-800 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
                         >
                           All Pricing Status ({multiLevelBomData.consolidated.length})
                         </button>
                         <button
                           type="button"
                           onClick={() => setFgBomPricingFilter('PRICED')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomPricingFilter === 'PRICED'
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${fgBomPricingFilter === 'PRICED'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                            }`}
                         >
                           Priced Only ({multiLevelBomData.pricedCount})
                         </button>
                         <button
                           type="button"
                           onClick={() => setFgBomPricingFilter('MISSING')}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            fgBomPricingFilter === 'MISSING'
-                              ? 'bg-red-600 text-white'
-                              : 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${fgBomPricingFilter === 'MISSING'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-200'
+                            }`}
                         >
                           Missing Prices Only ({multiLevelBomData.missingCount})
                         </button>
@@ -6152,10 +4564,10 @@ export default function DesignMastersTab({
                                 />
                               </th>
 
-                              {/* Subcategory Column with Excel Filter */}
-                              <th className="py-2.5 px-3 min-w-[140px]">
+                              {/* Category Column with Excel Filter */}
+                              <th className="py-2.5 px-3 min-w-[160px]">
                                 <ExcelColumnFilter
-                                  title="Subcategory"
+                                  title="Category"
                                   columnKey="category"
                                   distinctValues={distinctBomCategories}
                                   selectedValues={bomExcelFilters.category}
@@ -6202,13 +4614,12 @@ export default function DesignMastersTab({
                                   <span>Total Qty (1 Drawing)</span>
                                   <ArrowUp
                                     size={11}
-                                    className={`transition-transform ${
-                                      bomSortField === 'quantity'
-                                        ? bomSortDirection === 'desc'
-                                          ? 'rotate-180 text-orange-500'
-                                          : 'text-orange-500'
-                                        : 'text-slate-300'
-                                    }`}
+                                    className={`transition-transform ${bomSortField === 'quantity'
+                                      ? bomSortDirection === 'desc'
+                                        ? 'rotate-180 text-orange-500'
+                                        : 'text-orange-500'
+                                      : 'text-slate-300'
+                                      }`}
                                   />
                                 </button>
                               </th>
@@ -6244,13 +4655,12 @@ export default function DesignMastersTab({
                                   <span>Extended Cost (₹)</span>
                                   <ArrowUp
                                     size={11}
-                                    className={`transition-transform ${
-                                      bomSortField === 'extendedCost'
-                                        ? bomSortDirection === 'desc'
-                                          ? 'rotate-180 text-orange-500'
-                                          : 'text-orange-500'
-                                        : 'text-slate-300'
-                                    }`}
+                                    className={`transition-transform ${bomSortField === 'extendedCost'
+                                      ? bomSortDirection === 'desc'
+                                        ? 'rotate-180 text-orange-500'
+                                        : 'text-orange-500'
+                                      : 'text-slate-300'
+                                      }`}
                                   />
                                 </button>
                               </th>
@@ -6285,23 +4695,21 @@ export default function DesignMastersTab({
                                     )}
                                   </td>
                                   <td className="py-2.5 px-3 text-slate-700">
-                                    {part.category || '—'}
+                                    <div className="font-medium">{part.category || '—'}</div>
+                                    {part.make && part.make !== '—' && (
+                                      <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                        Make: <span className="font-semibold text-slate-700">{part.make}</span>
+                                      </div>
+                                    )}
                                   </td>
                                   <td className="py-2.5 px-3">
                                     <span
-                                      className={`px-2 py-0.5 rounded-md text-[9px] font-bold font-mono uppercase border ${
-                                        part.itemType === 'RM_BO'
-                                          ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                          : part.itemType === 'SUB_ASSEMBLY'
-                                          ? 'bg-purple-50 text-purple-700 border-purple-200'
-                                          : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                      }`}
+                                      className={`px-2 py-0.5 rounded-md text-[9px] font-bold font-mono uppercase border ${part.itemType === 'SUB_ASSEMBLY'
+                                        ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                        }`}
                                     >
-                                      {part.itemType === 'RM_BO'
-                                        ? 'RM-BO'
-                                        : part.itemType === 'SUB_ASSEMBLY'
-                                        ? 'Sub-Assembly'
-                                        : 'Component'}
+                                      {part.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component'}
                                     </span>
                                   </td>
                                   <td className="py-2.5 px-3">
@@ -6366,11 +4774,10 @@ export default function DesignMastersTab({
                               return (
                                 <div key={node.key} className="space-y-1">
                                   <div
-                                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
-                                      depth === 0
-                                        ? 'bg-white border-slate-200 shadow-2xs'
-                                        : 'bg-white/80 border-slate-200'
-                                    }`}
+                                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${depth === 0
+                                      ? 'bg-white border-slate-200 shadow-2xs'
+                                      : 'bg-white/80 border-slate-200'
+                                      }`}
                                     style={{ marginLeft: `${depth * 20}px` }}
                                   >
                                     <div className="flex items-center gap-2 min-w-0">
@@ -6387,18 +4794,29 @@ export default function DesignMastersTab({
                                       )}
 
                                       <span
-                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
-                                          node.rawType === 'FG'
-                                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                            : 'bg-amber-50 text-amber-700 border border-amber-200'
-                                        }`}
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${node.itemType === 'SUB_ASSEMBLY'
+                                          ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                                          : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                          }`}
                                       >
-                                        L{node.level} • {node.itemType === 'RM_BO' ? 'RM-BO' : node.itemType}
+                                        L{node.level} • {node.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component'}
                                       </span>
 
                                       <span className="font-bold text-xs text-slate-900 truncate">
                                         {node.name}
                                       </span>
+
+                                      {node.category && (
+                                        <span className="text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 hidden md:inline truncate max-w-[160px]">
+                                          {node.category}
+                                        </span>
+                                      )}
+
+                                      {node.make && node.make !== '—' && (
+                                        <span className="text-[10px] font-mono text-slate-600 hidden lg:inline">
+                                          • {node.make}
+                                        </span>
+                                      )}
 
                                       {node.description && (
                                         <span className="text-[11px] text-slate-400 hidden sm:inline truncate max-w-xs">
@@ -6535,7 +4953,7 @@ export default function DesignMastersTab({
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    {categoryModal.mode === 'CREATE' ? 'Add New Category' : `Edit Category — ${categoryForm.name}`}
+                    {categoryModal.mode === 'CREATE' ? 'Add New Belongs To' : `Edit Belongs To — ${categoryForm.name}`}
                   </h3>
                 </div>
               </div>
@@ -6560,17 +4978,17 @@ export default function DesignMastersTab({
                 )}
 
                 <div className="space-y-4">
-                  {/* Category Name */}
+                  {/* Belongs To Name */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                      Category Name *
+                      Belongs To Name *
                     </label>
                     <input
                       type="text"
                       required
                       value={categoryForm.name}
                       onChange={(e) => setCategoryForm({ ...categoryForm, name: e.target.value })}
-                      placeholder="e.g. Raw Material - Steel & Alloys"
+                      placeholder="e.g. MHT-2100, Winding Head, Common Spares"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500"
                     />
                   </div>
@@ -6610,8 +5028,8 @@ export default function DesignMastersTab({
                     {isCreatingCategory || isUpdatingCategory
                       ? 'Saving...'
                       : categoryModal.mode === 'EDIT'
-                      ? 'Update Category'
-                      : 'Save Category'}
+                        ? 'Update Category'
+                        : 'Save Category'}
                   </span>
                 </button>
               </div>
@@ -6636,16 +5054,14 @@ export default function DesignMastersTab({
                   </h3>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        previewCategory.isActive !== false
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${previewCategory.isActive !== false
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                        }`}
                     >
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          previewCategory.isActive !== false ? 'bg-emerald-500' : 'bg-slate-400'
-                        }`}
+                        className={`w-1.5 h-1.5 rounded-full ${previewCategory.isActive !== false ? 'bg-emerald-500' : 'bg-slate-400'
+                          }`}
                       />
                       <span>{previewCategory.isActive !== false ? 'Active' : 'Inactive'}</span>
                     </span>
@@ -6724,9 +5140,9 @@ export default function DesignMastersTab({
                       <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                         {previewCategory.createdAt
                           ? new Date(previewCategory.createdAt).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short'
-                            })
+                            dateStyle: 'medium',
+                            timeStyle: 'short'
+                          })
                           : '—'}
                       </span>
                     </div>
@@ -6760,9 +5176,9 @@ export default function DesignMastersTab({
                       <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                         {previewCategory.updatedAt
                           ? new Date(previewCategory.updatedAt).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short'
-                            })
+                            dateStyle: 'medium',
+                            timeStyle: 'short'
+                          })
                           : '—'}
                       </span>
                     </div>
@@ -6861,8 +5277,8 @@ export default function DesignMastersTab({
                     {isCreatingSubStage || isUpdatingSubStage
                       ? 'Saving...'
                       : subStageModal.mode === 'EDIT'
-                      ? 'Update Sub-Stage'
-                      : 'Save Sub-Stage'}
+                        ? 'Update Sub-Stage'
+                        : 'Save Sub-Stage'}
                   </span>
                 </button>
               </div>
@@ -6887,16 +5303,14 @@ export default function DesignMastersTab({
                   </h3>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        previewSubStage.isActive !== false
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${previewSubStage.isActive !== false
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                        }`}
                     >
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          previewSubStage.isActive !== false ? 'bg-emerald-500' : 'bg-slate-400'
-                        }`}
+                        className={`w-1.5 h-1.5 rounded-full ${previewSubStage.isActive !== false ? 'bg-emerald-500' : 'bg-slate-400'
+                          }`}
                       />
                       <span>{previewSubStage.isActive !== false ? 'Active' : 'Inactive'}</span>
                     </span>
@@ -6975,9 +5389,9 @@ export default function DesignMastersTab({
                       <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                         {previewSubStage.createdAt
                           ? new Date(previewSubStage.createdAt).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short'
-                            })
+                            dateStyle: 'medium',
+                            timeStyle: 'short'
+                          })
                           : '—'}
                       </span>
                     </div>
@@ -7011,9 +5425,9 @@ export default function DesignMastersTab({
                       <span className="text-[11px] font-semibold text-slate-700 block mt-0.5">
                         {previewSubStage.updatedAt
                           ? new Date(previewSubStage.updatedAt).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short'
-                            })
+                            dateStyle: 'medium',
+                            timeStyle: 'short'
+                          })
                           : '—'}
                       </span>
                     </div>
@@ -7048,18 +5462,7 @@ export default function DesignMastersTab({
           </div>
         </div>
       )}
-      {/* BULK IMPORT MODALS */}
-      <RmBoBulkImportModal
-        isOpen={isRmBulkImportOpen}
-        onClose={() => setIsRmBulkImportOpen(false)}
-        existingItems={rmItems}
-        onSuccess={() => {
-          refetchRm();
-          refetchCategories();
-          showToast('All set! RM & BO items imported successfully.');
-        }}
-      />
-
+      {/* BULK IMPORT MODAL */}
       <FgBulkImportModal
         isOpen={isFgBulkImportOpen}
         onClose={() => setIsFgBulkImportOpen(false)}

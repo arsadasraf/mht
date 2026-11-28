@@ -250,7 +250,10 @@ export default function ProjectApprovalPreviewModal({
       ? formatSheetDate(project.approvedAt || project.contractValue?.approvedAt || project.startDate)
       : '';
     const techSpec = project.techSpec || project.contractValue?.techSpec || 'NA';
-    const customerProjectName = project.customerName || project.projectName || '';
+    const customerProjectName =
+      project.customerCode && project.customerName
+        ? `[${project.customerCode}] ${project.customerName}`
+        : project.customerName || project.projectName || '';
 
     const timelineColCount = Math.max(milestones.length, 1);
     const timelineHeadersHtml =
@@ -288,28 +291,42 @@ export default function ProjectApprovalPreviewModal({
     const lineItemsHtml =
       poItems.length > 0
         ? poItems
-            .map(
-              (it, idx) => `
+            .map((it, idx) => {
+              const partName = String(
+                it.itemName ||
+                  it.description ||
+                  it.partId ||
+                  it.modelCode ||
+                  project.machineModel ||
+                  project.projectName ||
+                  ''
+              ).trim();
+              const itemDesc = String(
+                it.specifications ||
+                  (it.itemName && it.description && it.description !== it.itemName ? it.description : '') ||
+                  (idx === 0 ? project.productDescription || '' : '')
+              ).trim();
+              return `
               <tr>
                 <td style="text-align:center;">${idx + 1}</td>
-                <td style="text-align:center;">${escapeHtml(it.partId || it.modelCode || it.itemCode || '')}</td>
+                <td style="text-align:center;font-weight:700;color:#0f172a;">${escapeHtml(partName)}</td>
                 <td style="text-align:center;">${escapeHtml(it.revision || it.rev || '')}</td>
-                <td>${escapeHtml(it.description || project.machineModel || '')}</td>
+                <td style="text-align:left;white-space:pre-line;line-height:1.35;">${escapeHtml(itemDesc)}</td>
                 <td style="text-align:center;">${escapeHtml(String(it.quantity ?? 1))}</td>
                 <td style="text-align:center;">${escapeHtml(it.uom || it.unit || 'Nos.')}</td>
               </tr>
-            `
-            )
+            `;
+            })
             .join('')
         : `
             <tr>
               <td style="text-align:center;">1</td>
-              <td style="text-align:center;"></td>
-              <td style="text-align:center;"></td>
-              <td>${escapeHtml(
-                project.productDescription
-                  ? `${project.machineModel || ''} — ${project.productDescription}`
-                  : project.machineModel || project.projectName || ''
+              <td style="text-align:center;font-weight:700;color:#0f172a;">${escapeHtml(
+                project.machineModel || project.attachedAssemblyCode || project.projectName || ''
+              )}</td>
+              <td style="text-align:center;">${escapeHtml(project.bomRevision || '')}</td>
+              <td style="text-align:left;white-space:pre-line;line-height:1.35;">${escapeHtml(
+                project.productDescription || ''
               )}</td>
               <td style="text-align:center;">1</td>
               <td style="text-align:center;">Nos.</td>

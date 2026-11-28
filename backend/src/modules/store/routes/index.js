@@ -21,6 +21,9 @@ import {
   getWorkOrderWipSummary,
   completeWorkOrderWip,
   consumeMaterialRequest,
+  getWipInventory,
+  consumeWipItem,
+  getWipConsumptions,
   getInventoryItems
 } from '../controllers/inventory.controller.js';
 import {
@@ -58,7 +61,9 @@ router.post('/wip/material-requests/:id/consume', authenticate, consumeMaterialR
 router.get('/wip/work-orders/:projectId/items', authenticate, getWorkOrderBomItems);
 router.get('/wip/work-orders', authenticate, getWorkOrderWipSummary);
 router.post('/wip/work-orders/:projectId/complete', authenticate, completeWorkOrderWip);
-router.get('/wip/inventory', authenticate, getInventoryItems);
+router.get('/wip/inventory', authenticate, getWipInventory);
+router.post('/wip/consume', authenticate, consumeWipItem);
+router.get('/wip/consumptions', authenticate, getWipConsumptions);
 
 router.get('/dc', authenticate, getDeliveryChallans);
 router.get('/dc/next-number', authenticate, getNextDcNumber);

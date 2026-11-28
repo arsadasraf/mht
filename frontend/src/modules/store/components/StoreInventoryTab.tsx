@@ -45,12 +45,11 @@ interface StoreInventoryTabProps {
 export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabProps) {
   const pathname = usePathname();
 
-  // Determine active sub-tab: 'rm-bo', 'drawings', or 'grn-history'
-  const currentSubTab: 'rm-bo' | 'drawings' | 'grn-history' = useMemo(() => {
-    if (initialSubTab) return initialSubTab;
+  // Determine active sub-tab: 'drawings' (Design & Drawing Components) or 'grn-history'
+  const currentSubTab = useMemo<'rm-bo' | 'drawings' | 'grn-history'>(() => {
+    if (initialSubTab === 'grn-history') return 'grn-history';
     if (pathname?.includes('/store/inventory/grn-history')) return 'grn-history';
-    if (pathname?.includes('/store/inventory/drawings')) return 'drawings';
-    return 'rm-bo';
+    return 'drawings' as 'rm-bo' | 'drawings' | 'grn-history';
   }, [pathname, initialSubTab]);
 
   // If on GRN History sub-tab, render StoreGrnHistoryTab directly
@@ -376,27 +375,14 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-1">
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
           <Link
-            href="/store/inventory/rm-bo"
-            className={`flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all whitespace-nowrap ${
-              currentSubTab === 'rm-bo'
-                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                : 'bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 shadow-xs'
-            }`}
-          >
-            <Layers size={15} />
-            <span>RM &amp; BO Items</span>
-          </Link>
-
-          <Link
             href="/store/inventory/drawings"
-            className={`flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all whitespace-nowrap ${
-              currentSubTab === 'drawings'
-                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                : 'bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 shadow-xs'
-            }`}
+            className={`flex items-center gap-2 px-4 py-2 text-xs rounded-xl font-bold transition-all whitespace-nowrap ${currentSubTab === 'drawings'
+              ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+              : 'bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 shadow-xs'
+              }`}
           >
             <FileText size={15} />
-            <span>Design Drawings</span>
+            <span>Design &amp; Drawing Components</span>
           </Link>
 
           <Link
@@ -412,11 +398,10 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
         <button
           type="button"
           onClick={() => setShowMetrics((prev) => !prev)}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer shrink-0 self-start sm:self-auto ${
-            showMetrics
-              ? 'bg-amber-50 text-amber-900 border-amber-300 shadow-xs'
-              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-          }`}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer shrink-0 self-start sm:self-auto ${showMetrics
+            ? 'bg-amber-50 text-amber-900 border-amber-300 shadow-xs'
+            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
           title={showMetrics ? 'Hide KPI Summary Cards' : 'Show Filter-Driven KPI Summary Cards'}
         >
           <BarChart3 size={14} className={showMetrics ? 'text-amber-600' : 'text-slate-500'} />
@@ -726,11 +711,10 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
                             handleOpenAssignLocation(it);
                           }}
                           title="Click to change physical location"
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                            isAssigned
-                              ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                              : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
-                          }`}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${isAssigned
+                            ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                            : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
+                            }`}
                         >
                           <MapPin className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                           <span>{it.locationName || 'Unassigned'}</span>
@@ -966,11 +950,10 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
                             handleOpenAssignLocation(dw);
                           }}
                           title="Click to change physical location"
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                            isAssigned
-                              ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                              : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
-                          }`}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${isAssigned
+                            ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                            : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
+                            }`}
                         >
                           <MapPin className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                           <span>{dw.locationName || 'Unassigned'}</span>

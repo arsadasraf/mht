@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FolderGit2,
   Workflow,
@@ -22,7 +22,10 @@ import {
   Kanban,
   CalendarCheck,
   Truck,
-  ShieldCheck
+  ShieldCheck,
+  FileSpreadsheet,
+  Package,
+  Download
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -38,10 +41,13 @@ import {
 } from '../../project-setup/api/projectApi';
 import {
   useGetDispatchSubStagesQuery,
-  useGetDispatchTeamQuery
+  useGetDispatchTeamQuery,
+  useGetPackingListsQuery,
+  useSavePackingListMutation
 } from '../api/dispatchApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
 export type DispatchProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
 
@@ -88,15 +94,223 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
   const { data: subStagesData } = useGetDispatchSubStagesQuery();
   const { data: teamData } = useGetDispatchTeamQuery();
+  const { data: packingListsData, refetch: refetchPackingLists } = useGetPackingListsQuery({});
 
   // Mutations
   const [addSubStageTrigger, { isLoading: isAddingSubStage }] = useAddSubStageToMilestoneMutation();
   const [updateSubStageTrigger, { isLoading: isUpdatingSubStage }] = useUpdateSubStageMutation();
   const [deleteSubStageTrigger, { isLoading: isDeletingSubStage }] = useDeleteSubStageMutation();
+  const [savePackingListTrigger, { isLoading: isSavingPackingList }] = useSavePackingListMutation();
 
   const rawProjects = useMemo(() => projectsData?.projects || [], [projectsData]);
   const masterSubStages = useMemo(() => subStagesData?.subStages || [], [subStagesData]);
   const teamMembers = useMemo(() => teamData?.members || [], [teamData]);
+  const packingLists = useMemo(() => packingListsData?.packingLists || [], [packingListsData]);
+
+  // Packing List Builder Modal state
+  const [packingModalProject, setPackingModalProject] = useState<any | null>(null);
+  const [packingForm, setPackingForm] = useState<{
+    packingListNumber: string;
+    dispatchDate: string;
+    transporterName: string;
+    vehicleNumber: string;
+    notes: string;
+    items: Array<{
+      boxNo: string;
+      description: string;
+      partSerialNo: string;
+      qty: number;
+      uom: string;
+      netWeightKg: number;
+      grossWeightKg: number;
+      dimensions: string;
+      remarks: string;
+    }>;
+  }>({
+    packingListNumber: '',
+    dispatchDate: new Date().toISOString().slice(0, 10),
+    transporterName: '',
+    vehicleNumber: '',
+    notes: '',
+    items: []
+  });
+
+  const findPackingListForProject = (project: any) =>
+    packingLists.find(
+      (pl: any) =>
+        (pl.projectId && project?.id && pl.projectId === project.id) ||
+        (pl.workOrderNumber && project?.workOrderNumber && pl.workOrderNumber === project.workOrderNumber)
+    ) || null;
+
+  // Helper: Download styled ExcelJS workbook from backend
+  const triggerAuthenticatedExcelDownload = async (endpoint: string, fallbackFilename: string) => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('mht_access_token') : null;
+    const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const resp = await fetch(`/api/v1${endpoint}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers
+    });
+    if (!resp.ok) {
+      throw new Error('Could not download Excel file');
+    }
+    const blob = await resp.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  };
+
+  // Download Branded Inspection Report Excel (.xlsx) via ExcelJS
+  const handleDownloadInspectionExcel = async (project: any) => {
+    if (!project) return;
+    const targetId = project.id || project.workOrderNumber || project.projectCode;
+    const safeWo = String(project.workOrderNumber || 'WO').replace(/[^A-Za-z0-9_-]/g, '_');
+    try {
+      await triggerAuthenticatedExcelDownload(
+        `/dispatch/inspection-report/${encodeURIComponent(targetId)}/excel`,
+        `Inspection_Report_${safeWo}.xlsx`
+      );
+      dispatch(
+        addToast({
+          message: `Branded Inspection Report downloaded for ${project.workOrderNumber}!`,
+          type: 'success'
+        })
+      );
+    } catch {
+      dispatch(
+        addToast({
+          message: "We couldn't generate the inspection report right now. Please try again.",
+          type: 'error'
+        })
+      );
+    }
+  };
+
+  // Download Branded Packing List Excel (.xlsx) via ExcelJS
+  const downloadPackingListExcel = async (pl: any, project: any) => {
+    const targetId = pl.id || pl._id || pl.packingListNumber || project?.workOrderNumber;
+    const safeWo = String(pl.workOrderNumber || pl.projectId || project?.workOrderNumber || 'WO').replace(/[^A-Za-z0-9_-]/g, '_');
+    const safePl = String(pl.packingListNumber || 'PL').replace(/[^A-Za-z0-9_-]/g, '_');
+    await triggerAuthenticatedExcelDownload(
+      `/dispatch/packing-lists/${encodeURIComponent(targetId)}/excel`,
+      `Packing_List_${safeWo}_${safePl}.xlsx`
+    );
+  };
+
+  // Open Packing List Builder Modal
+  const handleOpenPackingListModal = (project: any) => {
+    const existing = findPackingListForProject(project);
+    if (existing) {
+      setPackingForm({
+        packingListNumber: existing.packingListNumber || '',
+        dispatchDate: existing.dispatchDate
+          ? new Date(existing.dispatchDate).toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10),
+        transporterName: existing.transporterName || '',
+        vehicleNumber: existing.vehicleNumber || '',
+        notes: existing.notes || '',
+        items:
+          Array.isArray(existing.items) && existing.items.length > 0
+            ? existing.items
+            : [
+                {
+                  boxNo: 'BOX-01',
+                  description: project.machineModel || 'Main Machine Assembly',
+                  partSerialNo: project.workOrderNumber || '',
+                  qty: 1,
+                  uom: 'Set',
+                  netWeightKg: 0,
+                  grossWeightKg: 0,
+                  dimensions: '',
+                  remarks: ''
+                }
+              ]
+      });
+    } else {
+      setPackingForm({
+        packingListNumber: '',
+        dispatchDate: project.targetDispatchDate
+          ? new Date(project.targetDispatchDate).toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10),
+        transporterName: '',
+        vehicleNumber: '',
+        notes: '',
+        items: [
+          {
+            boxNo: 'BOX-01',
+            description: `${project.machineModel || 'Main Machine'} — Main Assembly`,
+            partSerialNo: project.workOrderNumber || '',
+            qty: 1,
+            uom: 'Set',
+            netWeightKg: 0,
+            grossWeightKg: 0,
+            dimensions: '',
+            remarks: 'Inspected & QC Cleared'
+          },
+          {
+            boxNo: 'BOX-02',
+            description: 'Control Panel, Tool Kit, Spares & Documentation',
+            partSerialNo: `${project.workOrderNumber || 'WO'}-ACC`,
+            qty: 1,
+            uom: 'Set',
+            netWeightKg: 0,
+            grossWeightKg: 0,
+            dimensions: '',
+            remarks: 'Keep Dry'
+          }
+        ]
+      });
+    }
+    setPackingModalProject(project);
+  };
+
+  // Save Packing List to DB & Download Excel
+  const handleSaveAndDownloadPackingList = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!packingModalProject || packingForm.items.length === 0) return;
+
+    try {
+      const existing = findPackingListForProject(packingModalProject);
+      const payload = {
+        id: existing?.id || existing?._id || undefined,
+        projectId: packingModalProject.workOrderNumber || packingModalProject.id,
+        workOrderNumber: packingModalProject.workOrderNumber,
+        customerCode: packingModalProject.customerCode || '',
+        customerName: packingModalProject.customerName || '',
+        machineModel: packingModalProject.machineModel || '',
+        dispatchDate: packingForm.dispatchDate,
+        transporterName: packingForm.transporterName,
+        vehicleNumber: packingForm.vehicleNumber,
+        notes: packingForm.notes,
+        items: packingForm.items
+      };
+      const res: any = await savePackingListTrigger(payload).unwrap();
+      const saved = res?.packingList || { ...payload, packingListNumber: packingForm.packingListNumber || 'PL-DRAFT' };
+      await refetchPackingLists();
+      await downloadPackingListExcel(saved, packingModalProject);
+      dispatch(
+        addToast({
+          message: `All set! Packing List ${saved.packingListNumber} saved and downloaded.`,
+          type: 'success'
+        })
+      );
+      setPackingModalProject(null);
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          message: err?.data?.error || err?.data?.message || "We couldn't save the packing list right now. Please try again.",
+          type: 'error'
+        })
+      );
+    }
+  };
 
   // Distinct values helper
   const getDistinctValues = (dataset: any[], field: string): DistinctValueItem[] => {
@@ -175,11 +389,8 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
     setFormError('');
 
     if (!selectedProject) return;
-    const milestoneId = selectedProject.dispatchMilestone?.id;
-    if (!milestoneId) {
-      setFormError('No Trial/Dispatch milestone found for this Work Order to attach sub-stages.');
-      return;
-    }
+    const targetMilestoneId =
+      selectedProject.dispatchMilestone?.id || `auto-dispatch-${selectedProject.id}`;
 
     const masterMatch = masterSubStages.find((m: any) => m.id === selectedMasterSubStageId);
     const titleToUse = customTitle.trim() || masterMatch?.subStageName || masterMatch?.name;
@@ -193,9 +404,16 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
     try {
       await addSubStageTrigger({
-        id: milestoneId,
+        id: targetMilestoneId,
+        milestoneId: targetMilestoneId,
+        projectId: selectedProject.id,
+        departmentModule: 'dispatch',
         subStageCode: masterMatch?.subStageCode || 'DSP-SS',
         title: titleToUse,
+        name: titleToUse,
+        assignedToUserId: assignedMember ? assignedMember.id || assignedMember._id : undefined,
+        assignedToUserName: assignedMember ? assignedMember.fullName : undefined,
+        assignedToUserEmail: assignedMember ? assignedMember.email : undefined,
         assignedUserId: assignedMember ? assignedMember.id || assignedMember._id : undefined,
         assignedUserName: assignedMember ? assignedMember.fullName : undefined,
         technicianName: assignedMember ? assignedMember.fullName : undefined,
@@ -290,24 +508,23 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
   const hasActiveFilters = Boolean(searchTerm.trim() || Object.keys(activeFilters).length > 0);
 
+  // Keep open Manage Stages modal synced with live refetched projectsList
+  useEffect(() => {
+    if (!selectedProject) return;
+    const latest = projectsList.find((p: any) => p.id === selectedProject.id);
+    if (latest && latest !== selectedProject) {
+      setSelectedProject(latest);
+    }
+  }, [projectsList, selectedProject]);
+
   return (
     <div className="space-y-6 pb-20">
-      {/* Top Header & Sub-Tab Pill Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
-            <Truck className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-extrabold text-slate-900 tracking-tight">Trials & Dispatch Projects</h1>
-          </div>
-        </div>
-
-        {/* Modern Button-Type Tabs */}
-        <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-2xl border border-slate-200/80">
+      {/* Top Sub-Tab Navigation Bar (Left-Aligned Pure Button-Type Tabs — Matching Production) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="inline-flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
           <Link
             href="/dispatch/projects/work-orders"
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
               currentSubTab === 'work-orders'
                 ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -318,7 +535,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
           </Link>
           <Link
             href="/dispatch/projects/kanban"
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
               currentSubTab === 'kanban'
                 ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -329,7 +546,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
           </Link>
           <Link
             href="/dispatch/projects/gantt"
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
               currentSubTab === 'gantt'
                 ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -513,7 +730,16 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                               </span>
                             )}
                           </td>
-                          <td className="px-4 py-3.5 font-medium text-slate-700">{p.customerName}</td>
+                          <td className="px-4 py-3.5 font-medium text-slate-700">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {(p as any).customerCode && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                                  {(p as any).customerCode}
+                                </span>
+                              )}
+                              <span>{p.customerName}</span>
+                            </div>
+                          </td>
                           <td className="px-4 py-3.5 font-medium text-slate-600">{p.machineModel}</td>
                           <td className="px-4 py-3.5">
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
@@ -545,14 +771,80 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                               {p.status}
                             </span>
                           </td>
-                          <td className="px-4 py-3.5 text-right">
-                            <button
-                              onClick={() => setSelectedProject(p)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-orange-600 hover:text-white bg-orange-50 hover:bg-orange-500 border border-orange-200 rounded-xl transition-all shadow-2xs"
-                            >
-                              <Workflow className="w-3.5 h-3.5" />
-                              <span>Manage Stages</span>
-                            </button>
+                          <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                            {(() => {
+                              const isInspectionComplete =
+                                p.attachedSubStages.length > 0 && p.progressPercent >= 100;
+                              const existingPl = findPackingListForProject(p);
+                              return (
+                                <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap">
+                                  <Link
+                                    href={`/dispatch/projects/kanban?projectId=${encodeURIComponent(
+                                      p.id || p.workOrderNumber || p.projectId
+                                    )}`}
+                                    className="p-1.5 rounded-xl border border-sky-200 bg-sky-50/70 hover:bg-sky-100 text-sky-700 transition-colors shadow-2xs shrink-0"
+                                    title={`Open Kanban Board (${p.workOrderNumber || p.projectId})`}
+                                  >
+                                    <Kanban size={14} />
+                                  </Link>
+                                  <Link
+                                    href={`/dispatch/projects/gantt?projectId=${encodeURIComponent(
+                                      p.id || p.workOrderNumber || p.projectId
+                                    )}`}
+                                    className="p-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 transition-colors shadow-2xs shrink-0"
+                                    title={`Open Gantt Chart (${p.workOrderNumber || p.projectId})`}
+                                  >
+                                    <CalendarCheck size={14} />
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    disabled={!isInspectionComplete}
+                                    onClick={() => handleDownloadInspectionExcel(p)}
+                                    className={`p-1.5 rounded-xl border transition-colors shadow-2xs shrink-0 ${
+                                      isInspectionComplete
+                                        ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer'
+                                        : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                                    }`}
+                                    title={
+                                      isInspectionComplete
+                                        ? `Download Inspection Report Excel (${p.workOrderNumber})`
+                                        : 'Complete 100% of inspection sub-stages to download Inspection Report Excel'
+                                    }
+                                  >
+                                    <FileSpreadsheet size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!isInspectionComplete}
+                                    onClick={() => handleOpenPackingListModal(p)}
+                                    className={`p-1.5 rounded-xl border transition-colors shadow-2xs shrink-0 ${
+                                      isInspectionComplete
+                                        ? existingPl
+                                          ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200 cursor-pointer'
+                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200 cursor-pointer'
+                                        : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
+                                    }`}
+                                    title={
+                                      isInspectionComplete
+                                        ? existingPl
+                                          ? `Open / Download Packing List (${existingPl.packingListNumber})`
+                                          : 'Generate Packing List & Download Excel'
+                                        : 'Complete 100% of inspection sub-stages to generate Packing List'
+                                    }
+                                  >
+                                    <Package size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedProject(p)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-orange-600 hover:text-white bg-orange-50 hover:bg-orange-500 border border-orange-200 rounded-xl transition-all shadow-2xs cursor-pointer"
+                                  >
+                                    <Workflow className="w-3.5 h-3.5" />
+                                    <span>Manage Stages</span>
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </td>
                         </tr>
                       );
@@ -587,13 +879,33 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                   </h2>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {selectedProject.attachedSubStages.length > 0 && selectedProject.progressPercent >= 100 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadInspectionExcel(selectedProject)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Inspection Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPackingListModal(selectedProject)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                      <span>Generate Packing List</span>
+                    </button>
+                  </>
+                )}
                 <button
                   onClick={() => {
                     setIsAddModalOpen(true);
                     setFormError('');
                   }}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs transition-colors"
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Attach Sub-Stage</span>
@@ -740,8 +1052,8 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
       {/* MODAL: ATTACH SUB-STAGE TO WORK ORDER */}
       {isAddModalOpen && selectedProject && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden flex flex-col">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
             {/* Header Ribbon */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
@@ -761,7 +1073,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
             </div>
 
             {/* Form */}
-            <form onSubmit={handleAddSubStage} className="p-6 space-y-4">
+            <form onSubmit={handleAddSubStage} className="p-6 pb-28 space-y-4 overflow-y-auto flex-1">
               {formError && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -867,6 +1179,349 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                   className="px-5 py-2 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs transition-colors disabled:opacity-50"
                 >
                   {isAddingSubStage ? 'Attaching...' : 'Attach Sub-Stage'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* MODAL: PACKING LIST BUILDER & EXCEL GENERATOR */}
+      {packingModalProject && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl xl:max-w-6xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
+                  <Package className="w-5 h-5" />
+                </div>
+                <h2 className="text-base font-extrabold text-slate-900 tracking-tight">
+                  {packingForm.packingListNumber
+                    ? `Packing List — ${packingForm.packingListNumber} (${packingModalProject.workOrderNumber})`
+                    : `Generate Packing List — ${packingModalProject.workOrderNumber}`}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPackingModalProject(null)}
+                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAndDownloadPackingList} className="flex flex-col flex-1 min-h-0">
+              <div className="p-6 space-y-5 overflow-y-auto flex-1 text-xs">
+                {/* Work Order & Transport Metadata */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Customer</div>
+                    <div className="font-bold text-slate-900 mt-1">
+                      {formatCustomerLabel(packingModalProject.customerCode, packingModalProject.customerName) ||
+                        packingModalProject.customerName}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Machine Model</div>
+                    <div className="font-bold text-slate-900 mt-1">{packingModalProject.machineModel || '—'}</div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Dispatch Date</label>
+                    <input
+                      type="date"
+                      value={packingForm.dispatchDate}
+                      onChange={(e) => setPackingForm({ ...packingForm, dispatchDate: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Transporter</label>
+                    <input
+                      type="text"
+                      placeholder="Transporter name"
+                      value={packingForm.transporterName}
+                      onChange={(e) => setPackingForm({ ...packingForm, transporterName: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Vehicle No.</label>
+                    <input
+                      type="text"
+                      placeholder="MH-12-XX-0000"
+                      value={packingForm.vehicleNumber}
+                      onChange={(e) => setPackingForm({ ...packingForm, vehicleNumber: e.target.value.toUpperCase() })}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Crate / Package Line Items */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                      Packed Crates &amp; Items ({packingForm.items.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPackingForm((prev) => ({
+                          ...prev,
+                          items: [
+                            ...prev.items,
+                            {
+                              boxNo: `BOX-0${prev.items.length + 1}`,
+                              description: '',
+                              partSerialNo: '',
+                              qty: 1,
+                              uom: 'Nos',
+                              netWeightKg: 0,
+                              grossWeightKg: 0,
+                              dimensions: '',
+                              remarks: ''
+                            }
+                          ]
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>Add Crate / Item</span>
+                    </button>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-500">
+                        <tr>
+                          <th className="py-2 px-2.5 w-28">Crate / Box</th>
+                          <th className="py-2 px-2.5 min-w-[210px]">Item Description</th>
+                          <th className="py-2 px-2.5 w-32">Part / Serial No.</th>
+                          <th className="py-2 px-2.5 w-16 text-right">Qty</th>
+                          <th className="py-2 px-2.5 w-16">UOM</th>
+                          <th className="py-2 px-2.5 w-24 text-right">Net Wt (kg)</th>
+                          <th className="py-2 px-2.5 w-24 text-right">Gross Wt (kg)</th>
+                          <th className="py-2 px-2.5 w-32">Dimensions</th>
+                          <th className="py-2 px-2.5 w-32">Remarks</th>
+                          <th className="py-2 px-2 w-8"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {packingForm.items.map((it, idx) => (
+                          <tr key={idx}>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={it.boxNo}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) => (i === idx ? { ...x, boxNo: e.target.value } : x))
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 font-mono font-bold text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                required
+                                value={it.description}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) =>
+                                      i === idx ? { ...x, description: e.target.value } : x
+                                    )
+                                  }))
+                                }
+                                placeholder="Item description"
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={it.partSerialNo}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) =>
+                                      i === idx ? { ...x, partSerialNo: e.target.value } : x
+                                    )
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="number"
+                                min="1"
+                                value={it.qty}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) =>
+                                      i === idx ? { ...x, qty: Number(e.target.value) || 1 } : x
+                                    )
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 text-right font-mono font-bold text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={it.uom}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) => (i === idx ? { ...x, uom: e.target.value } : x))
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 font-mono text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={it.netWeightKg}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) =>
+                                      i === idx ? { ...x, netWeightKg: Number(e.target.value) || 0 } : x
+                                    )
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 text-right font-mono text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={it.grossWeightKg}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) =>
+                                      i === idx ? { ...x, grossWeightKg: Number(e.target.value) || 0 } : x
+                                    )
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 text-right font-mono text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                placeholder="L×W×H cm"
+                                value={it.dimensions}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) =>
+                                      i === idx ? { ...x, dimensions: e.target.value } : x
+                                    )
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={it.remarks}
+                                onChange={(e) =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.map((x, i) => (i === idx ? { ...x, remarks: e.target.value } : x))
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded-lg border border-slate-200 text-xs"
+                              />
+                            </td>
+                            <td className="p-1.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPackingForm((prev) => ({
+                                    ...prev,
+                                    items: prev.items.filter((_, i) => i !== idx)
+                                  }))
+                                }
+                                className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Live Totals & Notes */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Dispatch &amp; Handling Notes
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={packingForm.notes}
+                      onChange={(e) => setPackingForm({ ...packingForm, notes: e.target.value })}
+                      placeholder="Fragile / Keep Dry / Crane lifting instructions..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Packages</div>
+                      <div className="text-base font-extrabold font-mono text-slate-900 mt-0.5">
+                        {Math.max(
+                          1,
+                          new Set(packingForm.items.map((i) => i.boxNo).filter(Boolean)).size ||
+                            packingForm.items.length
+                        )}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Net Wt (kg)</div>
+                      <div className="text-base font-extrabold font-mono text-slate-900 mt-0.5">
+                        {packingForm.items.reduce((s, i) => s + (Number(i.netWeightKg) || 0), 0)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700">Gross Wt (kg)</div>
+                      <div className="text-base font-extrabold font-mono text-emerald-800 mt-0.5">
+                        {packingForm.items.reduce((s, i) => s + (Number(i.grossWeightKg) || 0), 0)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPackingModalProject(null)}
+                  className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingPackingList || packingForm.items.length === 0}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-orange-500 hover:bg-orange-600 text-white shadow-xs shadow-orange-500/20 cursor-pointer disabled:opacity-50"
+                >
+                  <Download size={14} />
+                  <span>{isSavingPackingList ? 'Saving...' : 'Save & Download Packing List Excel'}</span>
                 </button>
               </div>
             </form>

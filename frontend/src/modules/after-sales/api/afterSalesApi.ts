@@ -2,6 +2,36 @@ import { apiSlice } from '../../../store/apiSlice';
 
 export const afterSalesApi = apiSlice.injectEndpoints({
   endpoints: (builder) => ({
+    getWarranties: builder.query<any, { projectId?: string; search?: string } | void>({
+      query: (params) => ({
+        url: '/after-sales/tickets/warranties',
+        params: params || {}
+      }),
+      providesTags: ['ServiceTicket']
+    }),
+    createWarranty: builder.mutation<any, any>({
+      query: (body) => ({
+        url: '/after-sales/tickets/warranties',
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['ServiceTicket']
+    }),
+    updateWarranty: builder.mutation<any, { id: string; [key: string]: any }>({
+      query: ({ id, ...body }) => ({
+        url: `/after-sales/tickets/warranties/${id}`,
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: ['ServiceTicket']
+    }),
+    deleteWarranty: builder.mutation<any, string>({
+      query: (id) => ({
+        url: `/after-sales/tickets/warranties/${id}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: ['ServiceTicket']
+    }),
     getServiceTickets: builder.query<any, any | void>({
       query: (params) => ({
         url: '/after-sales/tickets',
@@ -9,11 +39,26 @@ export const afterSalesApi = apiSlice.injectEndpoints({
       }),
       providesTags: ['ServiceTicket']
     }),
-    createServiceTicket: builder.mutation({
+    createServiceTicket: builder.mutation<any, any>({
       query: (body) => ({
         url: '/after-sales/tickets',
         method: 'POST',
         body
+      }),
+      invalidatesTags: ['ServiceTicket']
+    }),
+    updateServiceTicket: builder.mutation<any, { id: string; [key: string]: any }>({
+      query: ({ id, ...body }) => ({
+        url: `/after-sales/tickets/${id}`,
+        method: 'PATCH',
+        body
+      }),
+      invalidatesTags: ['ServiceTicket']
+    }),
+    deleteServiceTicket: builder.mutation<any, string>({
+      query: (id) => ({
+        url: `/after-sales/tickets/${id}`,
+        method: 'DELETE'
       }),
       invalidatesTags: ['ServiceTicket']
     }),
@@ -85,8 +130,14 @@ export const afterSalesApi = apiSlice.injectEndpoints({
 });
 
 export const {
+  useGetWarrantiesQuery,
+  useCreateWarrantyMutation,
+  useUpdateWarrantyMutation,
+  useDeleteWarrantyMutation,
   useGetServiceTicketsQuery,
   useCreateServiceTicketMutation,
+  useUpdateServiceTicketMutation,
+  useDeleteServiceTicketMutation,
   useGetAfterSalesTeamQuery,
   useCreateAfterSalesTeamMemberMutation,
   useUpdateAfterSalesTeamMemberMutation,

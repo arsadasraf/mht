@@ -474,7 +474,22 @@ export const refreshSession = async (req, res, next) => {
 
           res.status(200).json({
             success: true,
-            message: 'Session refreshed successfully.'
+            message: 'Session refreshed successfully.',
+            user: {
+              _id: user.id,
+              id: user.id,
+              firstName: user.firstName,
+              lastName: user.lastName,
+              email: user.email,
+              role: user.role,
+              department: user.department,
+              plantLocation: user.plantLocation,
+              refreshTokenExpiry: user.refreshTokenExpiry,
+              isSuperAdmin: user.isSuperAdmin,
+              isActive: user.isActive,
+              status: user.status,
+              allowedRoutes: [...(user.role?.allowedRoutes || []), ...(user.allowedRoutes || [])]
+            }
           });
         } catch (innerError) {
           clearTokenCookies(res);

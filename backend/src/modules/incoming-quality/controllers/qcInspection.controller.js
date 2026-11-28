@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { findInventoryItem, normalizeRevision } from '../../store/utils/inventoryRevision.helper.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -119,11 +120,13 @@ export const createInspection = async (req, res, next) => {
     const uom = String(acceptedQty?.baseUom || 'Nos').toUpperCase();
 
     if (accQty > 0) {
-      const existingInv = await prisma.inventoryItem.findUnique({ where: { itemCode: cleanCode } });
+      const rev = normalizeRevision(req.body.revision);
+      const existingInv = await findInventoryItem(prisma, cleanCode, req.body.revision);
       if (!existingInv) {
         await prisma.inventoryItem.create({
           data: {
             itemCode: cleanCode,
+            revision: rev,
             itemName: itemName || cleanCode,
             baseUom: uom,
             alternateUom: uom,
@@ -137,7 +140,7 @@ export const createInspection = async (req, res, next) => {
         });
       } else {
         await prisma.inventoryItem.update({
-          where: { itemCode: cleanCode },
+          where: { id: existingInv.id },
           data: {
             inQcQty: Math.max(0, (existingInv.inQcQty || 0) - recQty),
             acceptedQty: (existingInv.acceptedQty || 0) + accQty,
@@ -359,10 +362,11 @@ export const inspectGrn = async (req, res, next) => {
 
       // Update Store Inventory: release recQty from inQcQty, add ONLY accQty to acceptedQty, hold rejQty in rejectedHoldQty
       if (cleanCode) {
-        const existingInv = await prisma.inventoryItem.findUnique({ where: { itemCode: cleanCode } });
+        const rev = normalizeRevision(it.revision);
+        const existingInv = await findInventoryItem(prisma, cleanCode, it.revision);
         if (existingInv) {
           await prisma.inventoryItem.update({
-            where: { itemCode: cleanCode },
+            where: { id: existingInv.id },
             data: {
               inQcQty: Math.max(0, (existingInv.inQcQty || 0) - recQty),
               acceptedQty: (existingInv.acceptedQty || 0) + accQty,
@@ -375,6 +379,7 @@ export const inspectGrn = async (req, res, next) => {
           await prisma.inventoryItem.create({
             data: {
               itemCode: cleanCode,
+              revision: rev,
               itemName,
               baseUom: uom,
               alternateUom: uom,

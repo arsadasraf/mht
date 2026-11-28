@@ -3,7 +3,8 @@ model FgItemMaster {
   name             String       // Item Name (e.g. "RRO420-01-02-00-01")
   classification   String       @default("COMPONENT") // COMPONENT, SUB_ASSEMBLY, ASSEMBLY
   categoryCode     String?      @default("")
-  categoryName     String?      @default("")
+  categoryName     String?      @default("") // Fabrication & Laser cuts Parts | Bought Out Parts | Machining Parts
+  belongsTo        String[]     @default([]) // Multiple custom "Belongs To" tags from Design Belongs To Master
   revision         String       @default("Rev 1.0") // e.g. "Rev 1.0", "Rev 2.0"
   description      String?      @default("")
   make             String       @default("") // Make / Brand / Manufacturer

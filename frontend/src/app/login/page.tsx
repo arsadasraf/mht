@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Lock,
   Mail,
@@ -13,10 +13,12 @@ import {
   Eye,
   EyeOff,
   Home,
-  Cpu
+  Cpu,
+  Loader2
 } from 'lucide-react';
-import { useAppDispatch } from '../../store/hooks';
+import { useAppDispatch, useAppSelector } from '../../store/hooks';
 import { setCredentials } from '../../store/authSlice';
+import { broadcastAuthEvent, resolvePostLoginRoute } from '../../utils/authSession';
 
 declare global {
   interface Window {
@@ -46,9 +48,12 @@ declare global {
   }
 }
 
-export default function LoginPage() {
+function LoginPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const dispatch = useAppDispatch();
+  const { user, isAuthenticated, isLoading: isAuthLoading } = useAppSelector((state) => state.auth);
+  const nextParam = searchParams?.get('next');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -56,6 +61,14 @@ export default function LoginPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [fixHint, setFixHint] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+
+  // Guard: If user is already authenticated, redirect straight back into their ERP workspace
+  // (Prevents Back button from ever landing on /login or logging the user out)
+  useEffect(() => {
+    if (!isAuthLoading && isAuthenticated && user) {
+      router.replace(resolvePostLoginRoute(user, nextParam));
+    }
+  }, [isAuthLoading, isAuthenticated, user, nextParam, router]);
 
   // Standard Credentials Login
   const handleLogin = async (e?: React.FormEvent) => {
@@ -68,6 +81,7 @@ export default function LoginPage() {
       const res = await fetch('/api/v1/admin/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email, password })
       });
 
@@ -86,7 +100,8 @@ export default function LoginPage() {
       }
 
       dispatch(setCredentials({ user: data.user }));
-      router.push('/crm/leads');
+      broadcastAuthEvent('LOGIN');
+      router.replace(resolvePostLoginRoute(data.user, nextParam));
     } catch (err: unknown) {
       const errorObj = err as { message?: string; fixHint?: string };
       setErrorMsg(errorObj.message || 'Unable to connect to the authentication service.');
@@ -111,6 +126,7 @@ export default function LoginPage() {
       const res = await fetch('/api/v1/admin/auth/google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ credential: response.credential })
       });
 
@@ -129,7 +145,8 @@ export default function LoginPage() {
       }
 
       dispatch(setCredentials({ user: data.user }));
-      router.push('/crm/leads');
+      broadcastAuthEvent('LOGIN');
+      router.replace(resolvePostLoginRoute(data.user, nextParam));
     } catch (err: unknown) {
       const errorObj = err as { message?: string; fixHint?: string };
       setErrorMsg(errorObj.message || 'Unable to authenticate with Google SSO.');
@@ -141,6 +158,7 @@ export default function LoginPage() {
 
   // Mount Google Identity Services (GSI) with dynamic runtime Client ID resolution
   useEffect(() => {
+    if (isAuthLoading || isAuthenticated) return;
     let activeClientId =
       process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
       '784057626241-eish7vufabh0d4ttmi910enchmbo8rk5.apps.googleusercontent.com';
@@ -213,7 +231,18 @@ export default function LoginPage() {
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, []);
+  }, [isAuthLoading, isAuthenticated]);
+
+  if (isAuthLoading || (isAuthenticated && user)) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm text-xs font-bold text-slate-700">
+          <Loader2 size={16} className="animate-spin text-orange-500" />
+          <span>{isAuthenticated ? 'Redirecting to your ERP workspace...' : 'Checking active session...'}</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-slate-50 flex flex-col justify-between font-sans text-slate-800 select-none">
@@ -390,5 +419,22 @@ export default function LoginPage() {
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm text-xs font-bold text-slate-700">
+            <Loader2 size={16} className="animate-spin text-orange-500" />
+            <span>Loading sign in...</span>
+          </div>
+        </div>
+      }
+    >
+      <LoginPageContent />
+    </Suspense>
   );
 }

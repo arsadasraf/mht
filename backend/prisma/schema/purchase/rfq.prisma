@@ -24,26 +24,39 @@ model OutwardRfq {
 }
 
 model InwardVendorQuotation {
-  id            String   @id @default(uuid()) @db.Uuid
-  quoteNumber   String   @unique
-  rfqNumber     String   @default("")
-  projectId     String   @default("")
-  vendorName    String
-  quotedAmount  Float    @default(0)
-  leadTimeDays  Int      @default(14)
-  paymentTerms  String   @default("30 Days")
-  status        String   @default("RECEIVED")
-  receivedDate  String   @default("")
-  items         Json     @default("[]")
-  notes         String   @default("")
+  id             String   @id @default(uuid()) @db.Uuid
+  quoteNumber    String   @unique
+  rfqNumber      String   @default("")
+  projectId      String   @default("")
+  vendorId       String?  @db.Uuid
+  vendorCode     String   @default("")
+  vendorName     String
+  customerId     String?  @db.Uuid
+  customerCode   String   @default("")
+  customerName   String   @default("")
+  vendorQuoteRef String   @default("")
+  subtotalAmount Float    @default(0)
+  freightCharges Float    @default(0)
+  gstPercent     Float    @default(18)
+  quotedAmount   Float    @default(0)
+  leadTimeDays   Int      @default(14)
+  paymentTerms   String   @default("30 Days")
+  status         String   @default("RECEIVED")
+  receivedDate   String   @default("")
+  items          Json     @default("[]")
+  attachmentUrl  String   @default("")
+  attachmentName String   @default("")
+  linkedPoId     String?  @db.Uuid
+  linkedPoNumber String   @default("")
+  notes          String   @default("")
 
   // Universal Action Tracking
-  createdById   String?  @db.Uuid
-  createdByName String   @default("")
-  updatedById   String?  @db.Uuid
-  updatedByName String   @default("")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdById    String?  @db.Uuid
+  createdByName  String   @default("")
+  updatedById    String?  @db.Uuid
+  updatedByName  String   @default("")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   @@index([rfqNumber])
   @@index([projectId])

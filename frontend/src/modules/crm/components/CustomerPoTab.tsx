@@ -56,7 +56,8 @@ import {
   useLazyGetS3PresignedUploadQuery,
   useUploadDirectToS3Mutation,
   useGetCustomersQuery,
-  useGetCrmMastersQuery
+  useGetCrmMastersQuery,
+  useGetQuotationsQuery
 } from '../api/crmApi';
 import {
   Customer,
@@ -76,6 +77,7 @@ import {
   PdfCompanyInfoMode
 } from '../utils/resolveCompanyPdfInfo';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import CustomerPoFinanceTab from './CustomerPoFinanceTab';
 
 const formatINR = (amt: any) => {
   const num = Number(amt || 0);
@@ -179,6 +181,7 @@ export default function CustomerPoTab() {
 
   // Order Acceptance Preview & Send Modal State
   const [selectedPoForOa, setSelectedPoForOa] = useState<CustomerPo | null>(null);
+  const [previewDossierTab, setPreviewDossierTab] = useState<'overview' | 'finance'>('overview');
   const [sendOaEmailInput, setSendOaEmailInput] = useState('');
   const [isSendOaBoxOpen, setIsSendOaBoxOpen] = useState(false);
 
@@ -206,6 +209,12 @@ export default function CustomerPoTab() {
     skip: !isFormModalOpen
   });
   const customerMasterList: Customer[] = customerData?.customers || [];
+
+  const { data: quotationsData } = useGetQuotationsQuery(
+    { limit: 500 },
+    { skip: !isFormModalOpen }
+  );
+  const quotationsList: any[] = quotationsData?.quotations || [];
 
   const needsCrmMasters = Boolean(
     isFormModalOpen || selectedPoForOa || generateOaTargetPo || previewingCustomerPo
@@ -295,6 +304,8 @@ export default function CustomerPoTab() {
   const [orderAcceptanceNumber, setOrderAcceptanceNumber] = useState('');
   const [orderAcceptanceDate, setOrderAcceptanceDate] = useState(new Date().toISOString().split('T')[0]);
   const [deliveryCommitmentDate, setDeliveryCommitmentDate] = useState('');
+  const [selectedQuotationId, setSelectedQuotationId] = useState<string>('');
+  const [quotationNumber, setQuotationNumber] = useState<string>('');
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [customerSearchQuery, setCustomerSearchQuery] = useState('');
@@ -308,13 +319,13 @@ export default function CustomerPoTab() {
   const [shippingAddress, setShippingAddress] = useState('');
   const [gstin, setGstin] = useState('');
 
-  // Line Items
+  // Line Items (clean blank initial row — zero hardcoded MHT - 1100 dummy data)
   const [lineItems, setLineItems] = useState<PoItemFormState[]>([
     {
       id: 'item-1',
       slNo: 1,
-      modelCode: 'MHT - 1100',
-      description: 'Coil Winding Machine Model : MHT - 1100',
+      modelCode: '',
+      description: '',
       specifications: '',
       hsnCode: '8479',
       qtyType: 'NUMERIC',
@@ -403,7 +414,9 @@ export default function CustomerPoTab() {
     let itemsSubtotal = 0;
     lineItems.forEach((it) => {
       if (it.qtyType === 'NUMERIC') {
-        const base = Math.round((Number(it.quantity) || 1) * (Number(it.unitPrice) || 0));
+        const q = Math.max(0, Number(it.quantity) || 0);
+        const u = Math.max(0, Number(it.unitPrice) || 0);
+        const base = Math.round(q * u);
         itemsSubtotal += base;
       }
     });
@@ -413,27 +426,28 @@ export default function CustomerPoTab() {
     if (packingType === 'PERCENT') {
       packingAmount = Math.round((itemsSubtotal * (Number(packingValue) || 0)) / 100);
     } else if (packingType === 'FIXED') {
-      packingAmount = Number(packingValue) || 0;
+      packingAmount = Math.round(Number(packingValue) || 0);
     }
 
     // Calculate transportation amount
     let transportationAmount = 0;
     if (transportationType === 'FIXED') {
-      transportationAmount = Number(transportationValue) || 0;
+      transportationAmount = Math.round(Number(transportationValue) || 0);
     }
 
-    const currentTaxRate = Number(taxRate) || 0;
+    const currentTaxRate = Math.max(0, Number(taxRate) || 0);
     const taxablePacking = isPackingGstApplicable ? packingAmount : 0;
     const taxableFreight = isTransportationGstApplicable ? transportationAmount : 0;
 
     if (isGstIncluded) {
-      // GST is included in the gross contract total
+      // GST is included in the taxable portion of the gross contract total
       const grossContractTotal = itemsSubtotal + packingAmount + transportationAmount;
+      const taxableGross = itemsSubtotal + taxablePacking + taxableFreight;
       const taxableAmount =
         currentTaxRate > 0
-          ? Math.round(grossContractTotal / (1 + currentTaxRate / 100))
-          : grossContractTotal;
-      const tax = grossContractTotal - taxableAmount;
+          ? Math.round(taxableGross / (1 + currentTaxRate / 100))
+          : taxableGross;
+      const tax = taxableGross - taxableAmount;
       const cgstAmount = gstCategory === 'INTRA_STATE' ? Math.round(tax / 2) : 0;
       const sgstAmount = gstCategory === 'INTRA_STATE' ? tax - cgstAmount : 0;
       const igstAmount = gstCategory === 'INTER_STATE' ? tax : 0;
@@ -883,12 +897,18 @@ export default function CustomerPoTab() {
           const q = searchTerm.toLowerCase();
           const matchPo = po.poNumber?.toLowerCase().includes(q);
           const matchOa = po.orderAcceptanceNumber?.toLowerCase().includes(q);
+          const matchQuotation = (po as any).quotationNumber?.toLowerCase().includes(q);
+          const matchCustomerCode = (
+            (po as any).customerCode || (po as any).customer?.customerCode || ''
+          )
+            .toLowerCase()
+            .includes(q);
           const matchCompany = po.companyName?.toLowerCase().includes(q);
           const matchContact = po.customerName?.toLowerCase().includes(q);
           const matchItem = po.items?.some(
             (i) => i.description?.toLowerCase().includes(q) || i.modelCode?.toLowerCase().includes(q)
           );
-          if (!matchPo && !matchOa && !matchCompany && !matchContact && !matchItem) return false;
+          if (!matchPo && !matchOa && !matchQuotation && !matchCustomerCode && !matchCompany && !matchContact && !matchItem) return false;
         }
 
         // PO Number Filter
@@ -1105,6 +1125,8 @@ export default function CustomerPoTab() {
     setOrderAcceptanceNumber('');
     setOrderAcceptanceDate(today);
     setDeliveryCommitmentDate('');
+    setSelectedQuotationId('');
+    setQuotationNumber('');
     setSelectedCustomerId('');
     setCustomerSearchQuery('');
     setIsCustomerDropdownOpen(false);
@@ -1119,8 +1141,8 @@ export default function CustomerPoTab() {
       {
         id: `item-${Date.now()}-1`,
         slNo: 1,
-        modelCode: 'MHT - 1100',
-        description: 'Coil Winding Machine Model : MHT - 1100',
+        modelCode: '',
+        description: '',
         specifications: '',
         hsnCode: '8479',
         qtyType: 'NUMERIC',
@@ -1174,6 +1196,8 @@ export default function CustomerPoTab() {
     setDeliveryCommitmentDate(
       po.deliveryCommitmentDate ? new Date(po.deliveryCommitmentDate).toISOString().split('T')[0] : ''
     );
+    setSelectedQuotationId(po.quotationId || '');
+    setQuotationNumber((po as any).quotationNumber || '');
 
     let resolvedCustomerId = po.customerId || '';
     if (!resolvedCustomerId && po.companyName) {
@@ -1196,23 +1220,30 @@ export default function CustomerPoTab() {
 
     if (po.items && po.items.length > 0) {
       setLineItems(
-        po.items.map((it, idx) => ({
-          id: it._id || it.id || `edit-item-${idx}`,
-          slNo: it.slNo || idx + 1,
-          itemCode: it.itemCode || `ITEM-${idx + 1}`,
-          modelCode: it.modelCode || '',
-          description: it.description || '',
-          specifications: it.specifications || '',
-          hsnCode: it.hsnCode || '8479',
-          qtyType: (it.qtyType as PoItemQtyType) || 'NUMERIC',
-          quantity: Number(it.quantity ?? 1),
-          qtyLabel: it.qtyLabel || (it.qtyType === 'EXTRA' ? 'Extra' : String(it.quantity ?? 1)),
-          uom: it.uom !== undefined ? it.uom : it.qtyType === 'EXTRA' ? '' : 'No.',
-          unitPrice: Number(it.unitPrice?.amount ?? it.unitPrice ?? 0),
-          taxRate: Number(it.taxRate !== undefined ? it.taxRate : 18),
-          taxAmount: Number(it.taxAmount?.amount ?? it.taxAmount ?? 0),
-          totalAmount: Number(it.totalAmount?.amount ?? it.totalAmount ?? it.lineTotal?.amount ?? it.lineTotal ?? 0)
-        }))
+        po.items.map((it, idx) => {
+          const qtyType = (it.qtyType as PoItemQtyType) || 'NUMERIC';
+          const qty = qtyType === 'EXTRA' ? 0 : Number(it.quantity ?? 1);
+          const uPrice = Number(it.unitPrice?.amount ?? it.unitPrice ?? 0);
+          const baseTotal = qtyType === 'NUMERIC' ? Math.round(qty * uPrice) : 0;
+          const storedTotal = Number(it.totalAmount?.amount ?? it.totalAmount ?? it.lineTotal?.amount ?? it.lineTotal ?? 0);
+          return {
+            id: it._id || it.id || `edit-item-${idx}`,
+            slNo: it.slNo || idx + 1,
+            itemCode: it.itemCode || `ITEM-${idx + 1}`,
+            modelCode: it.modelCode || '',
+            description: it.description || '',
+            specifications: it.specifications || '',
+            hsnCode: it.hsnCode || '8479',
+            qtyType,
+            quantity: qty,
+            qtyLabel: it.qtyLabel || (qtyType === 'EXTRA' ? 'Extra' : String(qty)),
+            uom: it.uom !== undefined ? it.uom : qtyType === 'EXTRA' ? '' : 'No.',
+            unitPrice: uPrice,
+            taxRate: Number(it.taxRate !== undefined ? it.taxRate : 18),
+            taxAmount: Number(it.taxAmount?.amount ?? it.taxAmount ?? 0),
+            totalAmount: qtyType === 'NUMERIC' ? (uPrice > 0 ? baseTotal : storedTotal) : 0
+          };
+        })
       );
     }
 
@@ -1348,7 +1379,7 @@ export default function CustomerPoTab() {
         const unitP = Number(machine.basePriceINR || machine.price || 0);
         const q = item.qtyType === 'NUMERIC' ? Math.max(1, Number(item.quantity) || 1) : 0;
         const baseP = Math.round(q * unitP);
-        const tRate = item.taxRate !== undefined ? item.taxRate : 18;
+        const tRate = Number(taxRate) || 0;
         const tAmt = Math.round((baseP * tRate) / 100);
         const specPoints = (machine.technicalSpecifications || [])
           .map((s, idx) => `${String.fromCharCode(97 + idx)}. ${s.parameter}: ${s.value}`)
@@ -1361,11 +1392,93 @@ export default function CustomerPoTab() {
           specifications: specPoints ? `With:\n${specPoints}` : item.specifications,
           hsnCode: item.hsnCode || '8479',
           unitPrice: unitP,
+          taxRate: tRate,
           taxAmount: tAmt,
-          totalAmount: baseP + tAmt
+          totalAmount: baseP
         };
       })
     );
+  };
+
+  // Select Quotation Reference (links quotation + auto-fills Customer & Line Items)
+  const handleSelectQuotationForPo = (quoteId: string) => {
+    setSelectedQuotationId(quoteId);
+    if (!quoteId) return;
+
+    const q = quotationsList.find((item: any) => (item._id || item.id) === quoteId);
+    if (!q) return;
+
+    setQuotationNumber(q.quoteNumber || '');
+
+    // Auto-fill customer details (matching Customer Master if present)
+    const matchedCust = customerMasterList.find(
+      (c) =>
+        (q.customerId && (c._id === q.customerId || c.id === q.customerId)) ||
+        (q.companyName && c.companyName?.toLowerCase() === String(q.companyName).toLowerCase())
+    );
+    if (matchedCust) {
+      handleSelectCustomerFromMaster(matchedCust._id || matchedCust.id || '');
+    } else {
+      if (q.companyName) setCompanyName(q.companyName);
+      if (q.customerName) setCustomerName(q.customerName);
+      if (q.contactEmail) setContactEmail(q.contactEmail);
+      if (q.contactPhone) setContactPhone(q.contactPhone);
+      if (q.billingAddress) setBillingAddress(q.billingAddress);
+      if (q.gstin) setGstin(q.gstin);
+    }
+
+    // Auto-fill Line Items from Quotation (editable afterward)
+    if (Array.isArray(q.items) && q.items.length > 0) {
+      const mappedItems: PoItemFormState[] = q.items.map((qi: any, idx: number) => {
+        const qty = Number(qi.quantity || 1);
+        const unitP = Number(qi.unitPrice?.amount ?? qi.unitPrice ?? qi.rate ?? 0);
+        const tRate = Number(qi.taxRate ?? q.taxRate ?? 18);
+        const baseP = Math.round(qty * unitP);
+        const tAmt = Math.round((baseP * tRate) / 100);
+        const desc = String(qi.description || qi.modelName || qi.modelCode || '').trim();
+        return {
+          id: `item-${Date.now()}-${idx + 1}`,
+          slNo: idx + 1,
+          itemCode: qi.itemCode || `ITEM-${idx + 1}`,
+          modelCode: String(qi.modelCode || '').trim(),
+          description: desc,
+          specifications: String(qi.specifications || '').trim(),
+          hsnCode: qi.hsnCode || '8479',
+          qtyType: 'NUMERIC',
+          quantity: qty,
+          qtyLabel: String(qty),
+          uom: qi.uom || 'No.',
+          unitPrice: unitP,
+          taxRate: tRate,
+          taxAmount: tAmt,
+          totalAmount: baseP
+        };
+      });
+      setLineItems(mappedItems);
+    } else if (q.machineModel) {
+      const unitP = Number(q.subtotalAmount?.amount ?? q.totalAmount?.amount ?? q.totalAmount ?? 0);
+      const tRate = Number(taxRate) || 0;
+      setLineItems([
+        {
+          id: `item-${Date.now()}-1`,
+          slNo: 1,
+          modelCode: '',
+          description: String(q.machineModel).trim(),
+          specifications: '',
+          hsnCode: '8479',
+          qtyType: 'NUMERIC',
+          quantity: 1,
+          qtyLabel: '1',
+          uom: 'No.',
+          unitPrice: unitP,
+          taxRate: tRate,
+          taxAmount: Math.round((unitP * tRate) / 100),
+          totalAmount: unitP
+        }
+      ]);
+    }
+
+    showToast(`Linked Quotation ${q.quoteNumber} and filled customer & machine details.`, 'success');
   };
 
   const handleLineItemChange = (itemId: string, field: keyof PoItemFormState, val: any) => {
@@ -1373,6 +1486,15 @@ export default function CustomerPoTab() {
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const updated = { ...item, [field]: val };
+
+        // If user manually types a custom machine name/description that no longer matches the old catalog modelCode,
+        // clear stale modelCode so it never overrides the user's entered machine name
+        if (field === 'description' && item.modelCode) {
+          const newDescLower = String(val || '').toLowerCase();
+          if (!newDescLower.includes(item.modelCode.toLowerCase())) {
+            updated.modelCode = '';
+          }
+        }
 
         if (field === 'qtyType') {
           if (val === 'EXTRA') {
@@ -1397,16 +1519,28 @@ export default function CustomerPoTab() {
 
         if (updated.qtyType === 'NUMERIC') {
           const q = field === 'quantity' ? Math.max(1, Number(val) || 1) : Math.max(1, Number(updated.quantity) || 1);
-          const uPrice = field === 'unitPrice' ? Math.max(0, Number(val) || 0) : Math.max(0, Number(updated.unitPrice) || 0);
-          const tRate = field === 'taxRate' ? Math.max(0, Number(val) || 0) : Number(updated.taxRate ?? 18);
-          const baseP = Math.round(q * uPrice);
-          const tAmt = Math.round((baseP * tRate) / 100);
-          updated.quantity = q;
-          updated.qtyLabel = String(q);
-          updated.unitPrice = uPrice;
-          updated.taxRate = tRate;
-          updated.taxAmount = tAmt;
-          updated.totalAmount = field === 'totalAmount' ? Number(val) || 0 : baseP + tAmt;
+          const tRate = field === 'taxRate' ? Math.max(0, Number(val) || 0) : Math.max(0, Number(taxRate) || 0);
+
+          if (field === 'totalAmount') {
+            const newTotal = Math.max(0, Number(val) || 0);
+            const derivedUnitPrice = q > 0 ? Math.round((newTotal / q) * 100) / 100 : 0;
+            updated.quantity = q;
+            updated.qtyLabel = String(q);
+            updated.unitPrice = derivedUnitPrice;
+            updated.taxRate = tRate;
+            updated.taxAmount = Math.round((newTotal * tRate) / 100);
+            updated.totalAmount = newTotal;
+          } else {
+            const uPrice = field === 'unitPrice' ? Math.max(0, Number(val) || 0) : Math.max(0, Number(updated.unitPrice) || 0);
+            const baseP = Math.round(q * uPrice);
+            const tAmt = Math.round((baseP * tRate) / 100);
+            updated.quantity = q;
+            updated.qtyLabel = String(q);
+            updated.unitPrice = uPrice;
+            updated.taxRate = tRate;
+            updated.taxAmount = tAmt;
+            updated.totalAmount = baseP;
+          }
         }
 
         return updated;
@@ -1650,6 +1784,8 @@ export default function CustomerPoTab() {
         deliveryCommitmentDate: deliveryCommitmentDate || undefined,
         status: editingPoId ? undefined : 'RECEIVED',
         customerId: selectedCustomerId,
+        quotationId: selectedQuotationId || undefined,
+        ...(quotationNumber.trim() ? { quotationNumber: quotationNumber.trim().toUpperCase() } : { quotationNumber: '' }),
         companyName: companyName.trim(),
         customerName: (customerName || companyName).trim(),
         contactEmail: contactEmail.trim(),
@@ -1657,22 +1793,29 @@ export default function CustomerPoTab() {
         billingAddress: billingAddress.trim(),
         shippingAddress: (shippingAddress || billingAddress).trim(),
         gstin: gstin.trim().toUpperCase(),
-        items: lineItems.map((it, idx) => ({
-          slNo: idx + 1,
-          itemCode: it.itemCode || `ITEM-${idx + 1}`,
-          modelCode: it.modelCode,
-          description: it.description,
-          specifications: it.specifications,
-          hsnCode: it.hsnCode || '8479',
-          qtyType: it.qtyType,
-          quantity: it.qtyType === 'EXTRA' ? 0 : Number(it.quantity) || 1,
-          qtyLabel: it.qtyType === 'EXTRA' ? 'Extra' : it.qtyType === 'INCLUDED' ? 'Included' : String(it.quantity || 1),
-          uom: it.qtyType === 'EXTRA' ? '' : it.uom || 'No.',
-          unitPrice: Number(it.unitPrice) || 0,
-          taxRate: Number(it.taxRate ?? 18),
-          taxAmount: Number(it.taxAmount) || 0,
-          totalAmount: Number(it.totalAmount) || 0
-        })),
+        items: lineItems.map((it, idx) => {
+          const qty = it.qtyType === 'EXTRA' ? 0 : Number(it.quantity) || 1;
+          const uPrice = it.qtyType === 'NUMERIC' ? Number(it.unitPrice) || 0 : 0;
+          const lineBase = it.qtyType === 'NUMERIC' ? Math.round(qty * uPrice) : 0;
+          const activeTaxRate = Math.max(0, Number(taxRate) || 0);
+          const lineTax = Math.round((lineBase * activeTaxRate) / 100);
+          return {
+            slNo: idx + 1,
+            itemCode: it.itemCode || `ITEM-${idx + 1}`,
+            modelCode: it.modelCode,
+            description: it.description,
+            specifications: it.specifications,
+            hsnCode: it.hsnCode || '8479',
+            qtyType: it.qtyType,
+            quantity: qty,
+            qtyLabel: it.qtyType === 'EXTRA' ? 'Extra' : it.qtyType === 'INCLUDED' ? 'Included' : String(qty),
+            uom: it.qtyType === 'EXTRA' ? '' : it.uom || 'No.',
+            unitPrice: uPrice,
+            taxRate: activeTaxRate,
+            taxAmount: lineTax,
+            totalAmount: lineBase
+          };
+        }),
         currency: 'INR',
         exchangeRate: 1.0,
         isLumpSumTotal,
@@ -2116,6 +2259,13 @@ export default function CustomerPoTab() {
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           PO Date: {formatDateDDMMYYYY(po.poDate)}
                         </div>
+                        {(po as any).quotationNumber && (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-mono text-[10px] font-bold">
+                              Ref: {(po as any).quotationNumber}
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       {/* Order Acceptance No & Date - Opens OA Form */}
@@ -2152,11 +2302,18 @@ export default function CustomerPoTab() {
                         )}
                       </td>
 
-                      {/* Customer (Only Company Name Shown in Table Row) */}
-                      <td className="py-3 px-3 max-w-[200px]">
-                        <span className="font-bold text-slate-900 truncate block" title={po.companyName}>
-                          {po.companyName}
-                        </span>
+                      {/* Customer (Customer Code + Company Name Together) */}
+                      <td className="py-3 px-3 max-w-[240px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {((po as any).customerCode || (po as any).customer?.customerCode) && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                              {(po as any).customerCode || (po as any).customer?.customerCode}
+                            </span>
+                          )}
+                          <span className="font-bold text-slate-900 truncate" title={po.companyName}>
+                            {po.companyName}
+                          </span>
+                        </div>
                       </td>
 
                       {/* Line Items Summary */}
@@ -2368,15 +2525,64 @@ export default function CustomerPoTab() {
               </div>
               <button
                 type="button"
-                onClick={() => setPreviewingCustomerPo(null)}
+                onClick={() => {
+                  setPreviewingCustomerPo(null);
+                  setPreviewDossierTab('overview');
+                }}
                 className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
               >
                 <X size={20} />
               </button>
             </div>
 
+            {/* Button-Type Dossier Sub-Tabs (PO Overview | Finance & Payments) */}
+            <div className="bg-slate-50/80 border-b border-slate-200 px-6 py-2.5 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPreviewDossierTab('overview')}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  previewDossierTab === 'overview'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <FileText size={13} />
+                <span>PO Overview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewDossierTab('finance')}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  previewDossierTab === 'finance'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <IndianRupee size={13} />
+                <span>Finance &amp; Payments</span>
+              </button>
+            </div>
+
             {/* Modal Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {previewDossierTab === 'finance' ? (
+                <CustomerPoFinanceTab
+                  poId={previewingCustomerPo._id || (previewingCustomerPo as any).id}
+                  poNumber={previewingCustomerPo.poNumber}
+                  companyName={previewingCustomerPo.companyName}
+                  customerCode={(previewingCustomerPo as any).customerCode || (previewingCustomerPo as any).customer?.customerCode}
+                  poGrandTotalFallback={
+                    Number(
+                      previewingCustomerPo.totalAmount?.baseAmountINR ??
+                        previewingCustomerPo.totalAmount?.amount ??
+                        previewingCustomerPo.totalAmountINR ??
+                        0
+                    )
+                  }
+                  onShowToast={showToast}
+                />
+              ) : (
+                <>
               {/* Section 1: Customer Master Profile */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
@@ -2386,9 +2592,9 @@ export default function CustomerPoTab() {
                       Customer Profile &amp; Contact Details
                     </h4>
                   </div>
-                  {previewingCustomerPo.customerId && (
-                    <span className="text-[11px] font-mono text-slate-500 font-semibold">
-                      Ref ID: {previewingCustomerPo.customerId}
+                  {((previewingCustomerPo as any).customerCode || (previewingCustomerPo as any).customer?.customerCode) && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 text-[11px] font-mono font-bold">
+                      {(previewingCustomerPo as any).customerCode || (previewingCustomerPo as any).customer?.customerCode}
                     </span>
                   )}
                 </div>
@@ -2396,11 +2602,18 @@ export default function CustomerPoTab() {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                   <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                      Company Name
+                      Customer
                     </span>
-                    <span className="text-sm font-extrabold text-slate-900 block mt-0.5">
-                      {previewingCustomerPo.companyName}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                      {((previewingCustomerPo as any).customerCode || (previewingCustomerPo as any).customer?.customerCode) && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                          {(previewingCustomerPo as any).customerCode || (previewingCustomerPo as any).customer?.customerCode}
+                        </span>
+                      )}
+                      <span className="text-sm font-extrabold text-slate-900">
+                        {previewingCustomerPo.companyName}
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -2561,7 +2774,7 @@ export default function CustomerPoTab() {
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-2">
                                 <span className="font-bold text-slate-900">
-                                  {it.modelCode || it.description}
+                                  {it.description || it.modelCode}
                                 </span>
                                 {isExtra && (
                                   <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
@@ -2790,13 +3003,18 @@ export default function CustomerPoTab() {
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
 
             {/* Modal Footer */}
             <div className="bg-slate-50 border-t border-slate-200 px-6 py-4 flex items-center justify-between shrink-0">
               <button
                 type="button"
-                onClick={() => setPreviewingCustomerPo(null)}
+                onClick={() => {
+                  setPreviewingCustomerPo(null);
+                  setPreviewDossierTab('overview');
+                }}
                 className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
               >
                 Close Dossier
@@ -2958,6 +3176,34 @@ export default function CustomerPoTab() {
                             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/15 focus:border-orange-500 transition-all"
                           />
                         </div>
+                      </div>
+
+                      {/* Quotation Number Reference (Optional — Pick from CRM Quotations or type manually) */}
+                      <div className="pt-2 border-t border-slate-100 space-y-2">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Quotation Reference (Optional)
+                        </label>
+                        <SmartSelect
+                          value={selectedQuotationId}
+                          onChange={(e) => handleSelectQuotationForPo(e.target.value)}
+                          searchPlaceholder="Search CRM quotation #, company, machine..."
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500"
+                        >
+                          <option value="">Link CRM Quotation (Auto-fills details)...</option>
+                          {quotationsList.map((q: any) => (
+                            <option key={q._id || q.id} value={q._id || q.id}>
+                              {q.quoteNumber} — {q.companyName || q.customerName}
+                              {q.machineModel ? ` (${q.machineModel})` : ''}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                        <input
+                          type="text"
+                          value={quotationNumber}
+                          onChange={(e) => setQuotationNumber(e.target.value.toUpperCase())}
+                          placeholder="Or enter manual Quotation Ref (e.g. QT-2026-0012)"
+                          className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-orange-500"
+                        />
                       </div>
                     </div>
                   </div>
@@ -3332,7 +3578,7 @@ export default function CustomerPoTab() {
                             value={lumpSumSubtotal}
                             onChange={(e) => {
                               const sub = Number(e.target.value) || 0;
-                              const tax = Math.round((sub * Number(taxRate || 18)) / 100);
+                              const tax = Math.round((sub * Math.max(0, Number(taxRate ?? 0))) / 100);
                               setLumpSumSubtotal(sub);
                               setLumpSumTax(tax);
                               setLumpSumGrandTotal(sub + tax);
@@ -3981,7 +4227,7 @@ export default function CustomerPoTab() {
                             </td>
                             <td className="py-2 px-3">
                               <span className="font-bold text-slate-900 block">
-                                {it.modelCode || it.description}
+                                {it.description || it.modelCode}
                               </span>
                               {it.specifications && (
                                 <span className="text-[10px] text-slate-500 truncate block max-w-sm">

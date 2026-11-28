@@ -1,11 +1,19 @@
 import * as XLSX from 'xlsx';
 
 /**
- * Single source of truth for Design Masters Excel Templates & Exports
- * Ensures toolbar "Download Sample Template" and Import Modal "Download Template (.xlsx)"
- * always produce the exact same format and column order.
+ * Hardcoded Design & Drawing Component Categories
  */
+export const DESIGN_COMPONENT_CATEGORIES = [
+  'Fabrication & Laser cuts Parts',
+  'Bought Out Parts',
+  'Machining Parts'
+] as const;
 
+export type DesignComponentCategory = (typeof DESIGN_COMPONENT_CATEGORIES)[number];
+
+/**
+ * Single source of truth for Design & Drawing Components Excel Templates & Exports
+ */
 export function downloadFgTemplateExcel() {
   const headers = [
     'Part Number / Item Name *',
@@ -13,7 +21,8 @@ export function downloadFgTemplateExcel() {
     'Classification *',
     'Description',
     'Make / Brand',
-    'Category',
+    'Category *',
+    'Belongs To',
     'UOM',
     'HSN Code'
   ];
@@ -26,7 +35,8 @@ export function downloadFgTemplateExcel() {
       'COMPONENT',
       'Hardened precision flyer shaft for winding unit',
       'In-House / Machine House',
-      'Flyer Components',
+      'Machining Parts',
+      'MHT-2100, MHT-3500',
       'Nos',
       '8479'
     ],
@@ -34,21 +44,23 @@ export function downloadFgTemplateExcel() {
       'RRO420-01-02-00-00',
       'Rev 1.0',
       'SUB_ASSEMBLY',
-      'Complete flyer spindle sub-assembly with bearings',
+      'Heavy-duty laser cut welded main frame',
       'In-House / Machine House',
-      'Spindle Assemblies',
+      'Fabrication & Laser cuts Parts',
+      'MHT-2100',
       'Nos',
       '8479'
     ],
     [
-      'RRO420-01-00-00-00',
+      'SKF-6205-2RS',
       'Rev 1.0',
-      'ASSEMBLY',
-      'Main high-speed coil winding head complete assembly',
-      'Machine House',
-      'Winding Heads',
+      'COMPONENT',
+      'Deep Groove Ball Bearing 6205-2RS',
+      'SKF',
+      'Bought Out Parts',
+      'MHT-2100, Common Spares',
       'Nos',
-      '8479'
+      '8482'
     ]
   ];
 
@@ -59,14 +71,15 @@ export function downloadFgTemplateExcel() {
     { wch: 18 },
     { wch: 45 },
     { wch: 25 },
-    { wch: 24 },
+    { wch: 30 },
+    { wch: 28 },
     { wch: 10 },
     { wch: 12 }
   ];
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'FG_Items_Template');
-  XLSX.writeFile(wb, 'MH_FG_Items_Template.xlsx');
+  XLSX.utils.book_append_sheet(wb, ws, 'Design_Components_Template');
+  XLSX.writeFile(wb, 'MH_Design_Drawing_Components_Template.xlsx');
 }
 
 export function exportFgItemsExcel(items: any[]) {
@@ -78,6 +91,7 @@ export function exportFgItemsExcel(items: any[]) {
     Description: it.description || '',
     'Make / Brand': it.make || '',
     Category: it.categoryName || it.categoryCode || '',
+    'Belongs To': Array.isArray(it.belongsTo) ? it.belongsTo.join(', ') : '',
     UOM: it.uom || 'Nos',
     'HSN Code': it.hsnCode || '',
     Status: it.isActive ? 'Active' : 'Deactivated'
@@ -91,109 +105,14 @@ export function exportFgItemsExcel(items: any[]) {
     { wch: 16 },
     { wch: 42 },
     { wch: 24 },
-    { wch: 24 },
+    { wch: 30 },
+    { wch: 28 },
     { wch: 10 },
     { wch: 12 },
     { wch: 14 }
   ];
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'FG_Items');
-  XLSX.writeFile(wb, `MH_FG_Items_${new Date().toISOString().split('T')[0]}.xlsx`);
-}
-
-export function downloadRmBoTemplateExcel() {
-  const headers = [
-    'Part Number / Item Name *',
-    'Revision',
-    'Description',
-    'Make / Brand',
-    'Category',
-    'UOM',
-    'HSN Code',
-    'Standard Rate (INR)'
-  ];
-
-  const sampleRows = [
-    headers,
-    [
-      'EN8 Bright Round Bar 40mm',
-      'Rev 1.0',
-      'High carbon steel shafting material for winding arbor',
-      'Tata Steel',
-      'Raw Material - Steel',
-      'Kg',
-      '7228',
-      85
-    ],
-    [
-      'Deep Groove Ball Bearing 6205-2RS',
-      'Rev 1.0',
-      'Sealed radial bearing for high-speed flyer guide',
-      'SKF',
-      'Bought Out - Bearings',
-      'Nos',
-      '8482',
-      340
-    ],
-    [
-      'Pneumatic Cylinder DNC-40-100-PPV-A',
-      'Rev 1.0',
-      'Standard double acting pneumatic wire clamp actuator',
-      'Festo',
-      'Bought Out - Pneumatics',
-      'Nos',
-      '8412',
-      4250
-    ]
-  ];
-
-  const ws = XLSX.utils.aoa_to_sheet(sampleRows);
-  ws['!cols'] = [
-    { wch: 35 },
-    { wch: 12 },
-    { wch: 45 },
-    { wch: 20 },
-    { wch: 26 },
-    { wch: 10 },
-    { wch: 12 },
-    { wch: 20 }
-  ];
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'RM_BO_Items_Template');
-  XLSX.writeFile(wb, 'MH_RM_BO_Items_Template.xlsx');
-}
-
-export function exportRmBoItemsExcel(items: any[]) {
-  const exportData = items.map((it: any, idx: number) => ({
-    '#': idx + 1,
-    'Part Number / Item Name': it.name || '',
-    Revision: it.revision || 'Rev 1.0',
-    Description: it.description || '',
-    'Make / Brand': it.make || '',
-    Category: it.categoryName || it.categoryCode || '',
-    UOM: it.uom || 'Nos',
-    'HSN Code': it.hsnCode || '',
-    'Standard Rate (INR)': it.standardRateINR || 0,
-    Status: it.isActive ? 'Active' : 'Deactivated'
-  }));
-
-  const ws = XLSX.utils.json_to_sheet(exportData);
-  ws['!cols'] = [
-    { wch: 6 },
-    { wch: 34 },
-    { wch: 12 },
-    { wch: 42 },
-    { wch: 20 },
-    { wch: 24 },
-    { wch: 10 },
-    { wch: 12 },
-    { wch: 18 },
-    { wch: 14 }
-  ];
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'RM_BO_Items');
-  XLSX.writeFile(wb, `MH_RM_BO_Items_${new Date().toISOString().split('T')[0]}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, 'Design_Components');
+  XLSX.writeFile(wb, `MH_Design_Drawing_Components_${new Date().toISOString().split('T')[0]}.xlsx`);
 }

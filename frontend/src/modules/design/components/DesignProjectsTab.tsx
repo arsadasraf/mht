@@ -46,7 +46,6 @@ import {
   useGetDesignTeamUsersQuery,
   useGetBomsQuery,
   useGetFgItemsQuery,
-  useGetRmItemsQuery,
   useGetDesignMastersQuery,
   useAttachDrawingToProjectMutation,
   useRemoveAttachedDrawingMutation,
@@ -203,7 +202,6 @@ export default function DesignProjectsTab() {
   const { data: designTeamData } = useGetDesignTeamUsersQuery();
   const { data: bomsData, isLoading: isLoadingBoms } = useGetBomsQuery({});
   const { data: fgItemsData, isLoading: isLoadingFg } = useGetFgItemsQuery({});
-  const { data: rmItemsData } = useGetRmItemsQuery({});
   const { data: designMastersData } = useGetDesignMastersQuery({});
 
   // Mutations
@@ -274,32 +272,8 @@ export default function DesignProjectsTab() {
       }
     }
 
-    // 3. RM Item Masters
-    if (rmItemsData?.items) {
-      for (const rm of rmItemsData.items) {
-        const code = String(rm.name || '').trim();
-        if (code && !seenCodes.has(code.toUpperCase())) {
-          seenCodes.add(code.toUpperCase());
-          list.push({
-            id: rm.id,
-            itemCode: code,
-            itemName: rm.description ? `${code} — ${rm.description}` : code,
-            drawingNumber: code,
-            classification: 'COMPONENT',
-            itemType: 'RM',
-            category: rm.categoryName || 'Raw Material',
-            revision: rm.revision || 'Rev 1.0',
-            description: rm.description || '',
-            pdfUrl: rm.pdfUrl,
-            photoUrl: rm.photoUrl,
-            uom: rm.uom || 'Kg'
-          });
-        }
-      }
-    }
-
     return list;
-  }, [fgItemsData, designMastersData, rmItemsData]);
+  }, [fgItemsData, designMastersData]);
 
   // Map BOMs by uppercase projectId
   const bomsMap = useMemo(() => {
@@ -312,10 +286,13 @@ export default function DesignProjectsTab() {
     return map;
   }, [bomsData]);
 
-  // Only users who are active members of the Design Team (isInTeam === true) can be assigned
+  // Prefer active Design Team members (isInTeam === true), falling back cleanly if team roster is empty
   const activeDesignTeamEngineers = useMemo(() => {
-    return designTeamUsers.filter((u: any) => u.isInTeam === true);
-  }, [designTeamUsers]);
+    const inTeam = designTeamUsers.filter((u: any) => u.isInTeam === true);
+    if (inTeam.length > 0) return inTeam;
+    if (designTeamUsers.length > 0) return designTeamUsers;
+    return departmentUsers;
+  }, [designTeamUsers, departmentUsers]);
 
   // Extract design stage details per project, join live BOM data, and calculate urgency
   const designProjects = useMemo(() => {
@@ -384,6 +361,7 @@ export default function DesignProjectsTab() {
           _id: proj.id,
           projectId: proj.projectId,
           workOrderNumber: proj.workOrderNumber || 'WO-PENDING',
+          customerCode: proj.customerCode || '',
           customerName: proj.customerName || 'Customer',
           machineModel: proj.machineModel || 'Precision Winding Machine',
           designMilestoneId: designMilestone?.id || '',
@@ -502,6 +480,7 @@ export default function DesignProjectsTab() {
           p.projectId.toLowerCase().includes(q) ||
           p.workOrderNumber.toLowerCase().includes(q) ||
           p.customerName.toLowerCase().includes(q) ||
+          (p.customerCode || '').toLowerCase().includes(q) ||
           p.machineModel.toLowerCase().includes(q) ||
           p.designStageTitle.toLowerCase().includes(q) ||
           p.primaryDrawingCode.toLowerCase().includes(q) ||
@@ -716,14 +695,28 @@ export default function DesignProjectsTab() {
       return;
     }
 
+    const selectedUser = [...designTeamUsers, ...departmentUsers].find(
+      (u: any) => (u.id || u._id) === assignedUserId
+    );
+    const resolvedAssigneeName = selectedUser
+      ? selectedUser.name || `${selectedUser.firstName || ''} ${selectedUser.lastName || ''}`.trim() || selectedUser.email || ''
+      : '';
+    const targetMilestoneId =
+      activeSelectedProject.designMilestoneId || `auto-design-${activeSelectedProject.projectId}`;
+
     try {
       await addSubStage({
-        id: activeSelectedProject.designMilestoneId,
+        id: targetMilestoneId,
         projectId: activeSelectedProject.projectId,
-        milestoneId: activeSelectedProject.designMilestoneId,
+        milestoneId: targetMilestoneId,
+        departmentModule: 'design',
         subStageCode: subStageCode || `SUB-DES-${Date.now().toString().slice(-4)}`,
+        title: subStageName,
         name: subStageName,
+        assignedToUserId: assignedUserId || null,
         assignedUserId: assignedUserId || null,
+        assignedToUserName: resolvedAssigneeName,
+        assignedToUserEmail: selectedUser?.email || '',
         targetEndDate: targetEndDate || null,
         estimatedHours: Number(estimatedHours) || 16,
         priority
@@ -758,14 +751,43 @@ export default function DesignProjectsTab() {
 
   // Handle Sub-Stage Assignment Update
   const handleUpdateSubStageAssignee = async (subStageId: string, newUserId: string) => {
+    const selectedUser = [...activeDesignTeamEngineers, ...designTeamUsers, ...departmentUsers].find(
+      (u: any) => (u.id || u._id) === newUserId
+    );
+    const resolvedName = selectedUser
+      ? selectedUser.name ||
+        `${selectedUser.firstName || ''} ${selectedUser.lastName || ''}`.trim() ||
+        selectedUser.email ||
+        ''
+      : '';
+
     try {
       await updateSubStage({
         subStageId,
-        assignedUserId: newUserId || null
+        assignedToUserId: newUserId || null,
+        assignedUserId: newUserId || null,
+        assignedToUserName: newUserId ? resolvedName : '',
+        assignedToUserEmail: newUserId ? selectedUser?.email || '' : ''
       }).unwrap();
-      showToast('Engineer assignment updated.');
+      showToast(newUserId ? `Assigned to ${resolvedName || 'team member'}.` : 'Engineer unassigned.');
     } catch (err: any) {
       showToast(err?.data?.message || 'Could not update engineer.');
+    }
+  };
+
+  // Handle Sub-Stage Priority Update
+  const handleUpdateSubStagePriority = async (
+    subStageId: string,
+    newPriority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
+  ) => {
+    try {
+      await updateSubStage({
+        subStageId,
+        priority: newPriority
+      }).unwrap();
+      showToast(`Priority updated to ${newPriority}.`);
+    } catch (err: any) {
+      showToast(err?.data?.message || 'Could not update priority.');
     }
   };
 
@@ -967,7 +989,16 @@ export default function DesignProjectsTab() {
                         />
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 font-bold text-slate-900">{p.customerName}</td>
+                    <td className="py-3.5 px-4 font-bold text-slate-900">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {p.customerCode && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                            {p.customerCode}
+                          </span>
+                        )}
+                        <span>{p.customerName}</span>
+                      </div>
+                    </td>
                     <td className="py-3.5 px-4 text-slate-700 font-medium">{p.machineModel}</td>
                     <td className="py-3.5 px-4 font-bold text-slate-900">
                       <div>{p.designStageTitle}</div>
@@ -1108,7 +1139,7 @@ export default function DesignProjectsTab() {
                     </span>
                   </h3>
                   <div className="text-xs text-slate-500 font-medium">
-                    {activeDrawingProject.customerName} • {activeDrawingProject.machineModel}
+                    {activeDrawingProject.customerCode ? `${activeDrawingProject.customerCode} — ` : ''}{activeDrawingProject.customerName} • {activeDrawingProject.machineModel}
                   </div>
                 </div>
               </div>
@@ -1499,7 +1530,7 @@ export default function DesignProjectsTab() {
                     </span>
                   </h3>
                   <div className="text-[11px] text-slate-500 font-medium">
-                    {activeSelectedProject.customerName} • {activeSelectedProject.machineModel}
+                    {activeSelectedProject.customerCode ? `${activeSelectedProject.customerCode} — ` : ''}{activeSelectedProject.customerName} • {activeSelectedProject.machineModel}
                   </div>
                 </div>
               </div>
@@ -1641,7 +1672,7 @@ export default function DesignProjectsTab() {
                       />
                     </div>
 
-                    {/* Assigned Engineer (Restricted to Design Team members only) */}
+                    {/* Assigned Engineer */}
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">
                         Assigned Design Engineer
@@ -1652,11 +1683,16 @@ export default function DesignProjectsTab() {
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-900 outline-none focus:border-orange-500"
                       >
                         <option value="">-- Unassigned --</option>
-                        {activeDesignTeamEngineers.map((u: any) => (
-                          <option key={u.id} value={u.id}>
-                            {u.firstName} {u.lastName} ({u.email})
-                          </option>
-                        ))}
+                        {activeDesignTeamEngineers.map((u: any) => {
+                          const uid = u.id || u._id;
+                          const fullName =
+                            u.name || `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email;
+                          return (
+                            <option key={uid} value={uid}>
+                              {fullName} {u.email ? `(${u.email})` : ''}
+                            </option>
+                          );
+                        })}
                       </SmartSelect>
                     </div>
 
@@ -1670,6 +1706,40 @@ export default function DesignProjectsTab() {
                         value={targetEndDate}
                         onChange={(e) => setTargetEndDate(e.target.value)}
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-900 outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    {/* Priority */}
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Priority
+                      </label>
+                      <SmartSelect
+                        value={priority}
+                        onChange={(e) =>
+                          setPriority(e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL')
+                        }
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs font-semibold text-slate-900 outline-none focus:border-orange-500"
+                      >
+                        <option value="LOW">Low</option>
+                        <option value="MEDIUM">Medium</option>
+                        <option value="HIGH">High</option>
+                        <option value="CRITICAL">Critical</option>
+                      </SmartSelect>
+                    </div>
+
+                    {/* Estimated Hours */}
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Estimated Hours
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={estimatedHours}
+                        onChange={(e) => setEstimatedHours(e.target.value)}
+                        placeholder="16"
+                        className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono font-semibold text-slate-900 outline-none focus:border-orange-500"
                       />
                     </div>
                   </div>
@@ -1732,7 +1802,7 @@ export default function DesignProjectsTab() {
                                   isDone ? 'line-through text-slate-400' : 'text-slate-900'
                                 }`}
                               >
-                                {sub.name || sub.subStageName}
+                                {sub.title || sub.name || sub.subStageName}
                               </span>
                               {sub.subStageCode && (
                                 <span className="text-[10px] font-mono text-slate-400">
@@ -1740,7 +1810,7 @@ export default function DesignProjectsTab() {
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                            <div className="flex items-center gap-3 text-[11px] text-slate-500 mt-0.5">
                               {sub.targetEndDate && (
                                 <span className="flex items-center gap-1">
                                   <Clock size={11} className="text-slate-400" />
@@ -1754,10 +1824,14 @@ export default function DesignProjectsTab() {
                               )}
                               {sub.priority && (
                                 <span
-                                  className={`text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded ${
-                                    sub.priority === 'CRITICAL' || sub.priority === 'HIGH'
-                                      ? 'bg-red-50 text-red-700'
-                                      : 'bg-slate-100 text-slate-600'
+                                  className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md border ${
+                                    sub.priority === 'CRITICAL'
+                                      ? 'bg-red-50 text-red-700 border-red-200'
+                                      : sub.priority === 'HIGH'
+                                      ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                      : sub.priority === 'MEDIUM'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
                                   }`}
                                 >
                                   {sub.priority}
@@ -1767,21 +1841,42 @@ export default function DesignProjectsTab() {
                           </div>
                         </div>
 
-                        {/* Engineer Assignment & Actions */}
-                        <div className="flex items-center gap-2.5 self-end sm:self-auto">
+                        {/* Priority, Engineer Assignment & Actions */}
+                        <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto">
+                          <SmartSelect
+                            value={sub.priority || 'MEDIUM'}
+                            onChange={(e) =>
+                              handleUpdateSubStagePriority(
+                                sub.id,
+                                e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
+                              )
+                            }
+                            className="px-2 py-1 bg-slate-50 hover:bg-white rounded-lg border border-slate-200 text-[11px] font-bold text-slate-700 outline-none"
+                          >
+                            <option value="LOW">Low</option>
+                            <option value="MEDIUM">Medium</option>
+                            <option value="HIGH">High</option>
+                            <option value="CRITICAL">Critical</option>
+                          </SmartSelect>
+
                           <div className="flex items-center gap-1.5">
                             <Users size={13} className="text-slate-400" />
                             <SmartSelect
-                              value={sub.assignedUserId || ''}
+                              value={sub.assignedToUserId || sub.assignedUserId || ''}
                               onChange={(e) => handleUpdateSubStageAssignee(sub.id, e.target.value)}
                               className="px-2 py-1 bg-slate-50 hover:bg-white rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-700 outline-none"
                             >
                               <option value="">Unassigned</option>
-                              {activeDesignTeamEngineers.map((u: any) => (
-                                <option key={u.id} value={u.id}>
-                                  {u.firstName} {u.lastName}
-                                </option>
-                              ))}
+                              {activeDesignTeamEngineers.map((u: any) => {
+                                const uid = u.id || u._id;
+                                const fullName =
+                                  u.name || `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email;
+                                return (
+                                  <option key={uid} value={uid}>
+                                    {fullName}
+                                  </option>
+                                );
+                              })}
                             </SmartSelect>
                           </div>
 
@@ -1850,7 +1945,7 @@ export default function DesignProjectsTab() {
                     />
                   </div>
                   <div className="text-xs text-slate-500 font-medium">
-                    {activePreviewProject.customerName} • {activePreviewProject.machineModel}
+                    {activePreviewProject.customerCode ? `${activePreviewProject.customerCode} — ` : ''}{activePreviewProject.customerName} • {activePreviewProject.machineModel}
                   </div>
                 </div>
               </div>
@@ -2059,25 +2154,45 @@ export default function DesignProjectsTab() {
                               const isDone = ss.status === 'COMPLETED';
                               const inProg = ss.status === 'IN_PROGRESS';
                               const isRev = ss.status === 'REVIEW' || ss.status === 'UNDER_REVIEW';
+                              const assigneeName = ss.assignedToUserName || ss.assignedToName || '';
+                              const assigneeEmail = ss.assignedToUserEmail || ss.assignedToEmail || '';
+                              const dueDateVal = ss.targetEndDate || ss.targetDate;
                               return (
                                 <tr key={ss.id || sIdx} className="hover:bg-slate-50/70 transition-colors">
                                   <td className="py-2.5 px-3 font-mono font-bold text-slate-400">#{sIdx + 1}</td>
                                   <td className="py-2.5 px-3">
-                                    <div className="font-bold text-slate-900">{ss.title}</div>
-                                    <div className="text-[10px] font-mono text-slate-400">
-                                      {ss.stageCode || ss.code || 'SUB-STAGE'}
+                                    <div className="font-bold text-slate-900">{ss.title || ss.name || ss.subStageName}</div>
+                                    <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                      <span className="text-[10px] font-mono text-slate-400">
+                                        {ss.subStageCode || ss.stageCode || ss.code || 'SUB-STAGE'}
+                                      </span>
+                                      {ss.priority && (
+                                        <span
+                                          className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded border ${
+                                            ss.priority === 'CRITICAL'
+                                              ? 'bg-red-50 text-red-700 border-red-200'
+                                              : ss.priority === 'HIGH'
+                                              ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                              : ss.priority === 'MEDIUM'
+                                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                                          }`}
+                                        >
+                                          {ss.priority}
+                                        </span>
+                                      )}
                                     </div>
                                   </td>
                                   <td className="py-2.5 px-3">
-                                    {ss.assignedToName ? (
+                                    {assigneeName ? (
                                       <div className="flex items-center gap-1.5">
                                         <span className="w-6 h-6 rounded-full bg-orange-100 text-orange-700 font-bold text-[10px] flex items-center justify-center shrink-0">
-                                          {ss.assignedToName.charAt(0).toUpperCase()}
+                                          {assigneeName.charAt(0).toUpperCase()}
                                         </span>
                                         <div>
-                                          <div className="font-bold text-slate-800">{ss.assignedToName}</div>
-                                          {ss.assignedToEmail && (
-                                            <div className="text-[10px] text-slate-400 line-clamp-1">{ss.assignedToEmail}</div>
+                                          <div className="font-bold text-slate-800">{assigneeName}</div>
+                                          {assigneeEmail && (
+                                            <div className="text-[10px] text-slate-400 line-clamp-1">{assigneeEmail}</div>
                                           )}
                                         </div>
                                       </div>
@@ -2086,8 +2201,8 @@ export default function DesignProjectsTab() {
                                     )}
                                   </td>
                                   <td className="py-2.5 px-3 font-mono text-slate-700">
-                                    {ss.targetDate
-                                      ? new Date(ss.targetDate).toLocaleDateString('en-IN', {
+                                    {dueDateVal
+                                      ? new Date(dueDateVal).toLocaleDateString('en-IN', {
                                           day: '2-digit',
                                           month: 'short',
                                           year: 'numeric'
@@ -2470,7 +2585,14 @@ export default function DesignProjectsTab() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                       <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                         <div className="text-[10px] font-bold text-slate-400 uppercase">Customer Name</div>
-                        <div className="font-bold text-slate-900 mt-0.5">{activePreviewProject.customerName}</div>
+                        <div className="font-bold text-slate-900 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                          {activePreviewProject.customerCode && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono text-[10px] font-bold shrink-0">
+                              {activePreviewProject.customerCode}
+                            </span>
+                          )}
+                          <span>{activePreviewProject.customerName}</span>
+                        </div>
                       </div>
                       <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                         <div className="text-[10px] font-bold text-slate-400 uppercase">Customer PO Number</div>

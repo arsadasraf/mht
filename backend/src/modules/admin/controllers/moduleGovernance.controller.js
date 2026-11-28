@@ -82,6 +82,7 @@ export const MODULE_DEFAULTS = {
     timePolicy: {
       customerQuote: { editHours: 12, deleteHours: 6, label: 'Customer Quotation', category: 'Sales Proposals & Costings' },
       customerPo: { editHours: 24, deleteHours: 12, label: 'Customer Purchase Order', category: 'Sales & Incoming Orders' },
+      poPaymentTransaction: { editHours: 24, deleteHours: 12, label: 'Customer PO Payment / Advance', category: 'Finance & Payment Receipts' },
       orderAcceptance: { editHours: 24, deleteHours: 12, label: 'Order Acceptance (OA)', category: 'Confirmed Sales Commitments' },
       leadRecord: { editHours: 48, deleteHours: 24, label: 'Enquiry / Lead Record', category: 'Pipeline & Opportunities' }
     },

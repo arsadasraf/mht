@@ -15,7 +15,7 @@ export const purchaseApi = apiSlice.injectEndpoints({
         method: 'POST',
         body
       }),
-      invalidatesTags: ['PurchaseOrder', 'Inventory']
+      invalidatesTags: ['PurchaseOrder', 'Inventory', 'Quotation']
     }),
     calculateNetDemand: builder.query({
       query: (projectId) => `/purchase/orders/demand/${projectId}`,
@@ -122,11 +122,48 @@ export const purchaseApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['PurchaseOrder']
     }),
+    updateRfq: builder.mutation({
+      query: ({ id, ...body }) => ({
+        url: `/purchase/rfq/${id}`,
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: ['PurchaseOrder']
+    }),
+    deleteRfq: builder.mutation({
+      query: (id) => ({
+        url: `/purchase/rfq/${id}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: ['PurchaseOrder']
+    }),
     createQuotation: builder.mutation({
       query: (body) => ({
         url: '/purchase/quotations',
         method: 'POST',
         body
+      }),
+      invalidatesTags: ['PurchaseOrder', 'Quotation']
+    }),
+    updateQuotation: builder.mutation({
+      query: ({ id, ...body }) => ({
+        url: `/purchase/quotations/${id}`,
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: ['PurchaseOrder', 'Quotation']
+    }),
+    awardL1Quotation: builder.mutation({
+      query: (id) => ({
+        url: `/purchase/quotations/${id}/award-l1`,
+        method: 'PATCH'
+      }),
+      invalidatesTags: ['PurchaseOrder', 'Quotation']
+    }),
+    deleteQuotation: builder.mutation({
+      query: (id) => ({
+        url: `/purchase/quotations/${id}`,
+        method: 'DELETE'
       }),
       invalidatesTags: ['PurchaseOrder', 'Quotation']
     }),
@@ -231,6 +268,11 @@ export const {
   useGetQuotationsQuery,
   useGetBillsQuery,
   useCreateRfqMutation,
+  useUpdateRfqMutation,
+  useDeleteRfqMutation,
   useCreateQuotationMutation,
+  useUpdateQuotationMutation,
+  useAwardL1QuotationMutation,
+  useDeleteQuotationMutation,
   useCreateBillMutation
 } = purchaseApi;

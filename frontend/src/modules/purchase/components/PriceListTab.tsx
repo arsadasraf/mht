@@ -31,7 +31,7 @@ import {
   useDeleteVendorPriceAgreementMutation,
   useUpdatePurchaseItemMakeMutation
 } from '../api/purchaseApi';
-import { useGetRmItemsQuery, useGetFgItemsQuery } from '../../design/api/designApi';
+import { useGetFgItemsQuery } from '../../design/api/designApi';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
@@ -45,18 +45,13 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
   const dispatch = useAppDispatch();
   const pathname = usePathname();
 
-  const activeSubTab: 'rm-bo' | 'fg' =
-    initialSubTab || (pathname?.includes('/price-list/fg') ? 'fg' : 'rm-bo');
+  const activeSubTab = 'fg' as 'rm-bo' | 'fg';
 
   // Queries
   const { data: vendorData, isLoading: isLoadingVendors } = useGetVendorsQuery({ includeInactive: true });
   const { data: agreementsData, isLoading: isLoadingAgreements } = useGetPriceAgreementsQuery({});
-  const { data: rmData, isLoading: isLoadingRm } = useGetRmItemsQuery(undefined, {
-    skip: activeSubTab !== 'rm-bo'
-  });
-  const { data: fgData, isLoading: isLoadingFg } = useGetFgItemsQuery(undefined, {
-    skip: activeSubTab !== 'fg'
-  });
+  const isLoadingRm = false;
+  const { data: fgData, isLoading: isLoadingFg } = useGetFgItemsQuery(undefined);
 
   // Mutations
   const [createPriceAgreement, { isLoading: isCreating }] = useCreateVendorPriceAgreementMutation();
@@ -97,7 +92,7 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
 
   const vendors = vendorData?.vendors || [];
   const agreements = agreementsData?.priceAgreements || [];
-  const rmItems = rmData?.items || [];
+  const rmItems: any[] = [];
   const fgItems = fgData?.items || [];
 
   // Dedicated In-Line Search Bar State
@@ -629,8 +624,8 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
         price: existingAgr?.unitPrice
           ? String(existingAgr.unitPrice)
           : found.standardRateINR
-          ? String(found.standardRateINR)
-          : prev.price,
+            ? String(found.standardRateINR)
+            : prev.price,
         taxRatePercent: existingAgr?.taxRatePercent || prev.taxRatePercent,
         vendorCode: existingAgr?.vendorCode || prev.vendorCode,
         vendorName: existingAgr?.vendorName || prev.vendorName,
@@ -691,7 +686,7 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
           itemCode: formData.itemCode || formData.itemName,
           itemName: formData.itemName || formData.itemCode,
           make: nextMake
-        }).unwrap().catch(() => {});
+        }).unwrap().catch(() => { });
       }
 
       dispatch(
@@ -743,43 +738,12 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
       <div className="bg-white rounded-2xl border border-slate-200 p-2 shadow-xs flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Link
-            href="/purchase/price-list/rm-bo"
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              activeSubTab === 'rm-bo'
-                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            <Boxes className="w-4 h-4" />
-            <span>RM & BO Items</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                activeSubTab === 'rm-bo'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-slate-200 text-slate-700'
-              }`}
-            >
-              {mergedRmRows.length}
-            </span>
-          </Link>
-
-          <Link
             href="/purchase/price-list/fg"
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              activeSubTab === 'fg'
-                ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-orange-500 text-white shadow-xs shadow-orange-500/20"
           >
             <Layers className="w-4 h-4" />
-            <span>Design Drawing</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                activeSubTab === 'fg'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-slate-200 text-slate-700'
-              }`}
-            >
+            <span>Design &amp; Drawing Components</span>
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-white/20 text-white">
               {mergedFgRows.length}
             </span>
           </Link>
@@ -817,14 +781,14 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
         <div className="flex items-center gap-2 justify-end">
           {((activeSubTab === 'rm-bo' && hasActiveRmFilters) ||
             (activeSubTab === 'fg' && hasActiveFgFilters)) && (
-            <button
-              onClick={handleResetFilters}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Filters</span>
-            </button>
-          )}
+              <button
+                onClick={handleResetFilters}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Filters</span>
+              </button>
+            )}
 
           <button
             onClick={() => handleOpenEditModal()}
@@ -1073,11 +1037,10 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
                             <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500 shrink-0" />
                           )}
                           <span
-                            className={`truncate max-w-[180px] font-medium ${
-                              row.vendorName === 'Unassigned'
-                                ? 'text-slate-400 italic'
-                                : 'text-slate-800'
-                            }`}
+                            className={`truncate max-w-[180px] font-medium ${row.vendorName === 'Unassigned'
+                              ? 'text-slate-400 italic'
+                              : 'text-slate-800'
+                              }`}
                           >
                             {row.vendorName}
                           </span>
@@ -1086,13 +1049,12 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
 
                       <td className="py-3 px-3">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${
-                            row.status === 'Active Agreement'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : row.status === 'Base Rate Only'
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${row.status === 'Active Agreement'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : row.status === 'Base Rate Only'
                               ? 'bg-amber-50 text-amber-700 border border-amber-200'
                               : 'bg-slate-100 text-slate-500'
-                          }`}
+                            }`}
                         >
                           {row.status === 'Active Agreement' && <Check className="w-2.5 h-2.5" />}
                           {row.status}
@@ -1392,11 +1354,10 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
                             <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500 shrink-0" />
                           )}
                           <span
-                            className={`truncate max-w-[180px] font-medium ${
-                              row.vendorName === 'Unassigned'
-                                ? 'text-slate-400 italic'
-                                : 'text-slate-800'
-                            }`}
+                            className={`truncate max-w-[180px] font-medium ${row.vendorName === 'Unassigned'
+                              ? 'text-slate-400 italic'
+                              : 'text-slate-800'
+                              }`}
                           >
                             {row.vendorName}
                           </span>
@@ -1405,13 +1366,12 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
 
                       <td className="py-3 px-3">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${
-                            row.status === 'Active Agreement'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : row.status === 'Base Rate Only'
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${row.status === 'Active Agreement'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : row.status === 'Base Rate Only'
                               ? 'bg-amber-50 text-amber-700 border border-amber-200'
                               : 'bg-slate-100 text-slate-500'
-                          }`}
+                            }`}
                         >
                           {row.status === 'Active Agreement' && <Check className="w-2.5 h-2.5" />}
                           {row.status}
@@ -1487,11 +1447,10 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
                   <button
                     type="button"
                     onClick={() => handleModalTypeChange('RM_BO')}
-                    className={`flex items-center justify-center gap-2 py-2 px-4 rounded-xl text-xs font-bold transition-all ${
-                      formData.itemType === 'RM_BO'
-                        ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                    }`}
+                    className={`flex items-center justify-center gap-2 py-2 px-4 rounded-xl text-xs font-bold transition-all ${formData.itemType === 'RM_BO'
+                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      }`}
                   >
                     <Boxes className="w-4 h-4" />
                     <span>RM & BO Items</span>
@@ -1500,11 +1459,10 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
                   <button
                     type="button"
                     onClick={() => handleModalTypeChange('FG')}
-                    className={`flex items-center justify-center gap-2 py-2 px-4 rounded-xl text-xs font-bold transition-all ${
-                      formData.itemType === 'FG'
-                        ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                    }`}
+                    className={`flex items-center justify-center gap-2 py-2 px-4 rounded-xl text-xs font-bold transition-all ${formData.itemType === 'FG'
+                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      }`}
                   >
                     <Layers className="w-4 h-4" />
                     <span>Design Drawing</span>
@@ -1898,11 +1856,10 @@ export default function PriceListTab({ initialSubTab }: PriceListTabProps) {
                     <div className="flex justify-between py-1">
                       <span className="text-slate-500">Rate Status:</span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          previewItem.status === 'Active Agreement'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${previewItem.status === 'Active Agreement'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                          }`}
                       >
                         {previewItem.status}
                       </span>

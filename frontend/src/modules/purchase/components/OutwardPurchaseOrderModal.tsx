@@ -22,7 +22,7 @@ import {
   useGetVendorsQuery
 } from '../api/purchaseApi';
 import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
-import { useGetRmItemsQuery, useGetFgItemsQuery } from '../../design/api/designApi';
+import { useGetFgItemsQuery } from '../../design/api/designApi';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import SmartSelect from '../../../components/ui/SmartSelect';
@@ -48,6 +48,12 @@ export interface OutwardPurchaseOrderModalProps {
   initialProjectId?: string;
   initialVendorId?: string;
   initialVendorName?: string;
+  initialQuotationId?: string;
+  initialQuotationNumber?: string;
+  initialFreight?: number;
+  initialGstPercent?: number;
+  initialPaymentTerms?: string;
+  initialNotes?: string;
   initialItems?: Array<{
     itemCode?: string;
     itemName?: string;
@@ -77,6 +83,12 @@ export default function OutwardPurchaseOrderModal({
   initialProjectId = '',
   initialVendorId = '',
   initialVendorName = '',
+  initialQuotationId = '',
+  initialQuotationNumber = '',
+  initialFreight,
+  initialGstPercent,
+  initialPaymentTerms,
+  initialNotes,
   initialItems = [],
   existingPos = [],
   onPoCreated
@@ -87,8 +99,7 @@ export default function OutwardPurchaseOrderModal({
   // Queries
   const { data: vendorData } = useGetVendorsQuery({});
   const { data: projectsData } = useGetProjectsQuery({});
-  const { data: rmData } = useGetRmItemsQuery({});
-  const { data: boData } = useGetFgItemsQuery({ classification: 'BOUGHT_OUT' });
+  const { data: boData } = useGetFgItemsQuery({});
 
   const [createPurchaseOrder, { isLoading: isCreating }] = useCreatePurchaseOrderMutation();
   const [updatePurchaseOrder, { isLoading: isUpdating }] = useUpdatePurchaseOrderMutation();
@@ -96,7 +107,7 @@ export default function OutwardPurchaseOrderModal({
 
   const vendors = useMemo(() => vendorData?.vendors || [], [vendorData]);
   const projects = useMemo(() => projectsData?.projects || [], [projectsData]);
-  const rmItems = useMemo(() => rmData?.items || [], [rmData]);
+  const rmItems: any[] = [];
   const boItems = useMemo(() => boData?.items || [], [boData]);
 
   // Master Prefix Policy
@@ -218,12 +229,23 @@ export default function OutwardPurchaseOrderModal({
     setPoNumber(nextCandidate);
   }, [isOpen, poPrefix, existingPos, editingPo]);
 
-  // Pre-seed Form when opened from attached BOM
+  // Pre-seed Form when opened from attached BOM or Inward Quotation
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || editingPo) return;
 
     if (initialProjectId) setSelectedProjectId(initialProjectId);
-    if (initialVendorId) setSelectedVendorId(initialVendorId);
+    if (initialVendorId) {
+      setSelectedVendorId(initialVendorId);
+    } else if (initialVendorName && vendors.length > 0) {
+      const matchedV = vendors.find(
+        (v: any) => String(v.name || '').trim().toLowerCase() === initialVendorName.trim().toLowerCase()
+      );
+      if (matchedV?.id) setSelectedVendorId(matchedV.id);
+    }
+    if (initialFreight !== undefined) setFreightCharges(initialFreight);
+    if (initialGstPercent !== undefined) setGstRate(initialGstPercent);
+    if (initialPaymentTerms) setPaymentTerms(initialPaymentTerms);
+    if (initialNotes !== undefined) setRemarks(initialNotes);
 
     if (initialItems && initialItems.length > 0) {
       const seeded = initialItems.map((item, idx) => {
@@ -510,6 +532,8 @@ export default function OutwardPurchaseOrderModal({
         deliveryPlant,
         deliverySchedule,
         notes: remarks,
+        quotationId: initialQuotationId || undefined,
+        quotationNumber: initialQuotationNumber || undefined,
         currency: 'INR',
         exchangeRate: 1.0,
         items: validItems.map((item) => ({

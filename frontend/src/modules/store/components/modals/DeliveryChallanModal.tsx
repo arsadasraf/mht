@@ -653,9 +653,9 @@ export default function DeliveryChallanModal({
                       ))
                     : customers.map((c: any) => (
                         <option key={c.id || c._id} value={c.id || c._id}>
-                          {c.customerCode ? `[${c.customerCode}] ` : ''}
+                          {c.customerCode ? `${c.customerCode} — ` : ''}
                           {c.companyName || c.name}
-                          {c.city ? ` • ${c.city}` : ''}
+                          {c.billingAddress?.city || c.city ? ` • ${c.billingAddress?.city || c.city}` : ''}
                         </option>
                       ))}
                 </SmartSelect>

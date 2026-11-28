@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Kanban,
   Search,
@@ -57,12 +58,20 @@ interface DispatchSubStageItem {
 
 export default function DispatchKanbanTab() {
   const dispatch = useAppDispatch();
+  const searchParams = useSearchParams();
+  const urlProjectId = searchParams?.get('projectId') || '';
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(urlProjectId || 'ALL');
   const [selectedInspectorId, setSelectedInspectorId] = useState<string>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
+
+  useEffect(() => {
+    if (urlProjectId) {
+      setSelectedProjectId(urlProjectId);
+    }
+  }, [urlProjectId]);
 
   // Modals & Drawers
   const [activeItem, setActiveItem] = useState<DispatchSubStageItem | null>(null);
@@ -165,7 +174,13 @@ export default function DispatchKanbanTab() {
           return false;
         }
       }
-      if (selectedProjectId !== 'ALL' && item.projectId !== selectedProjectId) return false;
+      if (
+        selectedProjectId !== 'ALL' &&
+        item.projectId !== selectedProjectId &&
+        item.workOrderNumber !== selectedProjectId
+      ) {
+        return false;
+      }
       if (selectedInspectorId !== 'ALL' && item.assignedToUserId !== selectedInspectorId) return false;
       if (priorityFilter !== 'ALL' && item.priority !== priorityFilter) return false;
       return true;
@@ -326,10 +341,51 @@ export default function DispatchKanbanTab() {
   return (
     <div className="space-y-4">
       {/* Kanban Filters & Search Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+          {/* Work Order Searchable Select — spacious & truncated */}
+          <div className="w-full sm:w-80 lg:w-96 min-w-0 shrink-0">
+            <SearchableSelect
+              label="Work Order"
+              options={projectOptions}
+              value={selectedProjectId}
+              onChange={setSelectedProjectId}
+              placeholder="Filter Work Order"
+              allOptionLabel="All Work Orders"
+              className="w-full"
+            />
+          </div>
+
+          {/* Inspector Searchable Select */}
+          <div className="w-full sm:w-56 min-w-0 shrink-0">
+            <SearchableSelect
+              label="Inspector"
+              options={inspectorOptions}
+              value={selectedInspectorId}
+              onChange={setSelectedInspectorId}
+              placeholder="Filter Inspector"
+              allOptionLabel="All Inspectors"
+              className="w-full"
+            />
+          </div>
+
+          {/* Priority Filter */}
+          <div className="w-full sm:w-44 shrink-0">
+            <SmartSelect
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value)}
+              className="w-full"
+            >
+              <option value="ALL">All Priorities</option>
+              <option value="CRITICAL">Critical</option>
+              <option value="HIGH">High</option>
+              <option value="MEDIUM">Medium</option>
+              <option value="LOW">Low</option>
+            </SmartSelect>
+          </div>
+
           {/* Keyword Search */}
-          <div className="relative min-w-[200px] flex-1 max-w-xs">
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -340,50 +396,14 @@ export default function DispatchKanbanTab() {
             />
             {searchTerm && (
               <button
+                type="button"
                 onClick={() => setSearchTerm('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-
-          {/* Work Order Searchable Select */}
-          <div className="min-w-[170px]">
-            <SearchableSelect
-              label="Work Order"
-              options={projectOptions}
-              value={selectedProjectId}
-              onChange={setSelectedProjectId}
-              placeholder="Filter Work Order"
-              allOptionLabel="All Work Orders"
-            />
-          </div>
-
-          {/* Inspector Searchable Select */}
-          <div className="min-w-[170px]">
-            <SearchableSelect
-              label="Inspector"
-              options={inspectorOptions}
-              value={selectedInspectorId}
-              onChange={setSelectedInspectorId}
-              placeholder="Filter Inspector"
-              allOptionLabel="All Inspectors"
-            />
-          </div>
-
-          {/* Priority Pill Filter */}
-          <SmartSelect
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value)}
-            className="px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:border-orange-500"
-          >
-            <option value="ALL">All Priorities</option>
-            <option value="CRITICAL">Critical</option>
-            <option value="HIGH">High</option>
-            <option value="MEDIUM">Medium</option>
-            <option value="LOW">Low</option>
-          </SmartSelect>
         </div>
 
         {hasActiveFilters && (

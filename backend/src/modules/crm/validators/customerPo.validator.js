@@ -85,6 +85,7 @@ export const createCustomerPoSchema = z.object({
 
     customerId: z.string().optional().nullable(),
     quotationId: z.string().optional().nullable(),
+    quotationNumber: z.string().trim().optional().default(''),
     leadId: z.string().optional().nullable(),
 
     companyName: z.string().trim().min(1, 'Customer / Company Name is required'),

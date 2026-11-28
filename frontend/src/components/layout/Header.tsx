@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
@@ -28,8 +28,9 @@ import {
   toggleMobileDrawer,
   toggleSidebarCollapse
 } from '../../store/uiSlice';
-import { clearCredentials } from '../../store/authSlice';
 import { getModuleBySlug } from '../../config/modules.config';
+import { performLogout } from '../../utils/authSession';
+import ConfirmModal from '../ui/ConfirmModal';
 
 const ICON_MAP: Record<string, LucideIcon> = {
   Briefcase,
@@ -64,19 +65,17 @@ export default function Header({ currentModule }: HeaderProps) {
 
   const ModuleIcon = (moduleData && ICON_MAP[moduleData.icon]) || Cpu;
 
-  const handleLogout = async () => {
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  const handleConfirmLogout = async () => {
+    setIsLoggingOut(true);
     try {
-      await fetch('/api/v1/admin/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore
+      await performLogout(dispatch, router);
+    } finally {
+      setIsLoggingOut(false);
+      setIsLogoutConfirmOpen(false);
     }
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('mht_access_token');
-      localStorage.removeItem('mht_refresh_token');
-      localStorage.removeItem('mht_user');
-    }
-    dispatch(clearCredentials());
-    router.push('/login');
   };
 
   return (
@@ -168,7 +167,8 @@ export default function Header({ currentModule }: HeaderProps) {
         </div>
 
         <button
-          onClick={handleLogout}
+          type="button"
+          onClick={() => setIsLogoutConfirmOpen(true)}
           title="Sign Out"
           className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
           aria-label="Sign Out"
@@ -176,6 +176,19 @@ export default function Header({ currentModule }: HeaderProps) {
           <LogOut size={16} />
         </button>
       </div>
+
+      <ConfirmModal
+        isOpen={isLogoutConfirmOpen}
+        title="Sign out of Machine House ERP?"
+        message="You'll need to sign back in to access your workspace. Any unsaved form changes on this page may be lost."
+        confirmText={isLoggingOut ? 'Signing out...' : 'Yes, sign out'}
+        cancelText="Stay signed in"
+        variant="warning"
+        onClose={() => {
+          if (!isLoggingOut) setIsLogoutConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmLogout}
+      />
     </header>
   );
 }

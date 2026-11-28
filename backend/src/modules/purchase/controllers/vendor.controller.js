@@ -475,16 +475,6 @@ export const createVendorPriceAgreement = async (req, res, next) => {
         where: preferredWhere,
         data: { isPreferred: false }
       });
-
-      // Sync standardRateINR in RmItemMaster if it exists
-      try {
-        await prisma.rmItemMaster.updateMany({
-          where: { name: itemCode },
-          data: { standardRateINR: unitPrice, updatedAt: new Date() }
-        });
-      } catch (err) {
-        // Silently proceed if not in RM master
-      }
     }
 
     const item = await prisma.vendorPriceAgreement.create({
@@ -564,17 +554,6 @@ export const updateVendorPriceAgreement = async (req, res, next) => {
         where: preferredWhere,
         data: { isPreferred: false }
       });
-    }
-
-    if (isPreferred) {
-      try {
-        await prisma.rmItemMaster.updateMany({
-          where: { name: existing.itemCode },
-          data: { standardRateINR: unitPrice, updatedAt: new Date() }
-        });
-      } catch (err) {
-        // Silently proceed
-      }
     }
 
     const updated = await prisma.vendorPriceAgreement.update({
@@ -748,34 +727,9 @@ export const updatePurchaseItemMake = async (req, res, next) => {
       normalizedType === 'COMPONENT';
 
     let updatedMaster = null;
-    let resolvedType = isFgType ? 'FG' : 'RM_BO';
+    const resolvedType = 'FG';
 
-    // 1. Update Master Item record (RmItemMaster or FgItemMaster)
-    const tryUpdateRm = async () => {
-      let existing = isValidUuid
-        ? await prisma.rmItemMaster.findUnique({ where: { id: String(itemId) } }).catch(() => null)
-        : null;
-      if (!existing && lookupName) {
-        existing = await prisma.rmItemMaster.findFirst({
-          where: { name: { equals: lookupName, mode: 'insensitive' } }
-        }).catch(() => null);
-      }
-      if (!existing && cleanCode && cleanCode !== lookupName) {
-        existing = await prisma.rmItemMaster.findFirst({
-          where: { name: { equals: cleanCode, mode: 'insensitive' } }
-        }).catch(() => null);
-      }
-      if (!existing) return null;
-      return prisma.rmItemMaster.update({
-        where: { id: existing.id },
-        data: {
-          make: cleanMake,
-          updatedById: req.user?.id || null,
-          updatedByName: actorName
-        }
-      });
-    };
-
+    // 1. Update Master Item record (FgItemMaster)
     const tryUpdateFg = async () => {
       let existing = isValidUuid
         ? await prisma.fgItemMaster.findUnique({ where: { id: String(itemId) } }).catch(() => null)
@@ -801,19 +755,7 @@ export const updatePurchaseItemMake = async (req, res, next) => {
       });
     };
 
-    if (isFgType) {
-      updatedMaster = await tryUpdateFg();
-      if (!updatedMaster) {
-        updatedMaster = await tryUpdateRm();
-        if (updatedMaster) resolvedType = 'RM_BO';
-      }
-    } else {
-      updatedMaster = await tryUpdateRm();
-      if (!updatedMaster) {
-        updatedMaster = await tryUpdateFg();
-        if (updatedMaster) resolvedType = 'FG';
-      }
-    }
+    updatedMaster = await tryUpdateFg();
 
     // 2. Sync Make inside Project BOM items (for current projectId if provided)
     let syncedBomsCount = 0;

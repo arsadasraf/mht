@@ -33,6 +33,7 @@ model CustomerPo {
   customerId               String?               @db.Uuid
   customer                 Customer?             @relation("CustomerPurchaseOrders", fields: [customerId], references: [id], onDelete: SetNull)
   quotationId              String?
+  quotationNumber          String                @default("")
   leadId                   String?
 
   companyName              String
@@ -45,6 +46,9 @@ model CustomerPo {
 
   // Relational Line Items (Machines, Parts & "Extra" Accessories)
   items                    CustomerPoItem[]
+
+  // Finance & Advance / Milestone Payment Receipts
+  payments                 CustomerPoPayment[]
 
   // Financials & Package Pricing Mode
   currency                 CustomerCurrency      @default(INR)
@@ -128,5 +132,34 @@ model CustomerPoItem {
 
   @@index([customerPoId, slNo])
   @@map("customer_po_items")
+}
+
+model CustomerPoPayment {
+  id            String           @id @default(uuid()) @db.Uuid
+  customerPoId  String           @db.Uuid
+  customerPo    CustomerPo       @relation(fields: [customerPoId], references: [id], onDelete: Cascade)
+
+  paymentType   String           @default("ADVANCE")
+  amount        Float            @default(0)
+  currency      CustomerCurrency @default(INR)
+  paymentDate   DateTime
+  paymentMode   String           @default("NEFT")
+  transactionId String           @default("")
+  bankName      String           @default("")
+  receiptUrl    String           @default("")
+  receiptName   String           @default("")
+  remarks       String           @default("")
+
+  // Mandatory Universal Action Tracking
+  createdById   String?          @db.Uuid
+  createdByName String           @default("")
+  updatedById   String?          @db.Uuid
+  updatedByName String           @default("")
+
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@index([customerPoId, paymentDate])
+  @@map("customer_po_payments")
 }
 
