@@ -16,6 +16,34 @@ const getActorName = (user) => {
   return `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email || 'System';
 };
 
+const DEFAULT_QUOTE_TIME_POLICY = {
+  editHours: 12,
+  deleteHours: 6
+};
+
+async function getQuoteTimePolicy() {
+  const gov = await prisma.moduleGovernanceConfig
+    .findUnique({ where: { moduleKey: 'crm' } })
+    .catch(() => null);
+  const rawPolicy =
+    gov?.timePolicy && typeof gov.timePolicy === 'object' ? gov.timePolicy.customerQuote : null;
+
+  const editHours =
+    rawPolicy && rawPolicy.editHours !== undefined && rawPolicy.editHours !== null
+      ? Number(rawPolicy.editHours)
+      : DEFAULT_QUOTE_TIME_POLICY.editHours;
+
+  const deleteHours =
+    rawPolicy && rawPolicy.deleteHours !== undefined && rawPolicy.deleteHours !== null
+      ? Number(rawPolicy.deleteHours)
+      : DEFAULT_QUOTE_TIME_POLICY.deleteHours;
+
+  return {
+    editHours: Number.isNaN(editHours) ? DEFAULT_QUOTE_TIME_POLICY.editHours : editHours,
+    deleteHours: Number.isNaN(deleteHours) ? DEFAULT_QUOTE_TIME_POLICY.deleteHours : deleteHours
+  };
+}
+
 const quotationInclude = {
   lead: {
     select: {
@@ -248,7 +276,7 @@ export const getQuotations = async (req, res, next) => {
     const p = Math.max(1, Number(page) || 1);
     const l = Math.max(1, Number(limit) || 50);
 
-    const [total, rawQuotations] = await Promise.all([
+    const [total, rawQuotations, timePolicy] = await Promise.all([
       prisma.quotation.count({ where }),
       prisma.quotation.findMany({
         where,
@@ -256,7 +284,8 @@ export const getQuotations = async (req, res, next) => {
         orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
         skip: (p - 1) * l,
         take: l
-      })
+      }),
+      getQuoteTimePolicy()
     ]);
 
     // Count total revisions per baseQuoteNumber
@@ -274,6 +303,7 @@ export const getQuotations = async (req, res, next) => {
       success: true,
       total,
       page: p,
+      timePolicy,
       quotations
     });
   } catch (error) {
@@ -699,38 +729,196 @@ export const createQuotationRevision = async (req, res, next) => {
 
 /**
  * PUT /api/v1/crm/deals/:id
- * If body.createRevision is true or items/pricing changed, creates a new immutable revision;
- * if only status is being toggled (e.g. ACCEPTED / DECLINED), updates the status.
+ * If body.createRevision is explicitly true, creates a new immutable revision (R1, R2...);
+ * otherwise performs an in-place edit strictly gated by CRM Master Time Policy (customerQuote.editHours).
  */
 export const updateQuotation = async (req, res, next) => {
   try {
-    if (req.body.createRevision || Array.isArray(req.body.items)) {
+    if (req.body.createRevision === true) {
       return createQuotationRevision(req, res, next);
     }
 
     const { id } = req.params;
-    const existing = await prisma.quotation.findUnique({ where: { id }, include: quotationInclude });
+    const [existing, timePolicy] = await Promise.all([
+      prisma.quotation.findUnique({ where: { id }, include: quotationInclude }),
+      getQuoteTimePolicy()
+    ]);
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Quotation not found.' });
     }
 
+    if (existing.convertedProjectId || existing.status === 'CONVERTED_TO_PO') {
+      return res.status(400).json({
+        success: false,
+        message: 'Just a heads up: this quotation is locked because it is already converted to a Customer PO.'
+      });
+    }
+
+    // Strict CRM Master Time Policy enforcement (no role bypass)
+    const editHours = timePolicy.editHours;
+    if (editHours === 0) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Editing quotations is currently locked in CRM Master Time Policies. Update the Edit Window in CRM Masters → Settings → Time Policies or create a new Revision.'
+      });
+    }
+    if (editHours > 0) {
+      const ageHours = (Date.now() - new Date(existing.createdAt).getTime()) / (1000 * 60 * 60);
+      if (ageHours > editHours) {
+        return res.status(403).json({
+          success: false,
+          message: `The ${editHours}h edit window for this quotation has expired (CRM Master Time Policy). Please create a new Revision instead.`
+        });
+      }
+    }
+
+    const body = req.body;
     const actorName = getActorName(req.user);
+    const currency = body.currency || existing.currency || 'INR';
+    const exchangeRate = Number(body.exchangeRate || 1.0);
+
+    const nextItems = Array.isArray(body.items) ? body.items : existing.items;
+    const nextSubtotal =
+      body.subtotal !== undefined
+        ? typeof body.subtotal === 'object'
+          ? body.subtotal
+          : normalizeDualCurrency(body.subtotal, currency, exchangeRate)
+        : existing.subtotal;
+    const nextTaxAmount =
+      body.taxAmount !== undefined
+        ? typeof body.taxAmount === 'object'
+          ? body.taxAmount
+          : normalizeDualCurrency(body.taxAmount, currency, exchangeRate)
+        : existing.taxAmount;
+    const nextTotalAmount =
+      body.totalAmount !== undefined
+        ? typeof body.totalAmount === 'object'
+          ? body.totalAmount
+          : normalizeDualCurrency(body.totalAmount, currency, exchangeRate)
+        : existing.totalAmount;
+
     const updated = await prisma.quotation.update({
       where: { id },
       data: {
-        status: req.body.status ?? existing.status,
-        notes: req.body.notes ?? existing.notes,
-        paymentTerms: req.body.paymentTerms ?? existing.paymentTerms,
+        customerName: body.customerName !== undefined ? String(body.customerName).trim() : existing.customerName,
+        companyName: body.companyName !== undefined ? String(body.companyName).trim() : existing.companyName,
+        contactEmail: body.contactEmail !== undefined ? String(body.contactEmail).trim() : existing.contactEmail,
+        contactPhone: body.contactPhone !== undefined ? String(body.contactPhone).trim() : existing.contactPhone,
+        billingAddress: body.billingAddress !== undefined ? String(body.billingAddress).trim() : existing.billingAddress,
+        shippingAddress: body.shippingAddress !== undefined ? String(body.shippingAddress).trim() : existing.shippingAddress,
+        gstin: body.gstin !== undefined ? String(body.gstin).trim().toUpperCase() : existing.gstin,
+        machineModel: body.machineModel !== undefined ? String(body.machineModel).trim() : existing.machineModel,
+        items: nextItems,
+        subtotal: nextSubtotal,
+        taxRatePercent: body.taxRatePercent !== undefined ? Number(body.taxRatePercent) : existing.taxRatePercent,
+        taxAmount: nextTaxAmount,
+        totalAmount: nextTotalAmount,
+        gstCategory: body.gstCategory ?? existing.gstCategory,
+        isGstIncluded: body.isGstIncluded !== undefined ? Boolean(body.isGstIncluded) : existing.isGstIncluded,
+        packingType: body.packingType ?? existing.packingType,
+        packingValue: body.packingValue !== undefined ? Number(body.packingValue) : existing.packingValue,
+        isPackingGstApplicable:
+          body.isPackingGstApplicable !== undefined ? Boolean(body.isPackingGstApplicable) : existing.isPackingGstApplicable,
+        packingAmount: body.packingAmount !== undefined ? body.packingAmount : existing.packingAmount,
+        transportationType: body.transportationType ?? existing.transportationType,
+        transportationValue:
+          body.transportationValue !== undefined ? Number(body.transportationValue) : existing.transportationValue,
+        isTransportationGstApplicable:
+          body.isTransportationGstApplicable !== undefined
+            ? Boolean(body.isTransportationGstApplicable)
+            : existing.isTransportationGstApplicable,
+        transportationAmount:
+          body.transportationAmount !== undefined ? body.transportationAmount : existing.transportationAmount,
+        deliveryWeeks: body.deliveryWeeks !== undefined ? Number(body.deliveryWeeks) : existing.deliveryWeeks,
+        validityDays: body.validityDays !== undefined ? Number(body.validityDays) : existing.validityDays,
+        warrantyMonths: body.warrantyMonths !== undefined ? Number(body.warrantyMonths) : existing.warrantyMonths,
+        paymentTerms: body.paymentTerms ?? existing.paymentTerms,
+        termsAndConditions: body.termsAndConditions !== undefined ? body.termsAndConditions : existing.termsAndConditions,
+        bankDetails: body.bankDetails !== undefined ? body.bankDetails : existing.bankDetails,
+        signatory: body.signatory !== undefined ? body.signatory : existing.signatory,
+        status: body.status ?? existing.status,
+        notes: body.notes ?? existing.notes,
         updatedById: req.user?.id || null,
         updatedByName: actorName
       },
       include: quotationInclude
     });
 
+    await logAuditEvent({
+      req,
+      action: 'QUOTATION_EDITED',
+      module: 'crm',
+      entityId: updated.id,
+      entityType: 'Quotation',
+      notes: `Quotation ${updated.quoteNumber} edited in-place within CRM Master Time Policy.`
+    });
+
     res.status(200).json({
       success: true,
-      message: 'Great! Quotation updated.',
+      message: `Great! Quotation ${updated.quoteNumber} updated.`,
       quotation: formatQuotation(updated)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/v1/crm/deals/:id
+ * Strictly gated by CRM Master Time Policy (customerQuote.deleteHours).
+ */
+export const deleteQuotation = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const [existing, timePolicy] = await Promise.all([
+      prisma.quotation.findUnique({ where: { id } }),
+      getQuoteTimePolicy()
+    ]);
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Quotation not found.' });
+    }
+
+    if (existing.convertedProjectId || existing.status === 'CONVERTED_TO_PO') {
+      return res.status(400).json({
+        success: false,
+        message: 'Just a heads up: this quotation cannot be deleted because it is already converted to a Customer PO.'
+      });
+    }
+
+    const deleteHours = timePolicy.deleteHours;
+    if (deleteHours === 0) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Deleting quotations is currently locked in CRM Master Time Policies. Update the Delete Window in CRM Masters → Settings → Time Policies if needed.'
+      });
+    }
+    if (deleteHours > 0) {
+      const ageHours = (Date.now() - new Date(existing.createdAt).getTime()) / (1000 * 60 * 60);
+      if (ageHours > deleteHours) {
+        return res.status(403).json({
+          success: false,
+          message: `The ${deleteHours}h delete window for this quotation has expired (CRM Master Time Policy).`
+        });
+      }
+    }
+
+    await prisma.quotation.delete({ where: { id } });
+
+    await logAuditEvent({
+      req,
+      action: 'QUOTATION_DELETED',
+      module: 'crm',
+      entityId: id,
+      entityType: 'Quotation',
+      notes: `Quotation ${existing.quoteNumber} removed.`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Quotation "${existing.quoteNumber}" removed.`
     });
   } catch (error) {
     next(error);

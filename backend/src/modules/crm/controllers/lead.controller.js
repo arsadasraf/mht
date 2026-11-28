@@ -10,6 +10,34 @@ const getActorName = (user) => {
   return `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email || 'System';
 };
 
+const DEFAULT_LEAD_TIME_POLICY = {
+  editHours: 48,
+  deleteHours: 24
+};
+
+async function getLeadTimePolicy() {
+  const gov = await prisma.moduleGovernanceConfig
+    .findUnique({ where: { moduleKey: 'crm' } })
+    .catch(() => null);
+  const rawPolicy =
+    gov?.timePolicy && typeof gov.timePolicy === 'object' ? gov.timePolicy.leadRecord : null;
+
+  const editHours =
+    rawPolicy && rawPolicy.editHours !== undefined && rawPolicy.editHours !== null
+      ? Number(rawPolicy.editHours)
+      : DEFAULT_LEAD_TIME_POLICY.editHours;
+
+  const deleteHours =
+    rawPolicy && rawPolicy.deleteHours !== undefined && rawPolicy.deleteHours !== null
+      ? Number(rawPolicy.deleteHours)
+      : DEFAULT_LEAD_TIME_POLICY.deleteHours;
+
+  return {
+    editHours: Number.isNaN(editHours) ? DEFAULT_LEAD_TIME_POLICY.editHours : editHours,
+    deleteHours: Number.isNaN(deleteHours) ? DEFAULT_LEAD_TIME_POLICY.deleteHours : deleteHours
+  };
+}
+
 const leadInclude = {
   assignedTo: {
     select: { id: true, firstName: true, lastName: true, email: true, department: true }
@@ -132,7 +160,7 @@ export const getLeads = async (req, res, next) => {
     const p = Math.max(1, Number(page) || 1);
     const l = Math.max(1, Number(limit) || 100);
 
-    const [total, rawLeads] = await Promise.all([
+    const [total, rawLeads, timePolicy] = await Promise.all([
       prisma.lead.count({ where }),
       prisma.lead.findMany({
         where,
@@ -140,13 +168,15 @@ export const getLeads = async (req, res, next) => {
         orderBy: { createdAt: 'desc' },
         skip: (p - 1) * l,
         take: l
-      })
+      }),
+      getLeadTimePolicy()
     ]);
 
     res.status(200).json({
       success: true,
       total,
       page: p,
+      timePolicy,
       leads: rawLeads.map(formatLead)
     });
   } catch (error) {
@@ -475,7 +505,10 @@ export const updateLead = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Enquiry not found.' });
     }
 
-    const config = await ensureCrmMasterConfig(req.user);
+    const [config, timePolicy] = await Promise.all([
+      ensureCrmMasterConfig(req.user),
+      getLeadTimePolicy()
+    ]);
     const policy = {
       ...DEFAULT_CRM_PREFIX_LOCK_POLICY,
       ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
@@ -492,8 +525,53 @@ export const updateLead = async (req, res, next) => {
       });
     }
 
+    // Strict CRM Master Time Policy enforcement (no role bypass; set to Unlimited in CRM Masters -> Settings -> Time Policies if needed)
+    const editHours = timePolicy.editHours;
+    if (editHours === 0) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Editing enquiries is currently locked in CRM Master Time Policies. Update the Edit Window in CRM Masters → Settings → Time Policies if you need to edit this enquiry.'
+      });
+    }
+    if (editHours > 0) {
+      const ageHours = (Date.now() - new Date(existing.createdAt).getTime()) / (1000 * 60 * 60);
+      if (ageHours > editHours) {
+        return res.status(403).json({
+          success: false,
+          message: `The ${editHours}h edit window for this enquiry has expired (CRM Master Time Policy).`
+        });
+      }
+    }
+
     const body = req.body;
     const actorName = getActorName(req.user);
+
+    const normalizedProducts = Array.isArray(body.products)
+      ? body.products
+          .map((p) => ({
+            modelCode: String(p?.modelCode || p?.modelName || '').trim(),
+            modelName: String(p?.modelName || p?.modelCode || '').trim(),
+            quantity: Math.max(1, Number(p?.quantity) || 1),
+            unitPrice: Math.max(0, Number(p?.unitPrice) || 0),
+            currency: String(p?.currency || 'INR').trim(),
+            specifications: String(p?.specifications || '').trim(),
+            customToolingNotes: String(p?.customToolingNotes || '').trim()
+          }))
+          .filter((p) => p.modelName || p.modelCode || p.specifications)
+      : existing.products;
+
+    const derivedPrimaryModel =
+      Array.isArray(normalizedProducts) && normalizedProducts.length > 0
+        ? normalizedProducts[0].modelName || normalizedProducts[0].modelCode || existing.machineModel
+        : body.machineModel ?? existing.machineModel;
+
+    const derivedRequirement =
+      body.machineRequirement !== undefined
+        ? String(body.machineRequirement).trim()
+        : Array.isArray(normalizedProducts) && normalizedProducts.length > 0
+        ? normalizedProducts.map((p) => `${p.quantity}x ${p.modelName || p.modelCode}`).join(', ')
+        : existing.machineRequirement;
 
     let estimatedValue = existing.estimatedValue;
     if (body.estimatedValue !== undefined || body.estimatedValueINR !== undefined) {
@@ -507,6 +585,10 @@ export const updateLead = async (req, res, next) => {
         baseAmountINR: Math.round(estAmount * estRate)
       };
     }
+
+    const safePriority = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(body.priority)
+      ? body.priority
+      : existing.priority;
 
     const updated = await prisma.lead.update({
       where: { id },
@@ -530,11 +612,11 @@ export const updateLead = async (req, res, next) => {
         country: body.country ?? existing.country,
         gstin: body.gstin !== undefined ? body.gstin.trim().toUpperCase() : existing.gstin,
         source: body.source ?? existing.source,
-        machineModel: body.machineModel ?? existing.machineModel,
-        machineRequirement: body.machineRequirement ?? existing.machineRequirement,
-        products: Array.isArray(body.products) ? body.products : existing.products,
+        machineModel: derivedPrimaryModel,
+        machineRequirement: derivedRequirement,
+        products: normalizedProducts,
         estimatedValue,
-        priority: body.priority ?? existing.priority,
+        priority: safePriority,
         notes: body.notes ?? existing.notes,
         updatedById: req.user?.id || null,
         updatedByName: actorName
@@ -962,6 +1044,45 @@ export const deleteLead = async (req, res, next) => {
     const existing = await prisma.lead.findUnique({ where: { id } });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Enquiry not found.' });
+    }
+
+    const [config, timePolicy] = await Promise.all([
+      ensureCrmMasterConfig(req.user),
+      getLeadTimePolicy()
+    ]);
+    const policy = {
+      ...DEFAULT_CRM_PREFIX_LOCK_POLICY,
+      ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
+    };
+
+    if (
+      (existing.isLocked ||
+        (policy.lockEnquiryOnPoReceived && ['WON', 'IN_PRODUCTION', 'DISPATCHED'].includes(existing.stage))) &&
+      !req.user?.isSuperAdmin
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Just a heads up: this enquiry is locked because a PO is already received.'
+      });
+    }
+
+    // Strict CRM Master Time Policy enforcement (no role bypass)
+    const deleteHours = timePolicy.deleteHours;
+    if (deleteHours === 0) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Deleting enquiries is currently locked in CRM Master Time Policies. Update the Delete Window in CRM Masters → Settings → Time Policies if you need to delete this enquiry.'
+      });
+    }
+    if (deleteHours > 0) {
+      const ageHours = (Date.now() - new Date(existing.createdAt).getTime()) / (1000 * 60 * 60);
+      if (ageHours > deleteHours) {
+        return res.status(403).json({
+          success: false,
+          message: `The ${deleteHours}h delete window for this enquiry has expired (CRM Master Time Policy).`
+        });
+      }
     }
 
     await prisma.lead.delete({ where: { id } });

@@ -6,6 +6,7 @@ import {
   createQuotation,
   createQuotationRevision,
   updateQuotation,
+  deleteQuotation,
   convertQuotationToProject
 } from '../controllers/quotation.controller.js';
 import { authenticate } from '../../../middleware/auth.middleware.js';
@@ -26,6 +27,7 @@ router.get('/:id/revisions', getQuotationRevisions);
 router.post('/', createQuotation);
 router.post('/:id/revise', createQuotationRevision);
 router.put('/:id', updateQuotation);
+router.delete('/:id', deleteQuotation);
 router.post('/:id/convert-po', convertQuotationToProject);
 
 export default router;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import {
   Inbox,
@@ -43,8 +43,10 @@ import {
   Printer,
   Copy,
   Eye,
-  RotateCcw
+  RotateCcw,
+  Lock
 } from 'lucide-react';
+import { useAppSelector } from '../../../store/hooks';
 import {
   useGetLeadsQuery,
   useCreateLeadMutation,
@@ -55,6 +57,8 @@ import {
   useGetCrmMastersQuery,
   useGetQuotationsQuery,
   useCreateQuotationMutation,
+  useUpdateQuotationMutation,
+  useDeleteQuotationMutation,
   useCreateQuotationRevisionMutation,
   useLazyGetQuotationRevisionsQuery
 } from '../api/crmApi';
@@ -181,13 +185,15 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isAddLeadModalOpen, setIsAddLeadModalOpen] = useState(false);
 
-  // Active Quotation Modal (Create R0 or Revise R1, R2...)
+  // Active Quotation Modal (Create R0, Edit In-Place, or Revise R1, R2...)
   const [activeQuoteModal, setActiveQuoteModal] = useState<{
     isOpen: boolean;
-    mode: 'CREATE' | 'REVISE';
+    mode: 'CREATE' | 'EDIT' | 'REVISE';
     lead?: any;
     targetQuote?: any;
   } | null>(null);
+  const [deletingQuote, setDeletingQuote] = useState<any | null>(null);
+  const [highlightedQuoteId, setHighlightedQuoteId] = useState<string | null>(null);
 
   // Form State for Quotation
   const [quoteCustomerName, setQuoteCustomerName] = useState('');
@@ -279,35 +285,191 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   );
 
   const [createLead, { isLoading: isCreatingLead }] = useCreateLeadMutation();
+  const [updateLead, { isLoading: isUpdatingLead }] = useUpdateLeadMutation();
   const [createQuotation, { isLoading: isCreatingQuote }] = useCreateQuotationMutation();
+  const [updateQuotation, { isLoading: isUpdatingQuote }] = useUpdateQuotationMutation();
+  const [deleteQuotation, { isLoading: isDeletingQuote }] = useDeleteQuotationMutation();
   const [createQuotationRevision, { isLoading: isCreatingRevision }] = useCreateQuotationRevisionMutation();
   const [triggerGetRevisions] = useLazyGetQuotationRevisionsQuery();
   const [updateLeadStage, { isLoading: isUpdatingStage }] = useUpdateLeadStageMutation();
   const [addLeadFollowUpNote, { isLoading: isAddingNote }] = useAddLeadFollowUpNoteMutation();
-  const [deleteLead] = useDeleteLeadMutation();
+  const [deleteLead, { isLoading: isDeletingLead }] = useDeleteLeadMutation();
 
-  // Multi-Product Form State for Manual Entry
+  // Live 1-second tick for CRM Master Time Policy countdown badges
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const quoteTimePolicy = (quotationsData as any)?.timePolicy || {
+    editHours: 12,
+    deleteHours: 6
+  };
+
+  // Map each Lead ID -> Latest Quotation so we hide "Send Quote" & route to the generated quote
+  const quotationsByLeadId = useMemo(() => {
+    const map: Record<string, any> = {};
+    (quotations || []).forEach((q: any) => {
+      const lid = typeof q.leadId === 'object' ? q.leadId?._id || q.leadId?.id : q.leadId;
+      if (lid && !map[lid]) {
+        map[lid] = q;
+      }
+    });
+    return map;
+  }, [quotations]);
+
+  const handleJumpToQuote = (q: any) => {
+    if (!q) return;
+    setViewMode('quotations');
+    setHighlightedQuoteId(q._id || q.id);
+    setTimeout(() => setHighlightedQuoteId(null), 5000);
+  };
+
+  const getQuoteEditPermission = (q: any) => {
+    const lockedByPo = Boolean(q?.convertedProjectId || q?.status === 'CONVERTED_TO_PO');
+    if (lockedByPo) {
+      return { allowed: false, reason: 'Locked because this quotation is already converted to a Customer PO', countdown: 'PO Locked', isUnlimited: false };
+    }
+    const editHours = Number(quoteTimePolicy.editHours ?? 12);
+    if (editHours < 0) {
+      return { allowed: true, reason: 'Edit Quotation (Unlimited Time Policy)', countdown: 'Unlimited', isUnlimited: true };
+    }
+    if (editHours === 0) {
+      return { allowed: false, reason: 'Editing quotations is disabled in CRM Master Time Policies', countdown: 'Locked', isUnlimited: false };
+    }
+    const expiresAt = new Date(q.createdAt).getTime() + editHours * 3600 * 1000;
+    const remainingMs = expiresAt - nowMs;
+    if (remainingMs <= 0) {
+      return { allowed: false, reason: `Edit window expired (${editHours}h CRM Master Time Policy) — use Revise instead`, countdown: 'Expired', isUnlimited: false };
+    }
+    const cd = formatCountdown(remainingMs);
+    return { allowed: true, reason: `Edit Quotation (${cd} left in ${editHours}h window)`, countdown: cd, isUnlimited: false };
+  };
+
+  const getQuoteDeletePermission = (q: any) => {
+    const lockedByPo = Boolean(q?.convertedProjectId || q?.status === 'CONVERTED_TO_PO');
+    if (lockedByPo) {
+      return { allowed: false, reason: 'Locked because this quotation is already converted to a Customer PO', countdown: 'PO Locked', isUnlimited: false };
+    }
+    const deleteHours = Number(quoteTimePolicy.deleteHours ?? 6);
+    if (deleteHours < 0) {
+      return { allowed: true, reason: 'Delete Quotation (Unlimited Time Policy)', countdown: 'Unlimited', isUnlimited: true };
+    }
+    if (deleteHours === 0) {
+      return { allowed: false, reason: 'Deleting quotations is disabled in CRM Master Time Policies', countdown: 'Locked', isUnlimited: false };
+    }
+    const expiresAt = new Date(q.createdAt).getTime() + deleteHours * 3600 * 1000;
+    const remainingMs = expiresAt - nowMs;
+    if (remainingMs <= 0) {
+      return { allowed: false, reason: `Delete window expired (${deleteHours}h CRM Master Time Policy)`, countdown: 'Expired', isUnlimited: false };
+    }
+    const cd = formatCountdown(remainingMs);
+    return { allowed: true, reason: `Delete Quotation (${cd} left in ${deleteHours}h window)`, countdown: cd, isUnlimited: false };
+  };
+
+  const handleConfirmDeleteQuote = async () => {
+    if (!deletingQuote) return;
+    try {
+      await deleteQuotation(deletingQuote._id || deletingQuote.id).unwrap();
+      showToast(`Quotation ${deletingQuote.quoteNumber} removed.`, 'success');
+      if (previewQuote?._id === deletingQuote._id) setPreviewQuote(null);
+      setDeletingQuote(null);
+      refetchQuotations();
+      refetch();
+    } catch (err: any) {
+      showToast(err?.data?.message || 'We could not delete this quotation right now.', 'error');
+    }
+  };
+
+  const leadTimePolicy = (leadsData as any)?.timePolicy || {
+    editHours: 48,
+    deleteHours: 24
+  };
+
+  const formatCountdown = (remainingMs: number) => {
+    if (remainingMs <= 0) return 'Expired';
+    const totalSec = Math.floor(remainingMs / 1000);
+    const days = Math.floor(totalSec / 86400);
+    const hrs = Math.floor((totalSec % 86400) / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    if (days > 0) return `${days}d ${hrs}h ${mins}m`;
+    if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
+    return `${mins}m ${secs}s`;
+  };
+
+  const getLeadEditPermission = (ld: any) => {
+    const lockedByPo = Boolean(ld?.isLocked || ['WON', 'IN_PRODUCTION', 'DISPATCHED'].includes(ld?.stage));
+    if (lockedByPo) {
+      return { allowed: false, reason: 'Locked because a PO is already received', countdown: 'PO Locked', isUnlimited: false };
+    }
+    const editHours = Number(leadTimePolicy.editHours ?? 48);
+    if (editHours < 0) {
+      return { allowed: true, reason: 'Edit Enquiry (Unlimited Time Policy)', countdown: 'Unlimited', isUnlimited: true };
+    }
+    if (editHours === 0) {
+      return { allowed: false, reason: 'Editing disabled in CRM Master Time Policies', countdown: 'Locked', isUnlimited: false };
+    }
+    const expiresAt = new Date(ld.createdAt).getTime() + editHours * 3600 * 1000;
+    const remainingMs = expiresAt - nowMs;
+    if (remainingMs <= 0) {
+      return { allowed: false, reason: `Edit window expired (${editHours}h CRM Master Time Policy)`, countdown: 'Expired', isUnlimited: false };
+    }
+    const cd = formatCountdown(remainingMs);
+    return { allowed: true, reason: `Edit Enquiry (${cd} left in ${editHours}h window)`, countdown: cd, isUnlimited: false };
+  };
+
+  const getLeadDeletePermission = (ld: any) => {
+    const lockedByPo = Boolean(ld?.isLocked || ['WON', 'IN_PRODUCTION', 'DISPATCHED'].includes(ld?.stage));
+    if (lockedByPo) {
+      return { allowed: false, reason: 'Locked because a PO is already received', countdown: 'PO Locked', isUnlimited: false };
+    }
+    const deleteHours = Number(leadTimePolicy.deleteHours ?? 24);
+    if (deleteHours < 0) {
+      return { allowed: true, reason: 'Delete Enquiry (Unlimited Time Policy)', countdown: 'Unlimited', isUnlimited: true };
+    }
+    if (deleteHours === 0) {
+      return { allowed: false, reason: 'Deleting disabled in CRM Master Time Policies', countdown: 'Locked', isUnlimited: false };
+    }
+    const expiresAt = new Date(ld.createdAt).getTime() + deleteHours * 3600 * 1000;
+    const remainingMs = expiresAt - nowMs;
+    if (remainingMs <= 0) {
+      return { allowed: false, reason: `Delete window expired (${deleteHours}h CRM Master Time Policy)`, countdown: 'Expired', isUnlimited: false };
+    }
+    const cd = formatCountdown(remainingMs);
+    return { allowed: true, reason: `Delete Enquiry (${cd} left in ${deleteHours}h window)`, countdown: cd, isUnlimited: false };
+  };
+
+  // Edit / Preview / Delete Modal States
+  const [editingLead, setEditingLead] = useState<any | null>(null);
+  const [previewLead, setPreviewLead] = useState<any | null>(null);
+  const [deletingLead, setDeletingLead] = useState<any | null>(null);
+
+  const EMPTY_PRODUCT_ROW = {
+    modelCode: '',
+    modelName: '',
+    quantity: 1,
+    unitPrice: 0,
+    currency: 'INR',
+    specifications: '',
+    customToolingNotes: ''
+  };
+
+  // Multi-Product Form State for Manual Entry & Editing
   const [newLead, setNewLead] = useState({
     customerName: '',
     companyName: '',
     contactEmail: '',
     contactPhone: '',
     city: 'Bengaluru',
+    state: 'Karnataka',
     country: 'India',
+    gstin: '',
     source: 'DIRECT_SALES',
     priority: 'MEDIUM',
     notes: '',
-    products: [
-      {
-        modelCode: '',
-        modelName: '',
-        quantity: 1,
-        unitPrice: 0,
-        currency: 'INR',
-        specifications: '',
-        customToolingNotes: ''
-      }
-    ]
+    products: [{ ...EMPTY_PRODUCT_ROW }]
   });
 
   const leads = leadsData?.leads || [];
@@ -328,107 +490,157 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     });
   }, [leads, searchTerm]);
 
-  // Handle Multi-Product Row Add
+  // Handle Multi-Product Row Add (100% Custom Entry)
   const handleAddProductRow = () => {
-    const defaultPreset = machinePresets[0] || {
-      modelCode: 'MHT-2100',
-      modelName: 'MHT-2100 Table Top Coil Winder',
-      basePriceINR: 285000
-    };
-
     setNewLead((prev) => ({
       ...prev,
-      products: [
-        ...prev.products,
-        {
-          modelCode: defaultPreset.modelCode,
-          modelName: defaultPreset.modelName,
-          quantity: 1,
-          unitPrice: defaultPreset.basePriceINR,
-          currency: 'INR',
-          specifications: '',
-          customToolingNotes: ''
-        }
-      ]
+      products: [...prev.products, { ...EMPTY_PRODUCT_ROW }]
     }));
   };
 
   // Handle Multi-Product Row Remove
-  const handleRemoveProductRow = (index) => {
+  const handleRemoveProductRow = (index: number) => {
     setNewLead((prev) => ({
       ...prev,
       products: prev.products.filter((_, i) => i !== index)
     }));
   };
 
-  // Handle Multi-Product Change
-  const handleProductChange = (index, field, value) => {
-    setNewLead((prev) => {
-      const updated = [...prev.products];
-      if (field === 'modelCode') {
-        const preset = machinePresets.find((m) => m.modelCode === value);
-        if (preset) {
-          updated[index].modelCode = preset.modelCode;
-          updated[index].modelName = preset.modelName;
-          updated[index].unitPrice = preset.basePriceINR;
-        } else {
-          updated[index].modelCode = value;
+  // Handle Multi-Product Change (Immutable Update)
+  const handleProductChange = (index: number, field: string, value: any) => {
+    setNewLead((prev) => ({
+      ...prev,
+      products: prev.products.map((row, idx) => {
+        if (idx !== index) return row;
+        if (field === 'modelName') {
+          return { ...row, modelName: value, modelCode: value };
         }
-      } else {
-        updated[index][field] = value;
-      }
-      return { ...prev, products: updated };
-    });
+        return { ...row, [field]: value };
+      })
+    }));
   };
 
-  // Compute Total Estimate for New Lead
+  // Open Create Enquiry Modal
+  const handleOpenCreateLead = () => {
+    setEditingLead(null);
+    setNewLead({
+      customerName: '',
+      companyName: '',
+      contactEmail: '',
+      contactPhone: '',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      country: 'India',
+      gstin: '',
+      source: 'DIRECT_SALES',
+      priority: 'MEDIUM',
+      notes: '',
+      products: [{ ...EMPTY_PRODUCT_ROW }]
+    });
+    setIsAddLeadModalOpen(true);
+  };
+
+  // Open Edit Enquiry Modal
+  const handleOpenEditLead = (ld: any) => {
+    const existingProducts =
+      Array.isArray(ld.products) && ld.products.length > 0
+        ? ld.products.map((p: any) => ({
+          modelCode: p.modelCode || p.modelName || '',
+          modelName: p.modelName || p.modelCode || '',
+          quantity: Number(p.quantity) || 1,
+          unitPrice: Number(p.unitPrice?.amount ?? p.unitPrice ?? 0),
+          currency: p.currency || 'INR',
+          specifications: p.specifications || '',
+          customToolingNotes: p.customToolingNotes || ''
+        }))
+        : [
+          {
+            ...EMPTY_PRODUCT_ROW,
+            modelCode: ld.machineModel || '',
+            modelName: ld.machineModel || '',
+            specifications: ld.machineRequirement || ''
+          }
+        ];
+
+    setEditingLead(ld);
+    setNewLead({
+      customerName: ld.customerName || '',
+      companyName: ld.companyName || '',
+      contactEmail: ld.contactEmail || ld.email || '',
+      contactPhone: ld.contactPhone || ld.phone || '',
+      city: ld.city || 'Bengaluru',
+      state: ld.state || 'Karnataka',
+      country: ld.country || 'India',
+      gstin: ld.gstin || '',
+      source: ld.source || 'DIRECT_SALES',
+      priority: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(ld.priority) ? ld.priority : 'MEDIUM',
+      notes: ld.notes || '',
+      products: existingProducts
+    });
+    setIsAddLeadModalOpen(true);
+  };
+
+  // Compute Total Estimate for Lead Form
   const computedLeadTotal = useMemo(() => {
-    return newLead.products.reduce((acc, p) => acc + (Number(p.quantity || 1) * Number(p.unitPrice || 0)), 0);
+    return newLead.products.reduce((acc, p) => acc + Number(p.quantity || 1) * Number(p.unitPrice || 0), 0);
   }, [newLead.products]);
 
-  // Submit Manual Lead Creation
-  const handleCreateLeadSubmit = async (e) => {
+  // Submit Create or Edit Lead
+  const handleCreateLeadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const cleanProducts = newLead.products
+        .map((p) => ({
+          modelCode: String(p.modelName || p.modelCode || '').trim(),
+          modelName: String(p.modelName || p.modelCode || '').trim(),
+          quantity: Math.max(1, Number(p.quantity) || 1),
+          unitPrice: Math.max(0, Number(p.unitPrice) || 0),
+          currency: p.currency || 'INR',
+          specifications: String(p.specifications || '').trim(),
+          customToolingNotes: String(p.customToolingNotes || '').trim()
+        }))
+        .filter((p) => p.modelName || p.specifications);
+
       const payload = {
         ...newLead,
-        machineRequirement: newLead.products.map(p => `${p.quantity}x ${p.modelCode}`).join(', '),
+        products: cleanProducts,
+        machineModel: cleanProducts[0]?.modelName || '',
+        machineRequirement: cleanProducts.map((p) => `${p.quantity}x ${p.modelName}`).join(', '),
         estimatedValue: {
-          currency: newLead.products[0]?.currency || 'INR',
+          currency: cleanProducts[0]?.currency || 'INR',
           amount: computedLeadTotal,
           exchangeRate: 1.0,
           baseAmountINR: computedLeadTotal
         }
       };
 
-      await createLead(payload as any).unwrap();
+      if (editingLead) {
+        await updateLead({ id: editingLead._id || editingLead.id, ...(payload as any) }).unwrap();
+        showToast(`Great! Enquiry ${editingLead.leadNumber} updated.`, 'success');
+      } else {
+        await createLead(payload as any).unwrap();
+        showToast('All set! New customer enquiry recorded.', 'success');
+      }
+
       setIsAddLeadModalOpen(false);
-      setNewLead({
-        customerName: '',
-        companyName: '',
-        contactEmail: '',
-        contactPhone: '',
-        city: 'Bengaluru',
-        country: 'India',
-        source: 'DIRECT_SALES',
-        priority: 'MEDIUM',
-        notes: '',
-        products: [
-          {
-            modelCode: '',
-            modelName: '',
-            quantity: 1,
-            unitPrice: 0,
-            currency: 'INR',
-            specifications: '',
-            customToolingNotes: ''
-          }
-        ]
-      });
+      setEditingLead(null);
       refetch();
-      showToast('All set! New customer enquiry recorded.', 'success');
     } catch (err: any) {
-      showToast(err.data?.message || 'We could not save this enquiry right now.', 'error');
+      showToast(err?.data?.message || 'We could not save this enquiry right now.', 'error');
+    }
+  };
+
+  // Confirm Delete Enquiry
+  const handleConfirmDeleteLead = async () => {
+    if (!deletingLead) return;
+    try {
+      await deleteLead(deletingLead._id || deletingLead.id).unwrap();
+      showToast(`Enquiry ${deletingLead.leadNumber} removed.`, 'success');
+      if (previewLead?._id === deletingLead._id) setPreviewLead(null);
+      setDeletingLead(null);
+      refetch();
+    } catch (err: any) {
+      showToast(err?.data?.message || 'We could not delete this enquiry right now.', 'error');
     }
   };
 
@@ -671,9 +883,9 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     setQuoteSuccessMsg('');
   };
 
-  // Open "Revise Quotation" Modal (R1, R2...)
-  const handleOpenReviseQuote = (q: any) => {
-    setActiveQuoteModal({ isOpen: true, mode: 'REVISE', targetQuote: q });
+  // Open "Edit Quotation" (In-Place within Time Policy) or "Revise Quotation" (R1, R2...)
+  const populateQuoteModalFromExisting = (q: any, mode: 'EDIT' | 'REVISE') => {
+    setActiveQuoteModal({ isOpen: true, mode, targetQuote: q });
     setQuoteCustomerName(q.customerName || '');
     setQuoteCompanyName(q.companyName || '');
     setQuoteContactEmail(q.contactEmail || '');
@@ -682,7 +894,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     setQuoteShippingAddress(q.shippingAddress || q.billingAddress || '');
     setQuoteGstin(q.gstin || '');
     setQuoteMachineModel(q.machineModel || '');
-    setQuoteRevisionNotes('');
+    setQuoteRevisionNotes(mode === 'EDIT' ? q.revisionNotes || '' : '');
 
     const items = (q.items || []).map((it: any, idx: number) => ({
       id: `item-${Date.now()}-${idx}`,
@@ -702,16 +914,16 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
       {
         id: `item-${Date.now()}-1`,
         slNo: 1,
-        itemCode: 'MHT-2100',
-        modelCode: 'MHT-2100',
-        description: 'Precision Winding Machine',
+        itemCode: 'ITEM-1',
+        modelCode: '',
+        description: 'Machine Item',
         specifications: '',
         hsnCode: '8479',
         qtyType: 'NUMERIC',
         quantity: 1,
         uom: 'No.',
-        unitPrice: 250000,
-        totalAmount: 250000
+        unitPrice: 0,
+        totalAmount: 0
       }
     ]);
 
@@ -736,6 +948,9 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     setQuoteErrorMsg('');
     setQuoteSuccessMsg('');
   };
+
+  const handleOpenEditQuote = (q: any) => populateQuoteModalFromExisting(q, 'EDIT');
+  const handleOpenReviseQuote = (q: any) => populateQuoteModalFromExisting(q, 'REVISE');
 
   // Submit Save Quotation (R0 or Revision R1, R2...)
   const handleSaveQuotation = async (e: React.FormEvent) => {
@@ -783,8 +998,8 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
           ? `GST - ${quoteTaxRate}% (CGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}%) (Inclusive)`
           : `IGST - ${quoteTaxRate}% (Inclusive)`
         : quoteGstCategory === 'INTRA_STATE'
-        ? `GST - ${quoteTaxRate}% (CGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}%) Extra`
-        : `IGST - ${quoteTaxRate}% Extra`;
+          ? `GST - ${quoteTaxRate}% (CGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}%) Extra`
+          : `IGST - ${quoteTaxRate}% Extra`;
 
       const mappedTerms = {
         priceBasis: quotePriceBasis,
@@ -796,14 +1011,14 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
           quoteTransportationType === 'BUYER_ACTUALS'
             ? 'To buyer / At Actuals'
             : quoteTransportationType === 'INCLUDED'
-            ? 'Inclusive'
-            : `₹ ${quoteTransportationValue} (Prepaid & Added)`,
+              ? 'Inclusive'
+              : `₹ ${quoteTransportationValue} (Prepaid & Added)`,
         packaging:
           quotePackingType === 'INCLUDED'
             ? 'Inclusive'
             : quotePackingType === 'PERCENT'
-            ? `${quotePackingValue}% Extra`
-            : `₹ ${quotePackingValue} Extra`,
+              ? `${quotePackingValue}% Extra`
+              : `₹ ${quotePackingValue} Extra`,
         insurance: quoteInsurance,
         validity: `${quoteValidityDays} Days`,
         warranty: `${quoteWarrantyMonths} Months from the date of supply/commissioning`
@@ -863,6 +1078,21 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         setActiveQuoteModal(null);
         refetch();
         refetchQuotations();
+      } else if (activeQuoteModal.mode === 'EDIT') {
+        const editPayload = {
+          ...payload,
+          id: activeQuoteModal.targetQuote._id,
+          subtotal: quoteComputedTotals.itemsSubtotal,
+          taxAmount: quoteComputedTotals.tax,
+          totalAmount: quoteComputedTotals.grandTotal,
+          packingAmount: { currency: quoteCurrency, amount: quoteComputedTotals.packingAmount, exchangeRate: 1.0, baseAmountINR: quoteComputedTotals.packingAmount },
+          transportationAmount: { currency: quoteCurrency, amount: quoteComputedTotals.transportationAmount, exchangeRate: 1.0, baseAmountINR: quoteComputedTotals.transportationAmount }
+        };
+        const res: any = await updateQuotation(editPayload as any).unwrap();
+        showToast(`Great! Quotation ${res.quotation?.quoteNumber} updated.`, 'success');
+        setActiveQuoteModal(null);
+        refetchQuotations();
+        refetch();
       } else {
         const revisePayload = {
           ...payload,
@@ -978,18 +1208,17 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     <div className="space-y-4">
       {toastMsg && (
         <div
-          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl text-white text-xs font-semibold shadow-2xl flex items-center gap-2 ${
-            toastType === 'error' ? 'bg-red-600' : toastType === 'info' ? 'bg-slate-800' : 'bg-emerald-600'
-          }`}
+          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl text-white text-xs font-semibold shadow-2xl flex items-center gap-2 ${toastType === 'error' ? 'bg-red-600' : toastType === 'info' ? 'bg-slate-800' : 'bg-emerald-600'
+            }`}
         >
           <CheckCircle2 size={15} />
           <span>{toastMsg}</span>
         </div>
       )}
-      
+
       {/* 1. Focused Single-Line Action Toolbar */}
       <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-3.5 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
-        
+
         {/* Search Input */}
         <div className="relative flex-1 min-w-[240px] max-w-md">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -1035,11 +1264,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             <button
               type="button"
               onClick={() => setViewMode('table')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                viewMode === 'table'
-                  ? 'bg-orange-500 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${viewMode === 'table'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
               title="Table View"
             >
               <TableIcon size={13} />
@@ -1048,11 +1276,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             <button
               type="button"
               onClick={() => setViewMode('kanban')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                viewMode === 'kanban'
-                  ? 'bg-orange-500 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${viewMode === 'kanban'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
               title="Kanban Board View (Enquiry to Dispatch)"
             >
               <Kanban size={13} />
@@ -1061,11 +1288,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             <button
               type="button"
               onClick={() => setViewMode('quotations')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                viewMode === 'quotations'
-                  ? 'bg-orange-500 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${viewMode === 'quotations'
+                ? 'bg-orange-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
               title="Quotations & Revisions (R0, R1, R2...)"
             >
               <FileText size={13} />
@@ -1086,7 +1312,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
           {/* Manual Entry Button */}
           <button
             type="button"
-            onClick={() => setIsAddLeadModalOpen(true)}
+            onClick={handleOpenCreateLead}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
           >
             <Plus size={15} />
@@ -1131,16 +1357,58 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     const stageObj = KANBAN_STAGES.find((s) => s.id === ld.stage) || KANBAN_STAGES[0];
                     const hasMultiple = ld.products && ld.products.length > 0;
                     const noteCount = (ld.followUpNotes?.length || 0) + (ld.stageHistory?.length || 0);
+                    const editPerm = getLeadEditPermission(ld);
+                    const deletePerm = getLeadDeletePermission(ld);
                     return (
                       <tr key={ld._id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                          <div>{ld.leadNumber}</div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewLead(ld)}
+                            className="text-orange-600 hover:underline bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md text-[11px] cursor-pointer"
+                          >
+                            {ld.leadNumber}
+                          </button>
                           <div className="text-[10px] text-slate-400 font-sans font-normal mt-0.5">
                             {new Date(ld.createdAt).toLocaleDateString()}
                           </div>
+                          {(!editPerm.isUnlimited || !deletePerm.isUnlimited) && (
+                            <div className="flex items-center gap-1 mt-1 flex-wrap font-mono text-[9px]">
+                              {!editPerm.isUnlimited && (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border font-bold ${editPerm.allowed
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  title={editPerm.reason}
+                                >
+                                  <Clock size={9} />
+                                  <span>E: {editPerm.countdown}</span>
+                                </span>
+                              )}
+                              {!deletePerm.isUnlimited && (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border font-bold ${deletePerm.allowed
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  title={deletePerm.reason}
+                                >
+                                  <Clock size={9} />
+                                  <span>D: {deletePerm.countdown}</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
-                          <div className="font-bold text-slate-900">{ld.companyName}</div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewLead(ld)}
+                            className="font-bold text-slate-900 hover:text-orange-600 hover:underline text-left block cursor-pointer"
+                          >
+                            {ld.companyName}
+                          </button>
                           <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                             <span>{ld.customerName}</span>
                             <span>•</span>
@@ -1150,20 +1418,28 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         <td className="py-3 px-4">
                           {hasMultiple ? (
                             <div className="flex flex-wrap gap-1">
-                              {ld.products.map((p, idx) => (
-                                <span
+                              {ld.products.map((p: any, idx: number) => (
+                                <button
+                                  type="button"
                                   key={idx}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-orange-800 text-[10px] font-mono font-bold"
+                                  onClick={() => setPreviewLead(ld)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-800 text-[10px] font-mono font-bold transition-colors cursor-pointer"
+                                  title="Click to view machine details"
                                 >
-                                  <span>{p.quantity}x</span>
-                                  <span>{p.modelCode}</span>
-                                </span>
+                                  {Number(p.quantity) > 1 && <span>{p.quantity}x</span>}
+                                  <span>{p.modelName || p.modelCode || 'Custom Item'}</span>
+                                </button>
                               ))}
                             </div>
                           ) : (
-                            <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-mono font-bold">
-                              {(ld as any).machineModel || 'Precision SPM'}
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewLead(ld)}
+                              className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-mono font-bold transition-colors cursor-pointer"
+                              title="Click to view machine details"
+                            >
+                              {(ld as any).machineModel || '—'}
+                            </button>
                           )}
                         </td>
                         <td className="py-3 px-4 font-mono font-bold text-slate-900">
@@ -1180,7 +1456,39 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewLead(ld)}
+                              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-all cursor-pointer"
+                              title="Preview Enquiry Dossier"
+                            >
+                              <Eye size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!editPerm.allowed}
+                              onClick={() => handleOpenEditLead(ld)}
+                              className={`p-1.5 rounded-lg border transition-all ${editPerm.allowed
+                                ? 'border-slate-200 bg-white hover:border-orange-300 text-slate-600 hover:text-orange-600 cursor-pointer'
+                                : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                                }`}
+                              title={editPerm.reason}
+                            >
+                              {editPerm.allowed ? <Edit size={13} /> : <Lock size={13} />}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!deletePerm.allowed}
+                              onClick={() => setDeletingLead(ld)}
+                              className={`p-1.5 rounded-lg border transition-all ${deletePerm.allowed
+                                ? 'border-slate-200 bg-white hover:border-red-300 text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer'
+                                : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                                }`}
+                              title={deletePerm.reason}
+                            >
+                              <Trash2 size={13} />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setNotesModalLead(ld)}
@@ -1199,14 +1507,27 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                               <ArrowRightLeft size={12} />
                               <span>Move Stage</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenSendQuote(ld)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
-                            >
-                              <Send size={12} />
-                              <span>Send Quote</span>
-                            </button>
+                            {quotationsByLeadId[ld._id || (ld as any).id || ''] ? (
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToQuote(quotationsByLeadId[ld._id || (ld as any).id || ''])}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 font-bold text-xs shadow-2xs transition-all cursor-pointer"
+                                title={`Open Quotation ${quotationsByLeadId[ld._id || (ld as any).id || ''].quoteNumber}`}
+                              >
+                                <CheckCircle2 size={12} />
+                                <span>Quote Generated</span>
+                                <ExternalLink size={11} />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenSendQuote(ld)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
+                              >
+                                <Send size={12} />
+                                <span>Send Quote</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1302,14 +1623,26 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                           </button>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleOpenSendQuote(ld)}
-                          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold transition-all shadow-2xs cursor-pointer"
-                        >
-                          <Send size={11} />
-                          <span>Send Quote</span>
-                        </button>
+                        {quotationsByLeadId[ld._id || (ld as any).id || ''] ? (
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToQuote(quotationsByLeadId[ld._id || (ld as any).id || ''])}
+                            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[11px] font-bold transition-all cursor-pointer"
+                          >
+                            <CheckCircle2 size={11} />
+                            <span>Quote Generated ({quotationsByLeadId[ld._id || (ld as any).id || ''].quoteNumber})</span>
+                            <ExternalLink size={10} />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSendQuote(ld)}
+                            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold transition-all shadow-2xs cursor-pointer"
+                          >
+                            <Send size={11} />
+                            <span>Send Quote</span>
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -1342,70 +1675,131 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     </td>
                   </tr>
                 ) : (
-                  quotations.map((q: any) => (
-                    <tr key={q._id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-slate-900">{q.quoteNumber}</span>
-                          <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 font-mono text-[10px] font-extrabold">
-                            {q.revisionCode || `R${q.revisionNumber ?? 0}`}
-                          </span>
-                          {(q.revisionCount || 1) > 1 && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                              {q.revisionCount} Revs
+                  quotations.map((q: any) => {
+                    const qEditPerm = getQuoteEditPermission(q);
+                    const qDeletePerm = getQuoteDeletePermission(q);
+                    const isHighlighted = highlightedQuoteId === (q._id || q.id);
+                    return (
+                      <tr
+                        key={q._id}
+                        className={`transition-colors ${isHighlighted ? 'bg-emerald-50/70 ring-2 ring-inset ring-emerald-400' : 'hover:bg-slate-50/60'
+                          }`}
+                      >
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900">{q.quoteNumber}</span>
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 font-mono text-[10px] font-extrabold">
+                              {q.revisionCode || `R${q.revisionNumber ?? 0}`}
                             </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">
-                          {new Date(q.createdAt).toLocaleDateString('en-IN')}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{q.companyName}</div>
-                        <div className="text-[11px] text-slate-500">{q.customerName}</div>
-                      </td>
-                      <td className="py-3 px-4 font-mono font-extrabold text-orange-600">
-                        ₹{Number(q.grandTotalINR || q.totalAmount?.baseAmountINR || 0).toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-800">{q.deliveryWeeks || 8} Weeks</div>
-                        <div className="text-[11px] text-slate-500 truncate max-w-[200px]">{q.paymentTerms}</div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          {q.status || 'SENT'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-[11px] text-slate-600">
-                        <div className="font-semibold text-slate-800">{q.createdByName || 'Sales Engineer'}</div>
-                        {q.revisionNotes && (
-                          <div className="text-[10px] text-slate-400 truncate max-w-[160px]" title={q.revisionNotes}>
-                            {q.revisionNotes}
+                            {(q.revisionCount || 1) > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                {q.revisionCount} Revs
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenQuotePreview(q)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-[11px] cursor-pointer"
-                          >
-                            <Eye size={12} className="text-orange-500" />
-                            <span>PDF &amp; History</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenReviseQuote(q)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-bold text-[11px] shadow-xs cursor-pointer"
-                          >
-                            <Copy size={12} />
-                            <span>Revise (R{(q.revisionNumber ?? 0) + 1})</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            {new Date(q.createdAt).toLocaleDateString('en-IN')}
+                          </div>
+                          {(!qEditPerm.isUnlimited || !qDeletePerm.isUnlimited) && (
+                            <div className="flex items-center gap-1 mt-1 flex-wrap font-mono text-[9px]">
+                              {!qEditPerm.isUnlimited && (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border font-bold ${qEditPerm.allowed
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  title={qEditPerm.reason}
+                                >
+                                  <Clock size={9} />
+                                  <span>E: {qEditPerm.countdown}</span>
+                                </span>
+                              )}
+                              {!qDeletePerm.isUnlimited && (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border font-bold ${qDeletePerm.allowed
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  title={qDeletePerm.reason}
+                                >
+                                  <Clock size={9} />
+                                  <span>D: {qDeletePerm.countdown}</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900">{q.companyName}</div>
+                          <div className="text-[11px] text-slate-500">{q.customerName}</div>
+                        </td>
+                        <td className="py-3 px-4 font-mono font-extrabold text-orange-600">
+                          ₹{Number(q.grandTotalINR || q.totalAmount?.baseAmountINR || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-800">{q.deliveryWeeks || 8} Weeks</div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[200px]">{q.paymentTerms}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {q.status || 'SENT'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-[11px] text-slate-600">
+                          <div className="font-semibold text-slate-800">{q.createdByName || 'Sales Engineer'}</div>
+                          {q.revisionNotes && (
+                            <div className="text-[10px] text-slate-400 truncate max-w-[160px]" title={q.revisionNotes}>
+                              {q.revisionNotes}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={!qEditPerm.allowed}
+                              onClick={() => handleOpenEditQuote(q)}
+                              className={`p-1.5 rounded-lg border transition-all ${qEditPerm.allowed
+                                ? 'border-slate-200 bg-white hover:border-orange-300 text-slate-600 hover:text-orange-600 cursor-pointer'
+                                : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                                }`}
+                              title={qEditPerm.reason}
+                            >
+                              {qEditPerm.allowed ? <Edit size={13} /> : <Lock size={13} />}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!qDeletePerm.allowed}
+                              onClick={() => setDeletingQuote(q)}
+                              className={`p-1.5 rounded-lg border transition-all ${qDeletePerm.allowed
+                                ? 'border-slate-200 bg-white hover:border-red-300 text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer'
+                                : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                                }`}
+                              title={qDeletePerm.reason}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQuotePreview(q)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-[11px] cursor-pointer"
+                            >
+                              <Eye size={12} className="text-orange-500" />
+                              <span>PDF &amp; History</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenReviseQuote(q)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-bold text-[11px] shadow-xs cursor-pointer"
+                            >
+                              <Copy size={12} />
+                              <span>Revise (R{(q.revisionNumber ?? 0) + 1})</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1413,112 +1807,127 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         </div>
       )}
 
-      {/* 4. Modal: Manual Entry with Multiple Product Option */}
+      {/* 4. Modal: Create / Edit Customer Enquiry with Custom Multi-Line Machine & Line Items */}
       {isAddLeadModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden my-8">
+          <div className="w-full max-w-5xl xl:max-w-6xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <Inbox size={18} />
                 </div>
-                <div>
-                  <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    New Customer Inquiry &amp; Multi-Machine Entry
-                  </h3>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    Capture lead contact information and machine requirements.
-                  </p>
-                </div>
+                <h3 className="text-base font-extrabold tracking-tight text-slate-900">
+                  {editingLead ? `Edit Customer Enquiry — ${editingLead.leadNumber}` : 'New Customer Enquiry'}
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setIsAddLeadModalOpen(false)}
+                onClick={() => {
+                  setIsAddLeadModalOpen(false);
+                  setEditingLead(null);
+                }}
                 className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
               >
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleCreateLeadSubmit} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
-              
-              {/* Customer Information Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Customer / Contact Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newLead.customerName}
-                    onChange={(e) => setNewLead({ ...newLead, customerName: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                    placeholder="e.g. Mr. Rajesh Sharma"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Company / Organization *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newLead.companyName}
-                    onChange={(e) => setNewLead({ ...newLead, companyName: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                    placeholder="e.g. Apex Transformers &amp; Electricals"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Contact Email *</label>
-                  <input
-                    type="email"
-                    required
-                    value={newLead.contactEmail}
-                    onChange={(e) => setNewLead({ ...newLead, contactEmail: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                    placeholder="rajesh@apexelec.com"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Contact Phone / WhatsApp *</label>
-                  <input
-                    type="text"
-                    required
-                    value={newLead.contactPhone}
-                    onChange={(e) => setNewLead({ ...newLead, contactPhone: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500 font-mono"
-                    placeholder="+91 9845012345"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">City &amp; Country</label>
-                  <div className="grid grid-cols-2 gap-2">
+            <form onSubmit={handleCreateLeadSubmit} className="flex flex-col flex-1 min-h-0">
+              <div className="p-6 pb-20 space-y-5 overflow-y-auto flex-1">
+                {/* Customer Information Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Customer / Contact Name *</label>
                     <input
                       type="text"
-                      value={newLead.city}
-                      onChange={(e) => setNewLead({ ...newLead, city: e.target.value })}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                      placeholder="City (e.g. Bengaluru)"
-                    />
-                    <input
-                      type="text"
-                      value={newLead.country}
-                      onChange={(e) => setNewLead({ ...newLead, country: e.target.value })}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                      placeholder="Country (India)"
+                      required
+                      value={newLead.customerName}
+                      onChange={(e) => setNewLead({ ...newLead, customerName: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
+                      placeholder="Contact name"
                     />
                   </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Inquiry Source &amp; Priority</label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Company / Organization *</label>
+                    <input
+                      type="text"
+                      required
+                      value={newLead.companyName}
+                      onChange={(e) => setNewLead({ ...newLead, companyName: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
+                      placeholder="Company name"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">GSTIN</label>
+                    <input
+                      type="text"
+                      value={newLead.gstin}
+                      onChange={(e) => setNewLead({ ...newLead, gstin: e.target.value.toUpperCase() })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:bg-white focus:border-orange-500"
+                      placeholder="GSTIN"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Contact Email *</label>
+                    <input
+                      type="email"
+                      required
+                      value={newLead.contactEmail}
+                      onChange={(e) => setNewLead({ ...newLead, contactEmail: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
+                      placeholder="email@company.com"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Contact Phone / WhatsApp *</label>
+                    <input
+                      type="text"
+                      required
+                      value={newLead.contactPhone}
+                      onChange={(e) => setNewLead({ ...newLead, contactPhone: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500 font-mono"
+                      placeholder="+91 ..."
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">City, State &amp; Country</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="text"
+                        value={newLead.city}
+                        onChange={(e) => setNewLead({ ...newLead, city: e.target.value })}
+                        className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                        placeholder="City"
+                      />
+                      <input
+                        type="text"
+                        value={newLead.state}
+                        onChange={(e) => setNewLead({ ...newLead, state: e.target.value })}
+                        className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                        placeholder="State"
+                      />
+                      <input
+                        type="text"
+                        value={newLead.country}
+                        onChange={(e) => setNewLead({ ...newLead, country: e.target.value })}
+                        className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                        placeholder="Country"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Inquiry Source</label>
                     <SmartSelect
                       value={newLead.source}
                       onChange={(e) => setNewLead({ ...newLead, source: e.target.value })}
-                      className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
                     >
                       <option value="DIRECT_SALES">Direct Sales</option>
                       <option value="INDIAMART">IndiaMART</option>
@@ -1526,140 +1935,412 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       <option value="EXHIBITION">Exhibition</option>
                       <option value="WEBSITE">Website Portal</option>
                     </SmartSelect>
+                  </div>
 
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Priority</label>
                     <SmartSelect
                       value={newLead.priority}
                       onChange={(e) => setNewLead({ ...newLead, priority: e.target.value })}
-                      className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
                     >
                       <option value="LOW">Low Priority</option>
                       <option value="MEDIUM">Medium Priority</option>
                       <option value="HIGH">High Priority</option>
-                      <option value="CRITICAL">Critical Priority</option>
+                      <option value="URGENT">Urgent Priority</option>
                     </SmartSelect>
                   </div>
-                </div>
-              </div>
 
-              {/* Multi-Product Section (Requirement: multiple product option should be there) */}
-              <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/50 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Cpu size={15} className="text-orange-500" />
-                    <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
-                      Machines / Products Requested (Multiple Selection)
+                  <div className="sm:col-span-2 lg:col-span-1">
+                    <label className="block text-xs font-bold text-slate-700 mb-1">General Enquiry Notes</label>
+                    <input
+                      type="text"
+                      value={newLead.notes}
+                      onChange={(e) => setNewLead({ ...newLead, notes: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
+                      placeholder="Delivery expectation / remarks"
+                    />
+                  </div>
+                </div>
+
+                {/* Custom Multi-Machine / Line Items Section (No Dropdown — Pure Custom + Multiline Description) */}
+                <div className="border border-slate-200 rounded-2xl p-4 bg-slate-50/60 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <Cpu size={15} className="text-orange-500" />
+                      <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
+                        Machines / Line Items ({newLead.products.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddProductRow}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 text-xs font-bold shadow-2xs transition-all cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>Add Machine / Line Item</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    {newLead.products.map((prod, idx) => {
+                      const lineTotal = (Number(prod.quantity) || 0) * (Number(prod.unitPrice) || 0);
+                      return (
+                        <div
+                          key={idx}
+                          className="p-4 bg-white border border-slate-200 rounded-xl shadow-2xs space-y-3"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                            <div className="sm:col-span-5">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                                Machine / Line Item Name *
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                value={prod.modelName || prod.modelCode}
+                                onChange={(e) => handleProductChange(idx, 'modelName', e.target.value)}
+                                placeholder="Enter machine name, model, or line item"
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:bg-white focus:border-orange-500 focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Qty</label>
+                              <input
+                                type="number"
+                                min={1}
+                                value={prod.quantity}
+                                onChange={(e) => handleProductChange(idx, 'quantity', Number(e.target.value) || 1)}
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:border-orange-500 focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                                Unit Price (₹)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={prod.unitPrice}
+                                onChange={(e) => handleProductChange(idx, 'unitPrice', Number(e.target.value) || 0)}
+                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:border-orange-500 focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                                Line Total
+                              </label>
+                              <div className="px-3 py-2 bg-orange-50/60 border border-orange-200/70 rounded-xl text-xs font-mono font-extrabold text-orange-700">
+                                {formatINR(lineTotal)}
+                              </div>
+                            </div>
+
+                            <div className="sm:col-span-1 flex justify-end">
+                              {newLead.products.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveProductRow(idx)}
+                                  className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition-colors cursor-pointer"
+                                  title="Remove Line Item"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                              Details &amp; Technical Description
+                            </label>
+                            <textarea
+                              rows={3}
+                              placeholder="Enter detailed specifications, wire range, spindles, automation/tooling requirements..."
+                              value={prod.specifications}
+                              onChange={(e) => handleProductChange(idx, 'specifications', e.target.value)}
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Subtotal Tally */}
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-orange-50/70 border border-orange-200 text-xs">
+                    <span className="font-bold text-orange-950">
+                      Estimated Enquiry Total ({newLead.products.length} Line Item{newLead.products.length === 1 ? '' : 's'}):
+                    </span>
+                    <span className="font-mono font-extrabold text-orange-700 text-sm">
+                      {formatINR(computedLeadTotal)}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAddProductRow}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-orange-300 text-slate-700 hover:text-orange-600 text-xs font-bold shadow-2xs transition-all cursor-pointer"
-                  >
-                    <Plus size={13} />
-                    <span>Add Another Machine</span>
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  {newLead.products.map((prod, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3 bg-white border border-slate-200 rounded-xl shadow-2xs grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center"
-                    >
-                      {/* Product Selector */}
-                      <div className="sm:col-span-5">
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase">Select SPM / Machine</label>
-                        <SmartSelect
-                          value={prod.modelCode}
-                          onChange={(e) => handleProductChange(idx, 'modelCode', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold"
-                        >
-                          {machinePresets.map((m) => (
-                            <option key={m.modelCode} value={m.modelCode}>
-                              {m.modelCode} — {m.modelName}
-                            </option>
-                          ))}
-                          <option value="CUSTOM_SPM">Custom Engineered Automation SPM</option>
-                        </SmartSelect>
-                      </div>
-
-                      {/* Quantity */}
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase">Qty</label>
-                        <input
-                          type="number"
-                          min={1}
-                          value={prod.quantity}
-                          onChange={(e) => handleProductChange(idx, 'quantity', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold"
-                        />
-                      </div>
-
-                      {/* Unit Price */}
-                      <div className="sm:col-span-4">
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase">Unit Price (₹ INR)</label>
-                        <input
-                          type="number"
-                          value={prod.unitPrice}
-                          onChange={(e) => handleProductChange(idx, 'unitPrice', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold"
-                        />
-                      </div>
-
-                      {/* Delete Row Button */}
-                      <div className="sm:col-span-1 flex justify-end">
-                        {newLead.products.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveProductRow(idx)}
-                            className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 transition-colors"
-                            title="Remove Product"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Technical Notes / Wire Range */}
-                      <div className="sm:col-span-12">
-                        <input
-                          type="text"
-                          placeholder="Wire range / tooling customizations / customer specific requirements..."
-                          value={prod.specifications}
-                          onChange={(e) => handleProductChange(idx, 'specifications', e.target.value)}
-                          className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] placeholder:text-slate-400"
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Subtotal Tally */}
-                <div className="flex items-center justify-between p-2.5 rounded-xl bg-orange-50/70 border border-orange-200 text-xs">
-                  <span className="font-bold text-orange-950">Estimated Inquiry Total ({newLead.products.length} Machines):</span>
-                  <span className="font-mono font-extrabold text-orange-700 text-sm">{formatINR(computedLeadTotal)}</span>
                 </div>
               </div>
 
               {/* Action Buttons */}
-              <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-200">
+              <div className="bg-slate-50 px-6 py-3.5 flex items-center justify-end gap-2.5 border-t border-slate-200 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIsAddLeadModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-bold"
+                  onClick={() => {
+                    setIsAddLeadModalOpen(false);
+                    setEditingLead(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 text-xs font-bold cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={isCreatingLead}
-                  className="px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-md transition-all disabled:opacity-50"
+                  disabled={isCreatingLead || isUpdatingLead}
+                  className="px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-all disabled:opacity-50 cursor-pointer"
                 >
-                  {isCreatingLead ? 'Recording Inquiry...' : 'Save Customer Inquiry'}
+                  {isCreatingLead || isUpdatingLead
+                    ? 'Saving...'
+                    : editingLead
+                      ? 'Save Enquiry Changes'
+                      : 'Save Customer Enquiry'}
                 </button>
               </div>
-
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 4B. Clickable Enquiry Preview Dossier */}
+      {previewLead && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
+                  <Inbox size={18} />
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900 tracking-tight">
+                  Enquiry Dossier — {previewLead.leadNumber}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                {getLeadEditPermission(previewLead).allowed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ld = previewLead;
+                      setPreviewLead(null);
+                      handleOpenEditLead(ld);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl cursor-pointer"
+                  >
+                    <Edit size={13} />
+                    <span>Edit</span>
+                  </button>
+                )}
+                {quotationsByLeadId[previewLead._id || previewLead.id] ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = quotationsByLeadId[previewLead._id || previewLead.id];
+                      setPreviewLead(null);
+                      handleJumpToQuote(q);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl cursor-pointer"
+                  >
+                    <CheckCircle2 size={13} />
+                    <span>Quote Generated ({quotationsByLeadId[previewLead._id || previewLead.id].quoteNumber})</span>
+                    <ExternalLink size={11} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ld = previewLead;
+                      setPreviewLead(null);
+                      handleOpenSendQuote(ld);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white rounded-xl cursor-pointer"
+                  >
+                    <Send size={13} />
+                    <span>Send Quote</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewLead(null)}
+                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs">
+              {/* Customer & Contact Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Company</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{previewLead.companyName || '—'}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Contact Person</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">{previewLead.customerName || '—'}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Phone</div>
+                  <div className="font-mono font-semibold text-slate-800 mt-0.5">
+                    {previewLead.contactPhone || previewLead.phone || '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Email</div>
+                  <div className="font-semibold text-slate-800 mt-0.5 truncate">
+                    {previewLead.contactEmail || previewLead.email || '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Location</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {[previewLead.city, previewLead.state, previewLead.country].filter(Boolean).join(', ') || '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">GSTIN</div>
+                  <div className="font-mono font-semibold text-slate-800 mt-0.5">{previewLead.gstin || '—'}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Source / Priority</div>
+                  <div className="font-bold text-slate-800 mt-0.5">
+                    {previewLead.source || 'DIRECT_SALES'} • {previewLead.priority || 'MEDIUM'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Estimated Value</div>
+                  <div className="font-mono font-extrabold text-orange-700 mt-0.5">
+                    {formatINR(
+                      previewLead.estimatedValue?.baseAmountINR ||
+                      previewLead.estimatedValueINR ||
+                      previewLead.estimatedValue?.amount
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Attached Machines & Line Items */}
+              <div className="space-y-2">
+                <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                  Requested Machines &amp; Line Items ({Array.isArray(previewLead.products) ? previewLead.products.length : 0})
+                </h4>
+                {Array.isArray(previewLead.products) && previewLead.products.length > 0 ? (
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
+                        <tr>
+                          <th className="px-3.5 py-2.5 w-10 text-center">#</th>
+                          <th className="px-3.5 py-2.5">Machine / Line Item &amp; Details</th>
+                          <th className="px-3.5 py-2.5 w-16 text-right">Qty</th>
+                          <th className="px-3.5 py-2.5 w-28 text-right">Unit Price</th>
+                          <th className="px-3.5 py-2.5 w-28 text-right">Line Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {previewLead.products.map((p: any, i: number) => {
+                          const qty = Number(p.quantity) || 1;
+                          const unit = Number(p.unitPrice?.amount ?? p.unitPrice ?? 0);
+                          return (
+                            <tr key={i} className="align-top">
+                              <td className="px-3.5 py-2.5 text-center text-slate-400 font-mono">{i + 1}</td>
+                              <td className="px-3.5 py-2.5">
+                                <div className="font-bold text-slate-900">{p.modelName || p.modelCode || 'Custom Item'}</div>
+                                {p.specifications && (
+                                  <p className="text-[11px] text-slate-600 whitespace-pre-wrap mt-1">{p.specifications}</p>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-800">{qty}</td>
+                              <td className="px-3.5 py-2.5 text-right font-mono text-slate-700">{formatINR(unit)}</td>
+                              <td className="px-3.5 py-2.5 text-right font-mono font-bold text-orange-700">
+                                {formatINR(qty * unit)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl border border-dashed border-slate-200 text-slate-500">
+                    {previewLead.machineRequirement || previewLead.machineModel || 'No line items attached.'}
+                  </div>
+                )}
+              </div>
+
+              {/* Notes & Follow-Up History */}
+              {previewLead.notes && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-white">
+                  <div className="text-[10px] font-bold uppercase text-slate-400 mb-1">Enquiry Notes</div>
+                  <p className="text-slate-700 whitespace-pre-wrap">{previewLead.notes}</p>
+                </div>
+              )}
+
+              {/* Dual-Card Audit Trail */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Created By</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{previewLead.createdByName || 'System'}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {previewLead.createdAt ? new Date(previewLead.createdAt).toLocaleString('en-IN') : '—'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Last Updated By</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{previewLead.updatedByName || 'System'}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {previewLead.updatedAt ? new Date(previewLead.updatedAt).toLocaleString('en-IN') : '—'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4C. Friendly Delete Confirmation Dialog (Zero window.confirm) */}
+      {deletingLead && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">Delete this enquiry?</h3>
+              <button
+                type="button"
+                onClick={() => setDeletingLead(null)}
+                className="text-slate-400 hover:text-slate-800 p-1 rounded-lg cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-6 text-xs text-slate-600">
+              Remove enquiry <span className="font-mono font-bold text-slate-900">{deletingLead.leadNumber}</span> for{' '}
+              <span className="font-bold text-slate-900">{deletingLead.companyName}</span>? Once removed, you won&apos;t be
+              able to recover this record.
+            </div>
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingLead(null)}
+                className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+              >
+                Keep it
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingLead}
+                onClick={handleConfirmDeleteLead}
+                className="px-4 py-2 text-xs font-bold rounded-xl bg-red-600 hover:bg-red-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingLead ? 'Deleting...' : 'Yes, delete'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1672,18 +2353,28 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                  {activeQuoteModal.mode === 'REVISE' ? <Copy size={18} /> : <FileText size={18} />}
+                  {activeQuoteModal.mode === 'REVISE' ? (
+                    <Copy size={18} />
+                  ) : activeQuoteModal.mode === 'EDIT' ? (
+                    <Edit size={18} />
+                  ) : (
+                    <FileText size={18} />
+                  )}
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold tracking-tight text-slate-900">
                     {activeQuoteModal.mode === 'REVISE'
                       ? `Create Quotation Revision — ${activeQuoteModal.targetQuote?.quoteNumber || 'Quotation'}`
-                      : `Generate Official Quotation (R0) — ${activeQuoteModal.lead?.leadNumber || 'Inquiry'}`}
+                      : activeQuoteModal.mode === 'EDIT'
+                        ? `Edit Quotation — ${activeQuoteModal.targetQuote?.quoteNumber || 'Quotation'}`
+                        : `Generate Official Quotation (R0) — ${activeQuoteModal.lead?.leadNumber || 'Inquiry'}`}
                   </h3>
                   <p className="text-[11px] text-slate-500 font-medium">
                     {activeQuoteModal.mode === 'REVISE'
                       ? `Current: ${activeQuoteModal.targetQuote?.revisionCode || 'R0'} → New Revision: R${(activeQuoteModal.targetQuote?.revisionNumber ?? 0) + 1}`
-                      : `${quoteCompanyName || 'Customer'} • Attn: ${quoteCustomerName || 'Representative'}`}
+                      : activeQuoteModal.mode === 'EDIT'
+                        ? `In-place edit within CRM Master Time Policy (${activeQuoteModal.targetQuote?.revisionCode || 'R0'})`
+                        : `${quoteCompanyName || 'Customer'} • Attn: ${quoteCustomerName || 'Representative'}`}
                   </p>
                 </div>
               </div>
@@ -1699,7 +2390,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             {/* Form */}
             <form onSubmit={handleSaveQuotation} className="flex-1 flex flex-col min-h-0">
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
-                
+
                 {/* Alert Banners */}
                 {quoteErrorMsg && (
                   <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2.5">
@@ -2048,11 +2739,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         <button
                           type="button"
                           onClick={() => setQuoteIsPackingGstApplicable(!quoteIsPackingGstApplicable)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            quoteIsPackingGstApplicable
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quoteIsPackingGstApplicable
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
                         >
                           {quoteIsPackingGstApplicable ? 'GST Applicable' : 'No Tax'}
                         </button>
@@ -2097,11 +2787,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         <button
                           type="button"
                           onClick={() => setQuoteIsTransportationGstApplicable(!quoteIsTransportationGstApplicable)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            quoteIsTransportationGstApplicable
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quoteIsTransportationGstApplicable
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
                         >
                           {quoteIsTransportationGstApplicable ? 'GST Applicable' : 'No Tax'}
                         </button>
@@ -2122,22 +2811,20 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                         <button
                           type="button"
                           onClick={() => setQuoteGstCategory('INTRA_STATE')}
-                          className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            quoteGstCategory === 'INTRA_STATE'
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quoteGstCategory === 'INTRA_STATE'
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                            }`}
                         >
                           Intra-State (CGST+SGST)
                         </button>
                         <button
                           type="button"
                           onClick={() => setQuoteGstCategory('INTER_STATE')}
-                          className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                            quoteGstCategory === 'INTER_STATE'
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quoteGstCategory === 'INTER_STATE'
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                            }`}
                         >
                           Inter-State (IGST)
                         </button>
@@ -2162,11 +2849,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                           <button
                             type="button"
                             onClick={() => setQuoteIsGstIncluded(!quoteIsGstIncluded)}
-                            className={`w-full py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                              quoteIsGstIncluded
-                                ? 'bg-emerald-600 text-white shadow-xs'
-                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                            }`}
+                            className={`w-full py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quoteIsGstIncluded
+                              ? 'bg-emerald-600 text-white shadow-xs'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                              }`}
                           >
                             {quoteIsGstIncluded ? 'GST Included' : 'GST Extra'}
                           </button>
@@ -2355,7 +3041,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   </button>
                   <button
                     type="submit"
-                    disabled={isCreatingQuote || isCreatingRevision}
+                    disabled={isCreatingQuote || isUpdatingQuote || isCreatingRevision}
                     className="inline-flex items-center gap-2 px-6 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-md transition-all disabled:opacity-50 cursor-pointer"
                   >
                     {activeQuoteModal.mode === 'REVISE' ? (
@@ -2367,6 +3053,11 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                             : `Save Revision R${(activeQuoteModal.targetQuote?.revisionNumber ?? 0) + 1}`}
                         </span>
                       </>
+                    ) : activeQuoteModal.mode === 'EDIT' ? (
+                      <>
+                        <Edit size={14} />
+                        <span>{isUpdatingQuote ? 'Saving Changes...' : 'Save Quotation Changes'}</span>
+                      </>
                     ) : (
                       <>
                         <Send size={14} />
@@ -2377,6 +3068,46 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 5B. Friendly Delete Quotation Confirmation Dialog */}
+      {deletingQuote && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">Delete this quotation?</h3>
+              <button
+                type="button"
+                onClick={() => setDeletingQuote(null)}
+                className="text-slate-400 hover:text-slate-800 p-1 rounded-lg cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-6 text-xs text-slate-600">
+              Remove quotation <span className="font-mono font-bold text-slate-900">{deletingQuote.quoteNumber}</span> for{' '}
+              <span className="font-bold text-slate-900">{deletingQuote.companyName}</span>? Once removed, you won&apos;t be
+              able to recover this record.
+            </div>
+            <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingQuote(null)}
+                className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+              >
+                Keep it
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingQuote}
+                onClick={handleConfirmDeleteQuote}
+                className="px-4 py-2 text-xs font-bold rounded-xl bg-red-600 hover:bg-red-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingQuote ? 'Deleting...' : 'Yes, delete'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2660,22 +3391,20 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   <button
                     type="button"
                     onClick={() => setQuotePdfCompanyMode('LATEST')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                      quotePdfCompanyMode === 'LATEST'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quotePdfCompanyMode === 'LATEST'
+                      ? 'bg-orange-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
                   >
                     Latest Company Info
                   </button>
                   <button
                     type="button"
                     onClick={() => setQuotePdfCompanyMode('SNAPSHOT')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                      quotePdfCompanyMode === 'SNAPSHOT'
-                        ? 'bg-orange-500 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quotePdfCompanyMode === 'SNAPSHOT'
+                      ? 'bg-orange-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
                   >
                     Original Snapshot
                   </button>
@@ -2701,7 +3430,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
             {/* Modal Body */}
             <div className="p-4 sm:p-6 space-y-6 overflow-y-auto flex-1 bg-slate-100/70">
-              
+
               {/* Revision Switcher Bar */}
               {revisionHistoryList.length > 0 && (
                 <div className="flex items-center justify-between flex-wrap gap-2 p-3 rounded-2xl bg-white border border-slate-200 shadow-xs">
@@ -2719,11 +3448,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                           key={rev._id || rev.quoteNumber}
                           type="button"
                           onClick={() => setPreviewQuote(rev)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
-                            active
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100'
-                          }`}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${active
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100'
+                            }`}
                         >
                           <span>{revCode}</span>
                           <span className={active ? 'text-orange-100' : 'text-slate-500'}>
@@ -2743,10 +3471,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
               {/* Two-Page Calibrated A4 Printable Document Container */}
               <div id="quote-printable-document" className="space-y-6 max-w-5xl mx-auto">
-                
+
                 {/* PAGE 1: Commercial Quotation & Financial Slip */}
                 <div className="quote-printable-page bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
-                  
+
                   {/* Letterhead */}
                   <div className="flex items-start justify-between pb-5 border-b-2 border-slate-900 gap-4">
                     <div className="flex items-start gap-4">
@@ -2955,7 +3683,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
                 {/* PAGE 2: Terms & Conditions, Bank Details & Authorized Signatory */}
                 <div className="quote-printable-page quote-page-break bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
-                  
+
                   {/* Page 2 Header */}
                   <div className="flex items-center justify-between pb-4 border-b-2 border-slate-900">
                     <div>

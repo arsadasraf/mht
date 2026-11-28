@@ -139,7 +139,19 @@ export const crmApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: (result, error, { id }) => [
         { type: 'Quotation', id },
-        { type: 'Quotation', id: 'LIST' }
+        { type: 'Quotation', id: 'LIST' },
+        { type: 'Lead', id: 'LIST' }
+      ]
+    }),
+
+    deleteQuotation: builder.mutation<{ success: boolean; message: string }, string>({
+      query: (id) => ({
+        url: `/crm/deals/${id}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: [
+        { type: 'Quotation', id: 'LIST' },
+        { type: 'Lead', id: 'LIST' }
       ]
     }),
 
@@ -569,6 +581,7 @@ export const {
   useGetQuotationByIdQuery,
   useCreateQuotationMutation,
   useUpdateQuotationMutation,
+  useDeleteQuotationMutation,
   useCreateQuotationRevisionMutation,
   useGetQuotationRevisionsQuery,
   useLazyGetQuotationRevisionsQuery,
