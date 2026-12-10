@@ -22,7 +22,12 @@ import {
   Kanban,
   CalendarCheck,
   Headphones,
-  ShieldCheck
+  ShieldCheck,
+  FileText,
+  Upload,
+  ExternalLink,
+  Download,
+  Loader2
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -34,13 +39,20 @@ import {
   useGetProjectsQuery,
   useAddSubStageToMilestoneMutation,
   useUpdateSubStageMutation,
-  useDeleteSubStageMutation
+  useDeleteSubStageMutation,
+  useAddProjectAfterSalesReportMutation,
+  useDeleteProjectAfterSalesReportMutation
 } from '../../project-setup/api/projectApi';
 import {
   useGetAfterSalesSubStagesQuery,
   useGetAfterSalesTeamQuery
 } from '../api/afterSalesApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import TablePagination from '../../../components/ui/TablePagination';
+import WorkOrderRevisionAlertBanner, {
+  WorkOrderRevisionBadge
+} from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import WorkOrderTechSpecTab, { resolveS3DocumentHref } from '../../../components/ui/WorkOrderTechSpecTab';
 import SmartSelect from '../../../components/ui/SmartSelect';
 import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
@@ -64,12 +76,18 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [activeFilters, setActiveFilters] = useState<Record<string, string[]>>({});
-  const [sortField, setSortField] = useState('workOrderNumber');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sortField, setSortField] = useState('createdAt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   // Drawer / SubStages Management state
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
+  const [modalTab, setModalTab] = useState<'stages' | 'reports' | 'tech-spec'>('stages');
+  const [reportType, setReportType] = useState<'COMMISSIONING_REPORT' | 'MOM'>('COMMISSIONING_REPORT');
+  const [reportTitle, setReportTitle] = useState('');
+  const [isUploadingReport, setIsUploadingReport] = useState(false);
 
   // Add SubStage Modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -94,6 +112,122 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
   const [addSubStageTrigger, { isLoading: isAddingSubStage }] = useAddSubStageToMilestoneMutation();
   const [updateSubStageTrigger, { isLoading: isUpdatingSubStage }] = useUpdateSubStageMutation();
   const [deleteSubStageTrigger, { isLoading: isDeletingSubStage }] = useDeleteSubStageMutation();
+  const [addAfterSalesReport] = useAddProjectAfterSalesReportMutation();
+  const [deleteAfterSalesReport] = useDeleteProjectAfterSalesReportMutation();
+
+  const handleUploadAfterSalesReport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedProject) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please select a valid PDF file for the MOM or Commissioning Report.'
+        })
+      );
+      return;
+    }
+
+    setIsUploadingReport(true);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const woSlug = String(selectedProject.workOrderNumber || 'work-order')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-');
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const s3Key = `after-sales/work-orders/documents/${woSlug}/${Date.now()}_${cleanName}`;
+      const token =
+        (typeof window !== 'undefined' &&
+          (localStorage.getItem('mht_access_token') ||
+            localStorage.getItem('mht_token') ||
+            localStorage.getItem('token'))) ||
+        '';
+
+      const uploadRes = await fetch('/api/v1/s3/direct-upload', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          key: s3Key,
+          base64Data,
+          contentType: 'application/pdf'
+        })
+      });
+      const uploadJson = await uploadRes.json();
+      if (!uploadRes.ok || !uploadJson?.success) {
+        throw new Error(uploadJson?.message || 'PDF upload failed.');
+      }
+
+      const saved = await addAfterSalesReport({
+        id: selectedProject.id || selectedProject.workOrderNumber,
+        reportType,
+        title: reportTitle.trim(),
+        fileName: file.name,
+        key: uploadJson.key,
+        url: uploadJson.url,
+        permanentUrl: uploadJson.permanentUrl
+      }).unwrap();
+
+      setReportTitle('');
+      if (saved?.project) {
+        setSelectedProject((prev: any) =>
+          prev ? { ...prev, afterSalesReports: saved.project.afterSalesReports } : prev
+        );
+      }
+      refetchProjects();
+      dispatch(
+        addToast({
+          type: 'success',
+          message: saved?.message || `All set! "${file.name}" attached successfully.`
+        })
+      );
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || err?.message || 'We could not upload this PDF right now.'
+        })
+      );
+    } finally {
+      setIsUploadingReport(false);
+    }
+  };
+
+  const handleDeleteAfterSalesReport = async (reportId: string) => {
+    if (!selectedProject) return;
+    try {
+      const res = await deleteAfterSalesReport({
+        id: selectedProject.id || selectedProject.workOrderNumber,
+        reportId
+      }).unwrap();
+      if (res?.project) {
+        setSelectedProject((prev: any) =>
+          prev ? { ...prev, afterSalesReports: res.project.afterSalesReports } : prev
+        );
+      }
+      refetchProjects();
+      dispatch(addToast({ type: 'success', message: 'Report removed.' }));
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || 'We could not remove this report right now.'
+        })
+      );
+    }
+  };
 
   const rawProjects = useMemo(() => projectsData?.projects || [], [projectsData]);
   const masterSubStages = useMemo(() => subStagesData?.subStages || [], [subStagesData]);
@@ -297,6 +431,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
   return (
     <div className="space-y-6 pb-20">
+      <WorkOrderRevisionAlertBanner moduleKey="after-sales" projects={projectsList} />
       {/* Left-Aligned Sub-Tab Pill Bar (Matching Dispatch & Production) */}
       <div className="flex flex-wrap items-center justify-start gap-2">
         <div className="inline-flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200/80">
@@ -374,7 +509,19 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
           </div>
 
           {/* Table Container */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs">
+            <TablePagination
+              position="top"
+              page={page}
+              pageSize={pageSize}
+              total={filteredProjects.length}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              itemLabel="work orders"
+            />
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-50/80 text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
@@ -452,16 +599,46 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                       </td>
                     </tr>
                   ) : (
-                    filteredProjects.map((project: any, idx: number) => (
-                      <tr key={project.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="px-4 py-3.5 text-center text-slate-400 text-[11px] font-medium">{idx + 1}</td>
+                    filteredProjects
+                      .slice((page - 1) * pageSize, page * pageSize)
+                      .map((project: any, idx: number) => (
+                      <tr
+                        key={project.id}
+                        onDoubleClick={() => {
+                          setSelectedProject(project);
+                          setModalTab('stages');
+                        }}
+                        title="Double-click row to preview Work Order"
+                        className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                      >
+                        <td className="px-4 py-3.5 text-center text-slate-400 text-[11px] font-medium">
+                          {(page - 1) * pageSize + idx + 1}
+                        </td>
                         <td className="px-4 py-3.5 font-bold font-mono text-orange-600">
-                          <button
-                            onClick={() => setSelectedProject(project)}
-                            className="hover:underline text-left"
-                          >
-                            {project.workOrderNumber}
-                          </button>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              onClick={() => setSelectedProject(project)}
+                              className="hover:underline text-left"
+                            >
+                              {project.workOrderNumber}
+                            </button>
+                            <WorkOrderRevisionBadge project={project} moduleKey="after-sales" />
+                            {Array.isArray(project.afterSalesReports) && project.afterSalesReports.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedProject(project);
+                                  setModalTab('reports');
+                                }}
+                                title="View attached MOM / Commissioning Report PDFs"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold cursor-pointer hover:bg-emerald-100"
+                              >
+                                <FileText className="w-2.5 h-2.5" />
+                                <span>{project.afterSalesReports.length} PDF</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3.5 font-semibold text-slate-900">
                           <div className="flex items-center gap-1.5 flex-wrap">
@@ -529,7 +706,21 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                             </Link>
                             <button
                               type="button"
-                              onClick={() => setSelectedProject(project)}
+                              onClick={() => {
+                                setSelectedProject(project);
+                                setModalTab('reports');
+                              }}
+                              title="Attach or View MOM / Commissioning Reports (PDF)"
+                              className="p-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-700 transition-colors shadow-2xs shrink-0 cursor-pointer"
+                            >
+                              <FileText size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedProject(project);
+                                setModalTab('stages');
+                              }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200/80 rounded-xl transition-colors cursor-pointer shrink-0"
                             >
                               <Workflow className="w-3.5 h-3.5" />
@@ -543,6 +734,18 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              position="bottom"
+              page={page}
+              pageSize={pageSize}
+              total={filteredProjects.length}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              itemLabel="work orders"
+            />
           </div>
         </div>
       )}
@@ -591,8 +794,215 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
               </div>
             </div>
 
+            {/* Modal Sub-Tab Bar */}
+            <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setModalTab('stages')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'stages'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                Service Sub-Stages
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('reports')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'reports'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>MOM &amp; Commissioning Reports</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                    modalTab === 'reports' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {Array.isArray(selectedProject.afterSalesReports)
+                    ? selectedProject.afterSalesReports.length
+                    : 0}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('tech-spec')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'tech-spec'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <span>Technical Specification</span>
+                {(selectedProject.revisions?.length || 0) > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                      modalTab === 'tech-spec' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {selectedProject.currentRevision || 'REV'}
+                  </span>
+                )}
+              </button>
+            </div>
+
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-5 flex-1">
+              {modalTab === 'tech-spec' ? (
+                <WorkOrderTechSpecTab project={selectedProject} moduleKey="after-sales" />
+              ) : modalTab === 'reports' ? (
+                <div className="space-y-5">
+                  {/* Upload MOM / Commissioning Report Card */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      Attach MOM or Commissioning Report (PDF)
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                      <div className="sm:col-span-4">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Report Type<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
+                        <SmartSelect
+                          value={reportType}
+                          onChange={(e) => setReportType(e.target.value as 'COMMISSIONING_REPORT' | 'MOM')}
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl font-semibold"
+                        >
+                          <option value="COMMISSIONING_REPORT">Commissioning Report</option>
+                          <option value="MOM">MOM (Minutes of Meeting)</option>
+                        </SmartSelect>
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Title / Note (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={reportTitle}
+                          onChange={(e) => setReportTitle(e.target.value)}
+                          placeholder="e.g. Site Commissioning Sign-Off"
+                          className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="w-full flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs cursor-pointer transition-all">
+                          {isUploadingReport ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <span>Uploading...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload className="w-4 h-4" />
+                              <span>Upload PDF</span>
+                            </>
+                          )}
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            onChange={handleUploadAfterSalesReport}
+                            disabled={isUploadingReport}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Attached Reports List */}
+                  {!Array.isArray(selectedProject.afterSalesReports) ||
+                  selectedProject.afterSalesReports.length === 0 ? (
+                    <div className="p-10 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-1.5">
+                      <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-600">
+                        No MOM or Commissioning Report attached yet
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {selectedProject.afterSalesReports.map((rep: any) => {
+                        const href = resolveS3DocumentHref(rep);
+                        const isMom = String(rep.reportType || '').toUpperCase() === 'MOM';
+                        return (
+                          <div
+                            key={rep.id || rep.key}
+                            className="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-9 h-9 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
+                                <FileText className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                      isMom
+                                        ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}
+                                  >
+                                    {isMom ? 'MOM' : 'Commissioning Report'}
+                                  </span>
+                                  <span className="text-xs font-extrabold text-slate-900 truncate">
+                                    {rep.title || rep.fileName}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {rep.fileName}
+                                  {rep.uploadedByName ? ` • ${rep.uploadedByName}` : ''}
+                                  {rep.uploadedAt
+                                    ? ` • ${new Date(rep.uploadedAt).toLocaleDateString('en-IN', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                        year: 'numeric'
+                                      })}`
+                                    : ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {href && (
+                                <>
+                                  <a
+                                    href={href}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-colors"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5 text-orange-500" />
+                                    <span>See PDF</span>
+                                  </a>
+                                  <a
+                                    href={href}
+                                    download={rep.fileName || 'Report.pdf'}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-colors"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>Download PDF</span>
+                                  </a>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAfterSalesReport(rep.id)}
+                                title="Remove Report"
+                                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
               {/* Project Metadata Banner */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs">
                 <div>
@@ -719,6 +1129,8 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
           </div>
         </div>

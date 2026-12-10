@@ -39,6 +39,7 @@ import {
 } from '../api/projectApi';
 import { setActiveProjectId, addToast } from '../../../store/uiSlice';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import WorkOrderRevisionAlertBanner from '../../../components/ui/WorkOrderRevisionAlertBanner';
 
 type KanbanViewMode = 'kanban' | 'gantt' | 'health';
 
@@ -471,6 +472,7 @@ export default function ProjectKanbanTab() {
 
   return (
     <div className="space-y-6">
+      <WorkOrderRevisionAlertBanner moduleKey="project-setup" projects={projects} />
       {/* ======================================================== */}
       {/* 1. TOP BAR: PROJECT SELECTOR & METADATA CHIPS            */}
       {/* ======================================================== */}

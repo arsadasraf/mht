@@ -18,7 +18,8 @@ import {
   ArrowUpDown,
   Mail,
   ShieldCheck,
-  Award
+  Award,
+  BarChart3
 } from 'lucide-react';
 import DesignDashboardHeader from './DesignDashboardHeader';
 import { useGetProjectsQuery } from '../../../project-setup/api/projectApi';
@@ -63,6 +64,7 @@ interface EngineerMetric {
 
 export default function EngineerPerformanceSubTab() {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [showSummary, setShowSummary] = useState(false);
   const [viewMode, setViewMode] = useState<'GRID' | 'TABLE'>('GRID');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedEngineer, setSelectedEngineer] = useState<EngineerMetric | null>(null);
@@ -83,17 +85,21 @@ export default function EngineerPerformanceSubTab() {
     const now = new Date();
     const userMap = new Map<string, EngineerMetric>();
 
-    // Seed all team users from Master
+    // Seed all active Design Team members from Master
     teamUsers.forEach((u: any) => {
+      if (u.isActive === false) return;
       const uId = String(u.id || u._id || '').trim();
-      const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.name || u.email || 'Design Engineer';
+      const fullName =
+        String(u.fullName || u.name || `${u.firstName || ''} ${u.lastName || ''}`).trim() ||
+        u.email ||
+        'Design Engineer';
       if (uId) {
         userMap.set(uId, {
           userId: uId,
           name: fullName,
           email: u.email || '',
-          role: u.role || 'Design Engineer',
-          department: u.department || 'Mechanical Design',
+          role: u.designation || u.roleName || u.role || 'Design Engineer',
+          department: u.departmentLabel || u.department || 'Design Engineering',
           totalAssigned: 0,
           completed: 0,
           inProgress: 0,
@@ -107,28 +113,58 @@ export default function EngineerPerformanceSubTab() {
       }
     });
 
+    // Also build a name-to-id lookup so assignments matched by engineer name never create duplicates
+    const nameToId = new Map<string, string>();
+    userMap.forEach((val, key) => {
+      nameToId.set(val.name.toLowerCase(), key);
+    });
+
     // Filter projects if selectedProjectId is set
     const activeProjects = selectedProjectId
       ? projects.filter((p: any) => p.projectId === selectedProjectId || p.workOrderNumber === selectedProjectId)
       : projects;
 
-    // Iterate through all projects and milestones
+    // Iterate through all projects and Design milestones only
     activeProjects.forEach((proj: any) => {
       const milestones = Array.isArray(proj.milestones) ? proj.milestones : [];
       milestones.forEach((m: any) => {
         const subStages = Array.isArray(m.subStages) ? m.subStages : [];
         subStages.forEach((sub: any) => {
-          const assignedId = String(sub.assignedToUserId || '').trim();
-          const assignedName = sub.assignedToName || 'Unassigned';
+          const deptMod = String(sub.departmentModule || m.departmentModule || 'design').toLowerCase();
+          if (deptMod !== 'design') return;
 
-          // Ensure entry exists in userMap
-          if (assignedId && !userMap.has(assignedId)) {
+          const rawAssignedName = String(
+            sub.assignedToUserName ||
+              sub.assignedToName ||
+              m.assignedToUserName ||
+              proj.leadDesignEngineerName ||
+              ''
+          ).trim();
+          const rawAssignedId = String(
+            sub.assignedToUserId ||
+              m.assignedToUserId ||
+              proj.leadDesignEngineerId ||
+              ''
+          ).trim();
+
+          const assignedId =
+            (rawAssignedId && userMap.has(rawAssignedId) ? rawAssignedId : '') ||
+            (rawAssignedName ? nameToId.get(rawAssignedName.toLowerCase()) || '' : '') ||
+            rawAssignedId;
+          const assignedName =
+            (assignedId && userMap.get(assignedId)?.name) || rawAssignedName;
+
+          // Never create phantom "Unassigned" engineer rows
+          if (!assignedId || !assignedName) return;
+
+          // Ensure entry exists in userMap for historical assigned engineers
+          if (!userMap.has(assignedId)) {
             userMap.set(assignedId, {
               userId: assignedId,
               name: assignedName,
-              email: sub.assignedToEmail || '',
+              email: sub.assignedToUserEmail || sub.assignedToEmail || m.assignedToUserEmail || '',
               role: 'Design Engineer',
-              department: 'Mechanical Design',
+              department: 'Design Engineering',
               totalAssigned: 0,
               completed: 0,
               inProgress: 0,
@@ -139,9 +175,11 @@ export default function EngineerPerformanceSubTab() {
               onTimeRate: 100,
               subStages: []
             });
+            nameToId.set(assignedName.toLowerCase(), assignedId);
           }
 
-          const targetDateObj = sub.targetDate ? new Date(sub.targetDate) : null;
+          const rawTargetDate = sub.targetEndDate || sub.targetDate || null;
+          const targetDateObj = rawTargetDate ? new Date(rawTargetDate) : null;
           const isOverdue = Boolean(targetDateObj && targetDateObj < now && sub.status !== 'COMPLETED');
           const daysLeft = targetDateObj
             ? Math.ceil((targetDateObj.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
@@ -153,11 +191,13 @@ export default function EngineerPerformanceSubTab() {
 
           const subStageItem = {
             id: sub.id || `${proj.projectId}-${sub.title}`,
-            subStageCode: sub.stageCode || sub.code || 'SUB-STG',
+            subStageCode: sub.subStageCode || sub.stageCode || sub.code || 'SUB-STG',
             title: sub.title || 'Design Activity',
             status: String(sub.status || 'NOT_STARTED').toUpperCase(),
-            progressPercent: Number(sub.progressPercent) || (sub.status === 'COMPLETED' ? 100 : 0),
-            targetDate: sub.targetDate || null,
+            progressPercent:
+              Number(sub.completionPercent ?? sub.progressPercent) ||
+              (sub.status === 'COMPLETED' ? 100 : 0),
+            targetDate: rawTargetDate,
             isOverdue,
             daysLeft,
             remarks: remarksText,
@@ -316,7 +356,8 @@ export default function EngineerPerformanceSubTab() {
         onProjectChange={(pid) => setSelectedProjectId(pid)}
       />
 
-      {/* Aggregate Team Performance KPI Strip */}
+      {/* Aggregate Team Performance KPI Strip (Hidden by Default) */}
+      {showSummary && (
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
           <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Design Engineers</div>
@@ -361,6 +402,7 @@ export default function EngineerPerformanceSubTab() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Dedicated Toolbar (AGENTS.md Universal Table Architecture) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -384,8 +426,21 @@ export default function EngineerPerformanceSubTab() {
           )}
         </div>
 
-        {/* Right Side: View Mode Toggle & Reset Button */}
+        {/* Right Side: Summary Toggle, View Mode Toggle & Reset Button */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSummary((prev) => !prev)}
+            className={`px-3 py-2 rounded-xl border text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+              showSummary
+                ? 'bg-orange-50 border-orange-200 text-orange-700'
+                : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600'
+            }`}
+          >
+            <BarChart3 size={13} />
+            <span>{showSummary ? 'Hide Summary' : 'Summary'}</span>
+          </button>
+
           {isFiltered && (
             <button
               type="button"

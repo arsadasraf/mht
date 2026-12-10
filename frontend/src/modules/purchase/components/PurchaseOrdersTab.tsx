@@ -278,9 +278,6 @@ export default function PurchaseOrdersTab() {
             <td style="padding: 6px 7px; font-weight: bold; color: #0f172a; border-right: 1px solid #0f172a;">
               <div>${nameStr}${revBadgeHtml}</div>
             </td>
-            <td style="padding: 6px 7px; color: #334155; border-right: 1px solid #0f172a;">
-              ${cleanDesc || '—'}
-            </td>
             <td style="padding: 6px 7px; text-align: center; font-family: monospace; border-right: 1px solid #0f172a;">${item.hsnCode || '—'}</td>
             <td style="padding: 6px 7px; text-align: center; font-weight: 600; border-right: 1px solid #0f172a;">${item.quantity?.baseUom || item.uom || 'Nos'}</td>
             <td style="padding: 6px 7px; text-align: right; font-family: monospace; font-weight: bold; border-right: 1px solid #0f172a;">${qty}</td>
@@ -399,6 +396,10 @@ export default function PurchaseOrdersTab() {
                     <span style="font-family: monospace;">${formatDate(printTotal.poDate || po.createdAt)}</span>
                   </div>
                   <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                    <span style="color: #475569;">Delivery Date:</span>
+                    <span style="font-family: monospace; font-weight: bold;">${(po.deliveryDate || printTotal.deliveryDate) ? formatDate(po.deliveryDate || printTotal.deliveryDate) : '—'}</span>
+                  </div>
+                  <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
                     <span style="color: #475569;">Work Order Ref:</span>
                     <span style="font-family: monospace; font-weight: bold; color: #c2410c;">${po.projectId || 'GENERAL-STOCK'}</span>
                   </div>
@@ -419,8 +420,7 @@ export default function PurchaseOrdersTab() {
                   <thead>
                     <tr style="background: #f1f5f9; border-bottom: 1px solid #0f172a; font-size: 10px; text-transform: uppercase; font-weight: bold;">
                       <th style="padding: 6px 4px; width: 28px; text-align: center; border-right: 1px solid #0f172a;">#</th>
-                      <th style="padding: 6px; width: 155px; border-right: 1px solid #0f172a;">Item Name</th>
-                      <th style="padding: 6px; border-right: 1px solid #0f172a;">Description</th>
+                      <th style="padding: 6px; border-right: 1px solid #0f172a;">Item Name</th>
                       <th style="padding: 6px; width: 75px; text-align: center; border-right: 1px solid #0f172a;">HSN/SAC</th>
                       <th style="padding: 6px; width: 50px; text-align: center; border-right: 1px solid #0f172a;">UOM</th>
                       <th style="padding: 6px; width: 55px; text-align: right; border-right: 1px solid #0f172a;">Qty</th>
@@ -952,10 +952,11 @@ export default function PurchaseOrdersTab() {
           const matchVendor = (po.vendorName || po.vendorId?.name)?.toLowerCase().includes(q);
           const matchPrj = po.projectId?.toLowerCase().includes(q);
           const matchNotes = po.notes?.toLowerCase().includes(q);
+          const matchDeliveryDate = String(po.deliveryDate || po.totalAmount?.deliveryDate || '').toLowerCase().includes(q);
           const matchItems = po.items?.some((it: any) =>
             (it.itemName || it.itemCode || it.materialName || '').toLowerCase().includes(q)
           );
-          if (!matchPo && !matchVendor && !matchPrj && !matchNotes && !matchItems) return false;
+          if (!matchPo && !matchVendor && !matchPrj && !matchNotes && !matchDeliveryDate && !matchItems) return false;
         }
 
         // Column filters
@@ -985,6 +986,9 @@ export default function PurchaseOrdersTab() {
         } else if (sortField === 'items' || sortField === 'itemsCount') {
           valA = a.items?.[0]?.itemName || a.items?.[0]?.itemCode || '';
           valB = b.items?.[0]?.itemName || b.items?.[0]?.itemCode || '';
+        } else if (sortField === 'deliveryDate') {
+          valA = a.deliveryDate || a.totalAmount?.deliveryDate || '';
+          valB = b.deliveryDate || b.totalAmount?.deliveryDate || '';
         }
 
         if (typeof valA === 'string') {
@@ -1288,6 +1292,21 @@ export default function PurchaseOrdersTab() {
                     align="right"
                   />
                 </th>
+                <th className="py-3 px-4 min-w-[125px]">
+                  <ExcelColumnFilter
+                    title="Delivery Date"
+                    columnKey="deliveryDate"
+                    distinctValues={[]}
+                    selectedValues={null}
+                    onFilterChange={() => {}}
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={(f, d) => {
+                      setSortField(f);
+                      setSortDirection(d);
+                    }}
+                  />
+                </th>
                 <th className="py-3 px-4 w-36 text-center">
                   <ExcelColumnFilter
                     title="Status"
@@ -1311,14 +1330,14 @@ export default function PurchaseOrdersTab() {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {isLoading ? (
                 <tr>
-                  <td colSpan={10} className="text-center py-10 text-slate-400">
+                  <td colSpan={11} className="text-center py-10 text-slate-400">
                     <div className="w-5 h-5 border-2 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                     <span>Loading purchase orders...</span>
                   </td>
                 </tr>
               ) : filteredPos.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="text-center py-12 text-slate-400">
+                  <td colSpan={11} className="text-center py-12 text-slate-400">
                     <IndianRupee size={28} className="mx-auto text-slate-300 mb-2" />
                     <div className="font-semibold text-slate-600">No purchase orders found.</div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
@@ -1398,6 +1417,29 @@ export default function PurchaseOrdersTab() {
                       {/* Total Amount */}
                       <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
                         {formatIndianCurrency(total)}
+                      </td>
+
+                      {/* Delivery Date */}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {(() => {
+                          const rawDel = po.deliveryDate || po.totalAmount?.deliveryDate || '';
+                          if (!rawDel) return <span className="text-slate-400 text-[11px]">—</span>;
+                          const delTime = new Date(rawDel).getTime();
+                          const isClosed = po.status === 'FULL_RECEIVED' || po.status === 'CLOSED';
+                          const isOverdue = !isClosed && !Number.isNaN(delTime) && delTime < new Date().setHours(0, 0, 0, 0);
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold border ${
+                                isOverdue
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              <Calendar size={11} className={isOverdue ? 'text-red-500' : 'text-slate-400'} />
+                              {formatDate(rawDel)}
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       {/* 4-Stage Status Dropdown (Change Manually or Auto-synced) */}
@@ -1686,6 +1728,17 @@ export default function PurchaseOrdersTab() {
                       <Calendar size={12} className="text-slate-400" />
                       <span>PO Date: {formatDate(selectedPoForPreview.totalAmount?.poDate || selectedPoForPreview.createdAt)}</span>
                     </div>
+                    <div className="text-[11px] text-slate-600 mt-1 flex items-center gap-1">
+                      <Truck size={12} className="text-orange-500" />
+                      <span>
+                        Delivery Date:{' '}
+                        <span className="font-bold text-slate-800">
+                          {(selectedPoForPreview.deliveryDate || selectedPoForPreview.totalAmount?.deliveryDate)
+                            ? formatDate(selectedPoForPreview.deliveryDate || selectedPoForPreview.totalAmount?.deliveryDate)
+                            : '—'}
+                        </span>
+                      </span>
+                    </div>
                   </div>
 
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
@@ -1721,8 +1774,7 @@ export default function PurchaseOrdersTab() {
                       <thead className="bg-slate-100/60 text-slate-600 font-semibold text-[11px] uppercase tracking-wider border-b border-slate-200">
                         <tr>
                           <th className="py-2.5 px-3 w-10">#</th>
-                          <th className="py-2.5 px-3 min-w-[200px]">Item Name</th>
-                          <th className="py-2.5 px-3 min-w-[220px]">Description</th>
+                          <th className="py-2.5 px-3 min-w-[240px]">Item Name</th>
                           <th className="py-2.5 px-3">HSN</th>
                           <th className="py-2.5 px-3 text-center">UOM</th>
                           <th className="py-2.5 px-3 text-right">Qty</th>
@@ -1765,9 +1817,6 @@ export default function PurchaseOrdersTab() {
                                     </span>
                                   )}
                                 </div>
-                              </td>
-                              <td className="py-2.5 px-3 text-xs text-slate-600">
-                                {cleanDesc || '—'}
                               </td>
                               <td className="py-2.5 px-3 font-mono text-slate-500">{item.hsnCode || '—'}</td>
                               <td className="py-2.5 px-3 text-center font-semibold text-slate-700">

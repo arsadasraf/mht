@@ -38,7 +38,11 @@ import {
   Printer,
   Download,
   IndianRupee,
-  CalendarCheck
+  CalendarCheck,
+  Upload,
+  ExternalLink,
+  Loader2,
+  GitBranch
 } from 'lucide-react';
 import {
   useGetProjectsQuery,
@@ -51,8 +55,36 @@ import {
 } from '../api/projectApi';
 import { setActiveProjectId, addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import WorkOrderTechSpecTab, { resolveS3DocumentHref } from '../../../components/ui/WorkOrderTechSpecTab';
+import {
+  getWorkOrderPdfTemplate,
+  buildMachineD27Items,
+  buildSparesModZ220Items
+} from '../utils/workOrderPdfLayout';
+import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
+
+const PROJECT_ORDER_TYPES = [
+  'POWER SECTOR',
+  'AUTOMOTIVE SECTOR',
+  'ELECTRICAL SECTOR',
+  'TABLE TOP SECTOR',
+  'MODIFICATION',
+  'SPARES'
+] as const;
+
+const PROJECT_COST_CENTERS = ['MACHINE', 'MODIFICATION', 'SPARES'] as const;
+
+const DEFAULT_ORDER_TYPE_PREFIXES: Record<string, string> = {
+  'POWER SECTOR': 'A',
+  'AUTOMOTIVE SECTOR': 'B',
+  'ELECTRICAL SECTOR': 'C',
+  'TABLE TOP SECTOR': 'D',
+  MODIFICATION: 'SP',
+  SPARES: 'Z'
+};
 
 export default function ProjectsTab() {
   const router = useRouter();
@@ -62,6 +94,7 @@ export default function ProjectsTab() {
   const { data, isLoading } = useGetProjectsQuery({});
   const { data: customerPoData, refetch: refetchAvailablePos } = useGetAvailableCustomerPosQuery();
   const { data: stageMastersData } = useGetStageMastersQuery();
+  const { data: projectGovernanceData } = useGetModuleGovernanceQuery('project-setup');
   const [createProject, { isLoading: isCreating }] = useCreateProjectMutation();
   const [approveProject, { isLoading: isApproving }] = useApproveProjectMutation();
   const [updateProject, { isLoading: isUpdating }] = useUpdateProjectMutation();
@@ -71,6 +104,19 @@ export default function ProjectsTab() {
   const masterPolicy = useMemo(
     () => (stageMastersData as any)?.prefixLockPolicy || {},
     [stageMastersData]
+  );
+
+  const governancePrefixPolicy = useMemo(
+    () => (projectGovernanceData as any)?.config?.prefixPolicy || {},
+    [projectGovernanceData]
+  );
+
+  const orderTypePrefixMap = useMemo<Record<string, string>>(
+    () => ({
+      ...DEFAULT_ORDER_TYPE_PREFIXES,
+      ...(governancePrefixPolicy.orderTypePrefixes || {})
+    }),
+    [governancePrefixPolicy]
   );
 
   // Live 1-second ticker for real-time Edit & Delete countdown display
@@ -270,6 +316,8 @@ export default function ProjectsTab() {
   // Column-Based Excel Filters State
   const [excelFilters, setExcelFilters] = useState<{
     workOrderNumber: string[] | null;
+    orderType: string[] | null;
+    costCenter: string[] | null;
     projectId: string[] | null;
     customerPoNumber: string[] | null;
     customerName: string[] | null;
@@ -278,6 +326,8 @@ export default function ProjectsTab() {
     status: string[] | null;
   }>({
     workOrderNumber: null,
+    orderType: null,
+    costCenter: null,
     projectId: null,
     customerPoNumber: null,
     customerName: null,
@@ -289,15 +339,21 @@ export default function ProjectsTab() {
   // Sorting State
   const [sortField, setSortField] = useState<string>('createdAt');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchTerm, excelFilters, sortField, sortDirection, pageSize]);
 
   const handleSortChange = (field: string, direction: 'asc' | 'desc') => {
     setSortField(field);
     setSortDirection(direction);
   };
 
-  // Clickable Preview Dossier Modal State (with 4 tabbed views)
+  // Clickable Preview Dossier Modal State (with 7 tabbed views)
   const [previewProject, setPreviewProject] = useState<any | null>(null);
-  const [dossierActiveTab, setDossierActiveTab] = useState<'basic' | 'bom-boq' | 'stages' | 'design-substages'>('basic');
+  const [dossierActiveTab, setDossierActiveTab] = useState<'basic' | 'tech-spec' | 'bom-boq' | 'stages' | 'design-substages' | 'revisions' | 'mom-commissioning'>('basic');
 
   // Keep previewProject synchronized with latest projects query data (so live BOM & BOQ updates show immediately)
   useEffect(() => {
@@ -328,6 +384,33 @@ export default function ProjectsTab() {
   const [editProjectId, setEditProjectId] = useState<string | null>(null);
   const [creationMode, setCreationMode] = useState<'CUSTOMER_PO' | 'DIRECT'>('CUSTOMER_PO');
   const [selectedPoId, setSelectedPoId] = useState('');
+  const [editingLinkedPoLabel, setEditingLinkedPoLabel] = useState('');
+
+  // Dedicated Work Order Revision Modal State (Only for Already-Approved Work Orders)
+  const [revisionTargetProject, setRevisionTargetProject] = useState<any | null>(null);
+  const [revNextCode, setRevNextCode] = useState('REV-1');
+  const [revReason, setRevReason] = useState('');
+  const [revQty, setRevQty] = useState('1');
+  const [revUnit, setRevUnit] = useState('Nos.');
+  const [revOrderType, setRevOrderType] = useState('');
+  const [revCostCenter, setRevCostCenter] = useState('');
+  const [revTechSpec, setRevTechSpec] = useState('NA');
+  const [revTechSpecPdf, setRevTechSpecPdf] = useState<any | null>(null);
+  const [isUploadingRevPdf, setIsUploadingRevPdf] = useState(false);
+  const [revMachineModel, setRevMachineModel] = useState('');
+  const [revProductDescription, setRevProductDescription] = useState('');
+  const [revDeliveryCommitmentDate, setRevDeliveryCommitmentDate] = useState('');
+  const [revTargetDispatchDate, setRevTargetDispatchDate] = useState('');
+  const [revStages, setRevStages] = useState<
+    Array<{
+      stageCode: string;
+      title: string;
+      leadRole: string;
+      weightPercent: number;
+      targetDate: string;
+      notes: string;
+    }>
+  >([]);
 
   // Delete Confirmation Modal State
   const [deleteConfirm, setDeleteConfirm] = useState<{
@@ -336,14 +419,17 @@ export default function ProjectsTab() {
   } | null>(null);
 
   // Form State
+  const [orderType, setOrderType] = useState('');
   const [workOrderNumber, setWorkOrderNumber] = useState('');
   const [projectId, setProjectId] = useState('');
   const [projectName, setProjectName] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [machineModel, setMachineModel] = useState('');
   const [productDescription, setProductDescription] = useState('');
-  const [costCenter, setCostCenter] = useState('Modification');
+  const [costCenter, setCostCenter] = useState('');
   const [techSpec, setTechSpec] = useState('NA');
+  const [techSpecPdf, setTechSpecPdf] = useState<any | null>(null);
+  const [isUploadingTechSpecPdf, setIsUploadingTechSpecPdf] = useState(false);
   const [deliveryCommitmentDate, setDeliveryCommitmentDate] = useState('');
   const [targetDispatchDate, setTargetDispatchDate] = useState('');
   const [currency, setCurrency] = useState('INR');
@@ -429,31 +515,42 @@ export default function ProjectsTab() {
     setConfiguredStages(stagesToUse);
   };
 
-  // Generate Suggested Next Work Order Number from Master Policy (Guaranteed Collision-Free)
-  const generateSuggestedIds = () => {
+  // Generate Suggested Next Work Order Number from Master Policy + Order Type Prefix (Guaranteed Collision-Free)
+  const generateSuggestedIds = (selectedOrderType?: string) => {
     const currentYear = new Date().getFullYear();
     const policy = (stageMastersData as any)?.prefixLockPolicy || {};
-    const prefix = String(policy.workOrderPrefix || 'WO').trim().toUpperCase().replace(/-+$/, '');
-    const startSeq = Number(policy.workOrderStartSeq || policy.projectStartSeq) || 1001;
+    const govPolicy = governancePrefixPolicy || {};
+    const normalizedType = String(selectedOrderType ?? '').trim().toUpperCase();
+    const typePrefix = normalizedType ? orderTypePrefixMap[normalizedType] : '';
+    const rawPrefix =
+      typePrefix ||
+      govPolicy.workOrderPrefix ||
+      policy.workOrderPrefix ||
+      'WO';
+    const prefix = String(rawPrefix).trim().toUpperCase().replace(/-+$/, '');
+    // Pure <PREFIX>-<AUTO_INCREMENT> format starting from 1 (no year, no zero-padding)
+    const targetLead = `${prefix}-`;
 
     const usedNumbers = new Set<string>();
-    let maxSeq = startSeq - 1;
+    let maxSeq = 0;
     projects.forEach((p: any) => {
       const wo = String(p.workOrderNumber || p.projectId || '').trim().toUpperCase();
       if (wo) usedNumbers.add(wo);
       if (p.projectId) usedNumbers.add(String(p.projectId).trim().toUpperCase());
-      const match = wo.match(/-(\d+)$/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (!isNaN(num) && num > maxSeq) maxSeq = num;
+      if (wo.startsWith(targetLead.toUpperCase())) {
+        const suffix = wo.slice(targetLead.length);
+        if (/^\d+$/.test(suffix)) {
+          const num = parseInt(suffix, 10);
+          if (!isNaN(num) && num > maxSeq) maxSeq = num;
+        }
       }
     });
 
-    let candidateSeq = Math.max(startSeq, maxSeq + 1);
-    let nextWo = `${prefix}-${currentYear}-${String(candidateSeq).padStart(4, '0')}`;
+    let candidateSeq = Math.max(1, maxSeq + 1);
+    let nextWo = `${targetLead}${candidateSeq}`;
     while (usedNumbers.has(nextWo.toUpperCase())) {
       candidateSeq += 1;
-      nextWo = `${prefix}-${currentYear}-${String(candidateSeq).padStart(4, '0')}`;
+      nextWo = `${targetLead}${candidateSeq}`;
     }
 
     setWorkOrderNumber(nextWo);
@@ -483,15 +580,18 @@ export default function ProjectsTab() {
     refetchAvailablePos();
     setModalMode('CREATE');
     setEditProjectId(null);
-    generateSuggestedIds();
+    setOrderType('');
+    generateSuggestedIds('');
     setConfiguredStages([]); // User adds their own stages, not by default!
     setSelectedPoId('');
+    setEditingLinkedPoLabel('');
     setProjectName('');
     setCustomerName('');
     setMachineModel('');
     setProductDescription('');
-    setCostCenter('Modification');
+    setCostCenter('');
     setTechSpec('NA');
+    setTechSpecPdf(null);
     setDeliveryCommitmentDate('');
     setTargetDispatchDate('');
     setAmount('');
@@ -499,8 +599,18 @@ export default function ProjectsTab() {
     setIsModalOpen(true);
   };
 
-  // Open Edit Modal pre-filled
+  // Open Edit Modal pre-filled (Strictly for Unapproved Work Orders)
   const handleOpenEditModal = (project: any) => {
+    if (project.status !== 'CREATED') {
+      dispatch(
+        addToast({
+          type: 'warning',
+          title: 'Work Order Already Approved',
+          message: 'Approved Work Orders cannot be edited directly. Use the Revise Work Order button instead.'
+        })
+      );
+      return;
+    }
     const check = checkProjectTimeWindow(project, 'EDIT');
     if (!check.allowed) {
       dispatch(
@@ -514,14 +624,17 @@ export default function ProjectsTab() {
     }
     setModalMode('EDIT');
     setEditProjectId(project.id || project.projectId);
+    setOrderType(project.orderType || '');
     setWorkOrderNumber(project.workOrderNumber || '');
     setProjectId(project.projectId || '');
     setProjectName(project.projectName || '');
     setCustomerName(project.customerName || '');
     setMachineModel(project.machineModel || '');
     setProductDescription(project.productDescription || '');
-    setCostCenter(project.costCenter || project.contractValue?.costCenter || 'Modification');
+    const rawCc = String(project.costCenter || project.contractValue?.costCenter || '').trim().toUpperCase();
+    setCostCenter(rawCc === 'MODFICATION' ? 'MODIFICATION' : rawCc);
     setTechSpec(project.techSpec || project.contractValue?.techSpec || 'NA');
+    setTechSpecPdf(project.techSpecPdf || project.contractValue?.techSpecPdf || null);
     setDeliveryCommitmentDate(
       project.deliveryCommitmentDate
         ? new Date(project.deliveryCommitmentDate).toISOString().split('T')[0]
@@ -536,6 +649,18 @@ export default function ProjectsTab() {
     setAmount(String(project.contractValue?.amount || ''));
     setExchangeRate(Number(project.contractValue?.exchangeRate || 1.0));
     setSelectedPoId(project.customerPoId || '');
+    const linkedPoNum = project.customerPoNumber || project.customerPoRef?.poNumber || '';
+    if (project.customerPoId && linkedPoNum) {
+      const custPrefix = project.customerCode ? `${project.customerCode} — ` : '';
+      const commitPart = project.deliveryCommitmentDate
+        ? ` • Commitment: ${formatDate(project.deliveryCommitmentDate)}`
+        : '';
+      setEditingLinkedPoLabel(
+        `${linkedPoNum} • ${custPrefix}${project.customerName || 'Customer'} • (${project.machineModel || 'Machine'})${commitPart}`
+      );
+    } else {
+      setEditingLinkedPoLabel('');
+    }
     setCreationMode(project.customerPoNumber ? 'CUSTOMER_PO' : 'DIRECT');
 
     if (project.milestones && project.milestones.length > 0) {
@@ -574,24 +699,34 @@ export default function ProjectsTab() {
     const po = availablePos.find((p: any) => p._id === poId || p.id === poId);
     if (po) {
       const cust = po.companyName || po.customerName || '';
-      const firstItem = po.items?.[0];
-      const model = firstItem?.modelCode || firstItem?.description || 'Precision Winding Machine';
+      const poItemsList: any[] = Array.isArray(po.items) ? po.items : [];
+      const firstItem = poItemsList[0];
+      const model = String(firstItem?.modelCode || firstItem?.description || '').trim();
 
-      const fullDesc = (po.items || [])
+      const fullDesc = poItemsList
         .map((it: any, idx: number) => {
-          const parts: string[] = [];
-          if (it.modelCode) parts.push(`Model: ${it.modelCode}`);
-          if (it.description) parts.push(it.description);
-          if (it.specifications) parts.push(`Specs: ${it.specifications}`);
-          if (it.quantity) parts.push(`Qty: ${it.quantity} ${it.uom || 'Nos'}`);
-          return `#${idx + 1} — ${parts.join(' | ')}`;
+          const rawModel = String(it.modelCode || '').trim();
+          const rawDesc = String(it.description || '').trim();
+          const rawSpec = String(it.specifications || '').trim();
+          const lines: string[] = [];
+          if (poItemsList.length > 1 && rawModel && rawModel.toLowerCase() !== model.toLowerCase()) {
+            lines.push(rawModel);
+          }
+          if (rawDesc && rawDesc.toLowerCase() !== rawModel.toLowerCase()) {
+            lines.push(rawDesc);
+          }
+          if (rawSpec && !rawDesc.includes(rawSpec)) {
+            lines.push(rawSpec);
+          }
+          return lines.join('\n');
         })
+        .filter(Boolean)
         .join('\n');
 
       setCustomerName(cust);
       setMachineModel(model);
       setProductDescription(fullDesc);
-      setProjectName(`${cust} — ${model} Execution`);
+      setProjectName(model ? `${cust} — ${model}` : cust);
 
       if (po.totalAmount) {
         setCurrency(po.totalAmount.currency || 'INR');
@@ -604,6 +739,351 @@ export default function ProjectsTab() {
         setDeliveryCommitmentDate(commDate);
         setTargetDispatchDate(commDate);
       }
+    }
+  };
+
+  const handleTechSpecPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please select a valid PDF file for the Technical Specification Sheet.'
+        })
+      );
+      return;
+    }
+
+    setIsUploadingTechSpecPdf(true);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const woSlug = String(workOrderNumber || 'work-order')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-');
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const s3Key = `project-setup/work-orders/documents/${woSlug}/${Date.now()}_${cleanName}`;
+      const token =
+        (typeof window !== 'undefined' &&
+          (localStorage.getItem('mht_access_token') || localStorage.getItem('mht_token') || localStorage.getItem('token'))) ||
+        '';
+
+      const res = await fetch('/api/v1/s3/direct-upload', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          key: s3Key,
+          base64Data,
+          contentType: 'application/pdf'
+        })
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.message || 'Upload failed.');
+      }
+
+      const actorName =
+        `${currentUser?.firstName || ''} ${currentUser?.lastName || ''}`.trim() ||
+        currentUser?.name ||
+        currentUser?.email ||
+        'User';
+
+      setTechSpecPdf({
+        fileName: file.name,
+        key: json.key,
+        url: json.url,
+        permanentUrl: json.permanentUrl,
+        uploadedAt: new Date().toISOString(),
+        uploadedByName: actorName
+      });
+
+      dispatch(
+        addToast({
+          type: 'success',
+          message: `All set! "${file.name}" uploaded as Technical Specification Sheet.`
+        })
+      );
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.message || 'We could not upload the Technical Specification PDF right now.'
+        })
+      );
+    } finally {
+      setIsUploadingTechSpecPdf(false);
+    }
+  };
+
+  // Open Dedicated Work Order Revision Modal (Only After First Approval)
+  const handleOpenRevisionModal = (project: any) => {
+    if (!project || project.status === 'CREATED') return;
+    const existingRevCount = Array.isArray(project.revisions) ? project.revisions.length : 0;
+    const pendingPayload = project.pendingRevision?.proposedPayload || null;
+
+    setRevisionTargetProject(project);
+    setRevNextCode(`REV-${existingRevCount + 1}`);
+    setRevReason(project.pendingRevision?.description || '');
+    setRevQty(project.pendingRevision?.qty || '1');
+    setRevUnit(project.pendingRevision?.unit || 'Nos.');
+    setRevOrderType(pendingPayload?.orderType || project.orderType || '');
+    const rawCc = String(
+      pendingPayload?.costCenter || project.costCenter || project.contractValue?.costCenter || ''
+    )
+      .trim()
+      .toUpperCase();
+    setRevCostCenter(rawCc === 'MODFICATION' ? 'MODIFICATION' : rawCc);
+    setRevTechSpec(pendingPayload?.techSpec || project.techSpec || project.contractValue?.techSpec || 'NA');
+    setRevTechSpecPdf(
+      pendingPayload?.techSpecPdf !== undefined
+        ? pendingPayload.techSpecPdf
+        : project.techSpecPdf || project.contractValue?.techSpecPdf || null
+    );
+    setRevMachineModel(pendingPayload?.machineModel || project.machineModel || '');
+    setRevProductDescription(
+      pendingPayload?.productDescription !== undefined
+        ? pendingPayload.productDescription
+        : project.productDescription || ''
+    );
+    const commDateSrc = pendingPayload?.deliveryCommitmentDate || project.deliveryCommitmentDate;
+    setRevDeliveryCommitmentDate(
+      commDateSrc ? new Date(commDateSrc).toISOString().split('T')[0] : ''
+    );
+    const dispDateSrc = pendingPayload?.targetDispatchDate || project.targetDispatchDate;
+    setRevTargetDispatchDate(
+      dispDateSrc ? new Date(dispDateSrc).toISOString().split('T')[0] : ''
+    );
+
+    if (Array.isArray(pendingPayload?.stages) && pendingPayload.stages.length > 0) {
+      setRevStages(
+        pendingPayload.stages.map((s: any) => ({
+          stageCode: s.stageCode || s.stage,
+          title: s.title || s.stageCode,
+          leadRole: s.leadRole || 'Project Manager',
+          weightPercent: s.weightPercent || 10,
+          targetDate: s.targetDate ? new Date(s.targetDate).toISOString().split('T')[0] : '',
+          notes: s.notes || ''
+        }))
+      );
+    } else if (Array.isArray(project.milestones) && project.milestones.length > 0) {
+      setRevStages(
+        project.milestones.map((m: any) => ({
+          stageCode: m.stageCode || m.stage,
+          title: m.title || m.stageCode,
+          leadRole: m.leadRole || 'Project Manager',
+          weightPercent: m.weightPercent || 10,
+          targetDate: m.projectedDate || m.baselineDate
+            ? new Date(m.projectedDate || m.baselineDate).toISOString().split('T')[0]
+            : '',
+          notes: m.notes || m.remarks?.[0]?.text || ''
+        }))
+      );
+    } else {
+      setRevStages([]);
+    }
+  };
+
+  const handleRevPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !revisionTargetProject) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please select a valid PDF file for the Technical Specification Sheet.'
+        })
+      );
+      return;
+    }
+
+    setIsUploadingRevPdf(true);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const woSlug = String(revisionTargetProject.workOrderNumber || 'work-order')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-');
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const s3Key = `project-setup/work-orders/documents/${woSlug}/${Date.now()}_${cleanName}`;
+      const token =
+        (typeof window !== 'undefined' &&
+          (localStorage.getItem('mht_access_token') ||
+            localStorage.getItem('mht_token') ||
+            localStorage.getItem('token'))) ||
+        '';
+
+      const res = await fetch('/api/v1/s3/direct-upload', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          key: s3Key,
+          base64Data,
+          contentType: 'application/pdf'
+        })
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.message || 'Upload failed.');
+      }
+
+      const actorName =
+        `${currentUser?.firstName || ''} ${currentUser?.lastName || ''}`.trim() ||
+        currentUser?.name ||
+        currentUser?.email ||
+        'User';
+
+      setRevTechSpecPdf({
+        fileName: file.name,
+        key: json.key,
+        url: json.url,
+        permanentUrl: json.permanentUrl,
+        uploadedAt: new Date().toISOString(),
+        uploadedByName: actorName
+      });
+
+      dispatch(
+        addToast({
+          type: 'success',
+          message: `All set! "${file.name}" attached to ${revNextCode}.`
+        })
+      );
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.message || 'We could not upload the Technical Specification PDF right now.'
+        })
+      );
+    } finally {
+      setIsUploadingRevPdf(false);
+    }
+  };
+
+  const handleAddRevStage = () => {
+    if (stageMasters.length === 0) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          title: 'No Department Stages Found',
+          message: 'Please create department stages in Project Setup > Masters > Department Stages first.'
+        })
+      );
+      return;
+    }
+    const nextOrder = revStages.length + 1;
+    const target = new Date();
+    target.setDate(target.getDate() + nextOrder * 14);
+    const usedCodes = new Set(revStages.map((s) => s.stageCode));
+    const candidate = stageMasters.find((sm: any) => !usedCodes.has(sm.stageCode)) || stageMasters[0];
+
+    setRevStages((prev) => [
+      ...prev,
+      {
+        stageCode: candidate.stageCode,
+        title: candidate.stageName,
+        leadRole: candidate.leadRole || 'Project Lead',
+        weightPercent: candidate.weightPercent || 15,
+        targetDate: target.toISOString().split('T')[0],
+        notes: candidate.description || ''
+      }
+    ]);
+  };
+
+  const handleSubmitRevision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!revisionTargetProject) return;
+    if (!revReason.trim()) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please enter a Revision Description explaining what changed.'
+        })
+      );
+      return;
+    }
+
+    try {
+      const targetId = revisionTargetProject.id || revisionTargetProject.projectId;
+      const payload: any = {
+        isRevisionSubmission: true,
+        revisionReason: revReason.trim(),
+        revisionQty: revQty.trim() || '1',
+        revisionUnit: revUnit.trim() || 'Nos.',
+        orderType: revOrderType.trim().toUpperCase(),
+        costCenter: revCostCenter.trim().toUpperCase(),
+        techSpec: revTechSpec.trim() || 'NA',
+        techSpecPdf: revTechSpecPdf || null,
+        machineModel: revMachineModel.trim(),
+        productDescription: revProductDescription.trim(),
+        deliveryCommitmentDate: revDeliveryCommitmentDate ? new Date(revDeliveryCommitmentDate) : undefined,
+        targetDispatchDate: revTargetDispatchDate ? new Date(revTargetDispatchDate) : undefined,
+        stages: revStages.map((st, idx) => ({
+          stageCode: st.stageCode,
+          title: st.title,
+          leadRole: st.leadRole,
+          weightPercent: st.weightPercent,
+          targetDate: st.targetDate,
+          notes: st.notes,
+          order: idx + 1
+        }))
+      };
+
+      const res = await updateProject({ id: targetId, ...payload }).unwrap();
+      dispatch(
+        addToast({
+          type: 'success',
+          message:
+            res.message ||
+            `All set! ${revNextCode} submitted for ${revisionTargetProject.workOrderNumber}.`
+        })
+      );
+      if (previewProject && (previewProject.id === targetId || previewProject.projectId === targetId)) {
+        setPreviewProject(res.project);
+      }
+      if (woPdfProject && (woPdfProject.id === targetId || woPdfProject.projectId === targetId)) {
+        setWoPdfProject(res.project);
+      }
+      setRevisionTargetProject(null);
+      if (res.revisionPending && (res.project?.id || res.project?.workOrderNumber)) {
+        setApprovalModalTarget({
+          idOrWo: res.project.id || res.project.workOrderNumber,
+          project: res.project
+        });
+      }
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || 'We could not submit this revision right now. Please try again.'
+        })
+      );
     }
   };
 
@@ -621,6 +1101,26 @@ export default function ProjectsTab() {
       return;
     }
 
+    if (!orderType.trim()) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please select an Order Type so we can assign the right Work Order prefix.'
+        })
+      );
+      return;
+    }
+
+    if (!costCenter.trim()) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please select a Cost Center before saving.'
+        })
+      );
+      return;
+    }
+
     if (!customerName.trim() || !machineModel.trim()) {
       dispatch(
         addToast({
@@ -633,15 +1133,18 @@ export default function ProjectsTab() {
 
     try {
       const cleanWo = workOrderNumber.trim().toUpperCase();
+      const normalizedCostCenter = costCenter.trim().toUpperCase();
       const payload: any = {
+        orderType: orderType.trim().toUpperCase(),
         workOrderNumber: cleanWo,
         projectId: cleanWo,
         projectName: projectName.trim() || `${customerName} — ${machineModel}`,
         customerName: customerName.trim(),
         machineModel: machineModel.trim(),
         productDescription: productDescription.trim(),
-        costCenter: costCenter.trim() || 'Modification',
+        costCenter: normalizedCostCenter,
         techSpec: techSpec.trim() || 'NA',
+        techSpecPdf: techSpecPdf || null,
         deliveryCommitmentDate: deliveryCommitmentDate ? new Date(deliveryCommitmentDate) : undefined,
         targetDispatchDate: targetDispatchDate ? new Date(targetDispatchDate) : undefined,
         customerPoId: creationMode === 'CUSTOMER_PO' ? selectedPoId : undefined,
@@ -649,7 +1152,7 @@ export default function ProjectsTab() {
           currency,
           amount: Number(amount) || 0,
           exchangeRate: Number(exchangeRate) || 1.0,
-          costCenter: costCenter.trim() || 'Modification',
+          costCenter: normalizedCostCenter,
           techSpec: techSpec.trim() || 'NA'
         },
         stages: configuredStages.map((st, idx) => ({
@@ -668,7 +1171,9 @@ export default function ProjectsTab() {
         dispatch(
           addToast({
             type: 'success',
-            message: `All set! Project ${res.project?.workOrderNumber || workOrderNumber} updated successfully.`
+            message:
+              res.message ||
+              `All set! Project ${res.project?.workOrderNumber || workOrderNumber} updated successfully.`
           })
         );
         if (previewProject && (previewProject.id === editProjectId || previewProject.projectId === editProjectId)) {
@@ -676,6 +1181,12 @@ export default function ProjectsTab() {
         }
         if (woPdfProject && (woPdfProject.id === editProjectId || woPdfProject.projectId === editProjectId)) {
           setWoPdfProject(res.project);
+        }
+        if (res.revisionPending && (res.project?.id || res.project?.workOrderNumber)) {
+          setApprovalModalTarget({
+            idOrWo: res.project.id || res.project.workOrderNumber,
+            project: res.project
+          });
         }
       } else {
         const res = await createProject(payload).unwrap();
@@ -747,6 +1258,8 @@ export default function ProjectsTab() {
 
     return {
       workOrderNumber: build((r) => r.workOrderNumber),
+      orderType: build((r) => r.orderType),
+      costCenter: build((r) => String(r.costCenter || r.contractValue?.costCenter || '').trim().toUpperCase()),
       projectId: build((r) => r.projectId),
       customerPoNumber: build((r) => r.customerPoNumber || r.customerPoRef?.poNumber),
       customerName: build((r) => r.customerName),
@@ -761,8 +1274,11 @@ export default function ProjectsTab() {
     let result = projects.filter((r: any) => {
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
+        const rowCostCenter = String(r.costCenter || r.contractValue?.costCenter || '').toLowerCase();
         const matches =
           r.workOrderNumber?.toLowerCase().includes(q) ||
+          r.orderType?.toLowerCase().includes(q) ||
+          rowCostCenter.includes(q) ||
           r.projectId?.toLowerCase().includes(q) ||
           r.customerName?.toLowerCase().includes(q) ||
           ((r as any).customerCode || '').toLowerCase().includes(q) ||
@@ -773,6 +1289,9 @@ export default function ProjectsTab() {
       }
 
       if (excelFilters.workOrderNumber && !excelFilters.workOrderNumber.includes(r.workOrderNumber || '(Blanks)')) return false;
+      if (excelFilters.orderType && !excelFilters.orderType.includes(r.orderType || '(Blanks)')) return false;
+      const normalizedRowCc = String(r.costCenter || r.contractValue?.costCenter || '').trim().toUpperCase();
+      if (excelFilters.costCenter && !excelFilters.costCenter.includes(normalizedRowCc || '(Blanks)')) return false;
       if (excelFilters.projectId && !excelFilters.projectId.includes(r.projectId || '(Blanks)')) return false;
       if (excelFilters.customerPoNumber && !excelFilters.customerPoNumber.includes(r.customerPoNumber || r.customerPoRef?.poNumber || '(Blanks)')) return false;
       if (excelFilters.customerName && !excelFilters.customerName.includes(r.customerName || '(Blanks)')) return false;
@@ -784,8 +1303,8 @@ export default function ProjectsTab() {
     });
 
     result.sort((a: any, b: any) => {
-      let va = a[sortField];
-      let vb = b[sortField];
+      let va = sortField === 'costCenter' ? (a.costCenter || a.contractValue?.costCenter || '') : a[sortField];
+      let vb = sortField === 'costCenter' ? (b.costCenter || b.contractValue?.costCenter || '') : b[sortField];
       if (typeof va === 'string') va = va.toLowerCase();
       if (typeof vb === 'string') vb = vb.toLowerCase();
       if (va < vb) return sortDirection === 'asc' ? -1 : 1;
@@ -804,6 +1323,8 @@ export default function ProjectsTab() {
     setSearchTerm('');
     setExcelFilters({
       workOrderNumber: null,
+      orderType: null,
+      costCenter: null,
       projectId: null,
       customerPoNumber: null,
       customerName: null,
@@ -899,7 +1420,7 @@ export default function ProjectsTab() {
           ${styles}
           <style>
             @page {
-              size: A4 portrait;
+              size: A4 landscape;
               margin: 8mm;
             }
             html, body {
@@ -918,7 +1439,7 @@ export default function ProjectsTab() {
             }
             #wo-print-wrapper {
               width: 100%;
-              max-width: 194mm;
+              max-width: 280mm;
               margin: 0 auto;
             }
           </style>
@@ -1008,6 +1529,18 @@ export default function ProjectsTab() {
 
       {/* Universal Projects Data Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <TablePagination
+          position="top"
+          page={page}
+          pageSize={pageSize}
+          total={filteredProjects.length}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          itemLabel="work orders"
+        />
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -1021,6 +1554,34 @@ export default function ProjectsTab() {
                     selectedValues={excelFilters.workOrderNumber}
                     onFilterChange={(selected) =>
                       setExcelFilters((prev) => ({ ...prev, workOrderNumber: selected }))
+                    }
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={handleSortChange}
+                  />
+                </th>
+                <th className="py-3 px-3">
+                  <ExcelColumnFilter
+                    title="Order Type"
+                    columnKey="orderType"
+                    distinctValues={distinctValues.orderType}
+                    selectedValues={excelFilters.orderType}
+                    onFilterChange={(selected) =>
+                      setExcelFilters((prev) => ({ ...prev, orderType: selected }))
+                    }
+                    currentSortField={sortField}
+                    currentSortDirection={sortDirection}
+                    onSortChange={handleSortChange}
+                  />
+                </th>
+                <th className="py-3 px-3">
+                  <ExcelColumnFilter
+                    title="Cost Center"
+                    columnKey="costCenter"
+                    distinctValues={distinctValues.costCenter}
+                    selectedValues={excelFilters.costCenter}
+                    onFilterChange={(selected) =>
+                      setExcelFilters((prev) => ({ ...prev, costCenter: selected }))
                     }
                     currentSortField={sortField}
                     currentSortDirection={sortDirection}
@@ -1070,12 +1631,11 @@ export default function ProjectsTab() {
                   />
                 </th>
                 <th className="py-3 px-3">
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 whitespace-nowrap">
                     <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Commitment Date</span>
+                    <span>PO / Commitment Date</span>
                   </div>
                 </th>
-                <th className="py-3 px-3 text-right">Contract Value</th>
                 <th className="py-3 px-3">
                   <ExcelColumnFilter
                     title="Status"
@@ -1097,13 +1657,13 @@ export default function ProjectsTab() {
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
               {isLoading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={10} className="py-12 text-center text-slate-400">
                     Loading project records...
                   </td>
                 </tr>
               ) : filteredProjects.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center">
+                  <td colSpan={10} className="py-12 text-center">
                     <div className="max-w-sm mx-auto text-center space-y-2">
                       <Cpu className="w-8 h-8 text-slate-300 mx-auto" />
                       <p className="text-xs font-bold text-slate-700">No project records match criteria.</p>
@@ -1114,21 +1674,25 @@ export default function ProjectsTab() {
                   </td>
                 </tr>
               ) : (
-                filteredProjects.map((row: any, idx: number) => {
+                filteredProjects
+                  .slice((page - 1) * pageSize, page * pageSize)
+                  .map((row: any, idx: number) => {
                   const poNum = row.customerPoNumber || row.customerPoRef?.poNumber;
+                  const poDate = row.poReceiptDate || row.customerPoRef?.poDate;
                   const commDate = row.deliveryCommitmentDate || row.targetDispatchDate;
 
                   return (
                     <tr
                       key={row.id || idx}
                       className="hover:bg-slate-50/80 transition-colors group cursor-pointer"
-                      onClick={() => {
+                      title="Double-click row to preview Work Order"
+                      onDoubleClick={() => {
                         setPreviewProject(row);
                         setDossierActiveTab('basic');
                       }}
                     >
                       <td className="py-3.5 px-3 text-center text-slate-400 text-[11px] font-mono">
-                        {idx + 1}
+                        {(page - 1) * pageSize + idx + 1}
                       </td>
 
                       {/* Clickable Work Order Identifier */}
@@ -1137,6 +1701,11 @@ export default function ProjectsTab() {
                           <span className="px-2 py-0.5 rounded-lg bg-orange-50 border border-orange-200 text-orange-700 text-xs">
                             {row.workOrderNumber}
                           </span>
+                          {row.currentRevision && row.currentRevision !== 'REV-0' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-mono font-extrabold">
+                              {row.currentRevision}
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1160,6 +1729,29 @@ export default function ProjectsTab() {
                             )}
                           </button>
                         </div>
+                      </td>
+
+                      <td className="py-3.5 px-3">
+                        {row.orderType ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-bold whitespace-nowrap">
+                            {row.orderType}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 text-[11px]">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-3">
+                        {(() => {
+                          const cc = String(row.costCenter || row.contractValue?.costCenter || '').trim().toUpperCase();
+                          return cc ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-700 text-[10px] font-bold whitespace-nowrap">
+                              {cc}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px]">—</span>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3.5 px-3">
@@ -1195,12 +1787,25 @@ export default function ProjectsTab() {
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-3 font-mono text-slate-700">
-                        {formatDate(commDate)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-mono font-bold text-slate-900">
-                        {formatCurrency(row.contractValue?.amount || 0)}
+                      <td className="py-3.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 text-slate-500">
+                            <span className="font-sans text-[10px] font-bold uppercase text-slate-400 w-11">
+                              PO:
+                            </span>
+                            <span className="text-slate-700 font-semibold">
+                              {poDate ? formatDate(poDate) : '—'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-sans text-[10px] font-bold uppercase text-slate-400 w-11">
+                              Commit:
+                            </span>
+                            <span className="text-emerald-700 font-bold">
+                              {formatDate(commDate)}
+                            </span>
+                          </div>
+                        </div>
                       </td>
 
                       <td
@@ -1226,20 +1831,38 @@ export default function ProjectsTab() {
                           (() => {
                             const meta = getWorkOrderStatusMeta(row.status);
                             return (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setApprovalModalTarget({
-                                    idOrWo: row.id || row.workOrderNumber || row.projectId,
-                                    project: row
-                                  })
-                                }
-                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold hover:ring-2 hover:ring-orange-300 transition-all cursor-pointer ${meta.className}`}
-                                title="View Approved Release Preview & Download PDF"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                <span>{meta.shortLabel}</span>
-                              </button>
+                              <div className="flex flex-col items-start gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setApprovalModalTarget({
+                                      idOrWo: row.id || row.workOrderNumber || row.projectId,
+                                      project: row
+                                    })
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold hover:ring-2 hover:ring-orange-300 transition-all cursor-pointer ${meta.className}`}
+                                  title="View Approved Release Preview & Download PDF"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>{meta.shortLabel}</span>
+                                </button>
+                                {row.pendingRevision && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setApprovalModalTarget({
+                                        idOrWo: row.id || row.workOrderNumber || row.projectId,
+                                        project: row
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 hover:bg-orange-500 text-amber-800 hover:text-white border border-amber-300 transition-all cursor-pointer whitespace-nowrap"
+                                    title="Review & Approve Pending Work Order Revision"
+                                  >
+                                    <AlertTriangle className="w-3 h-3" />
+                                    <span>{row.pendingRevision.revisionCode} Pending Approval</span>
+                                  </button>
+                                )}
+                              </div>
                             );
                           })()
                         )}
@@ -1314,20 +1937,44 @@ export default function ProjectsTab() {
                                 <Eye className="w-4 h-4" />
                               </button>
 
-                              {/* Edit Button */}
-                              <button
-                                type="button"
-                                disabled={!editWin.allowed}
-                                onClick={() => handleOpenEditModal(row)}
-                                title={editWin.allowed ? 'Edit Work Order' : editWin.message}
-                                className={`p-1.5 rounded-lg transition-colors ${
-                                  editWin.allowed
-                                    ? 'text-orange-500 hover:text-orange-700 hover:bg-orange-50 cursor-pointer'
-                                    : 'text-slate-300 opacity-50 cursor-not-allowed'
-                                }`}
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
+                              {/* Revise Work Order Icon Button (Shown ONLY After First Approval) */}
+                              {row.status !== 'CREATED' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenRevisionModal(row)}
+                                  title={`Revise Work Order (${row.workOrderNumber})`}
+                                  className="p-1.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  <GitBranch className="w-4 h-4" />
+                                </button>
+                              )}
+
+                              {/* Edit Button (Locked After First Approval) */}
+                              {(() => {
+                                const isApprovedLocked = row.status !== 'CREATED';
+                                const canEdit = editWin.allowed && !isApprovedLocked;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={!canEdit}
+                                    onClick={() => handleOpenEditModal(row)}
+                                    title={
+                                      isApprovedLocked
+                                        ? 'Approved Work Orders cannot be edited directly. Use Revise Work Order.'
+                                        : editWin.allowed
+                                        ? 'Edit Work Order'
+                                        : editWin.message
+                                    }
+                                    className={`p-1.5 rounded-lg transition-colors ${
+                                      canEdit
+                                        ? 'text-orange-500 hover:text-orange-700 hover:bg-orange-50 cursor-pointer'
+                                        : 'text-slate-300 opacity-50 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    <Edit2 className="w-4 h-4" />
+                                  </button>
+                                );
+                              })()}
 
                               {/* Delete Button */}
                               <button
@@ -1357,12 +2004,24 @@ export default function ProjectsTab() {
             </tbody>
           </table>
         </div>
+        <TablePagination
+          position="bottom"
+          page={page}
+          pageSize={pageSize}
+          total={filteredProjects.length}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          itemLabel="work orders"
+        />
       </div>
 
-      {/* Create / Edit Project Modal (Spacious standard width w-full max-w-6xl xl:max-w-7xl) */}
+      {/* Create / Edit Project Modal (Wide expansive layout so all fields fit comfortably) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 sm:p-6 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl xl:max-w-7xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] xl:max-w-[1520px] 2xl:max-w-[1680px] overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
             {/* Crisp White Header Ribbon with Amber/Yellow Top Accent Stripe */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
@@ -1390,7 +2049,7 @@ export default function ProjectsTab() {
             </div>
 
             {/* Expansive Form Body */}
-            <form onSubmit={handleFormSubmit} className="p-6 space-y-6 max-h-[82vh] overflow-y-auto">
+            <form onSubmit={handleFormSubmit} className="p-5 sm:p-6 space-y-5 max-h-[86vh] overflow-y-auto">
               {/* Section 1: Creation Source & Customer PO Selection */}
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1438,9 +2097,15 @@ export default function ProjectsTab() {
                       className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium"
                     >
                       <option value="">-- Choose OA-Approved Customer Purchase Order --</option>
+                      {selectedPoId &&
+                        !availablePos.some((po: any) => (po._id || po.id) === selectedPoId) && (
+                          <option value={selectedPoId}>
+                            {editingLinkedPoLabel || selectedPoId}
+                          </option>
+                        )}
                       {availablePos.map((po: any) => (
                         <option key={po._id || po.id} value={po._id || po.id}>
-                          {po.poNumber} {po.orderAcceptanceNumber ? `(OA: ${po.orderAcceptanceNumber})` : ''} • {po.customerCode || po.customer?.customerCode ? `${po.customerCode || po.customer?.customerCode} — ` : ''}{po.companyName || po.customerName} • ({po.items?.[0]?.description || po.items?.[0]?.modelCode || 'Machine'}) {po.deliveryCommitmentDate ? `• Commitment: ${formatDate(po.deliveryCommitmentDate)}` : ''}
+                          {po.poNumber} {po.orderAcceptanceNumber ? `(OA: ${po.orderAcceptanceNumber})` : ''} • {po.customerCode || po.customer?.customerCode ? `${po.customerCode || po.customer?.customerCode} — ` : ''}{po.companyName || po.customerName} • ({po.items?.[0]?.modelCode || po.items?.[0]?.description || 'Machine'}) {po.deliveryCommitmentDate ? `• Commitment: ${formatDate(po.deliveryCommitmentDate)}` : ''}
                         </option>
                       ))}
                     </SmartSelect>
@@ -1448,11 +2113,38 @@ export default function ProjectsTab() {
                 )}
               </div>
 
-              {/* Section 2: Work Order & Commitment Timeline */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {/* Section 2: Order Type, Work Order & Commitment Timeline */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Work Order Number *
+                    Order Type<span className="text-red-500 font-bold ml-0.5">*</span>
+                  </label>
+                  <SmartSelect
+                    value={orderType}
+                    required
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setOrderType(nextType);
+                      if (modalMode === 'CREATE') {
+                        generateSuggestedIds(nextType);
+                      }
+                    }}
+                    className={`w-full px-3.5 py-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold ${
+                      !orderType ? 'border-l-2 border-l-red-400' : ''
+                    }`}
+                  >
+                    <option value="">Select Order Type</option>
+                    {PROJECT_ORDER_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type} ({orderTypePrefixMap[type] || 'WO'})
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Work Order Number<span className="text-red-500 font-bold ml-0.5">*</span>
                   </label>
                   <input
                     type="text"
@@ -1463,10 +2155,12 @@ export default function ProjectsTab() {
                       setWorkOrderNumber(val);
                       setProjectId(val);
                     }}
-                    placeholder="e.g. WO-2026-1001"
+                    placeholder="e.g. A-2026-1001"
                     className={`w-full px-3.5 py-2.5 text-xs rounded-xl focus:outline-none font-mono font-bold transition-all ${
                       duplicateWorkOrderProject
                         ? 'bg-red-50/60 border border-red-400 text-red-700 focus:ring-2 focus:ring-red-500/20 focus:border-red-500'
+                        : !workOrderNumber.trim()
+                        ? 'bg-slate-50 border border-slate-200 border-l-2 border-l-red-400 text-orange-600 focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500'
                         : 'bg-slate-50 border border-slate-200 text-orange-600 focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500'
                     }`}
                   />
@@ -1498,51 +2192,41 @@ export default function ProjectsTab() {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Target Dispatch Date *
+                    Target Dispatch Date<span className="text-red-500 font-bold ml-0.5">*</span>
                   </label>
                   <input
                     type="date"
                     required
                     value={targetDispatchDate}
                     onChange={(e) => setTargetDispatchDate(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-semibold"
+                    className={`w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-semibold ${
+                      !targetDispatchDate ? 'border-l-2 border-l-red-400' : ''
+                    }`}
                   />
                 </div>
               </div>
 
-              {/* Section 3: Customer, Machine Model & Contract Value (Clean 3-column layout without Plant Location) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {/* Section 3: Customer & Contract Value */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Customer / Client Name *
+                    Customer / Client Name<span className="text-red-500 font-bold ml-0.5">*</span>
                   </label>
                   <input
                     type="text"
                     required
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g. Apex Transformers & Electricals Ltd"
-                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                    placeholder="Customer / company name"
+                    className={`w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold ${
+                      !customerName.trim() ? 'border-l-2 border-l-red-400' : ''
+                    }`}
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Product / Machine Model *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={machineModel}
-                    onChange={(e) => setMachineModel(e.target.value)}
-                    placeholder="e.g. RRO420-01-02-00-01 Precision SPM"
-                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Contract Value (₹) *
+                    Contract Value (₹)<span className="text-red-500 font-bold ml-0.5">*</span>
                   </label>
                   <div className="relative">
                     <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">
@@ -1554,25 +2238,71 @@ export default function ProjectsTab() {
                       value={amount}
                       onChange={(e) => setAmount(e.target.value)}
                       placeholder="0"
-                      className="w-full pl-8 pr-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-bold"
+                      className={`w-full pl-8 pr-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-bold ${
+                        !String(amount).trim() ? 'border-l-2 border-l-red-400' : ''
+                      }`}
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Section 3B: Work Order Sheet Metadata (Cost Center & Tech Spec) */}
+              {/* Section 3A: Product / Machine Model & Description / Specification (Side-by-side Equal Width) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Cost Center
+                    Product / Machine Model<span className="text-red-500 font-bold ml-0.5">*</span>
                   </label>
-                  <input
-                    type="text"
-                    value={costCenter}
-                    onChange={(e) => setCostCenter(e.target.value)}
-                    placeholder="Modification"
-                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                  <textarea
+                    rows={3}
+                    required
+                    value={machineModel}
+                    onChange={(e) => setMachineModel(e.target.value)}
+                    placeholder="Model name"
+                    className={`w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-extrabold text-slate-900 leading-snug resize-y ${
+                      !machineModel.trim() ? 'border-l-2 border-l-red-400' : ''
+                    }`}
                   />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Description / Specification
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={productDescription}
+                    onChange={(e) => setProductDescription(e.target.value)}
+                    placeholder="Machine description & technical specifications"
+                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium text-slate-800 placeholder:text-slate-400 leading-snug resize-y"
+                  />
+                </div>
+              </div>
+
+              {/* Section 3B: Work Order Sheet Metadata (Cost Center, Tech Spec & Tech Spec PDF) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Cost Center<span className="text-red-500 font-bold ml-0.5">*</span>
+                  </label>
+                  <SmartSelect
+                    value={costCenter}
+                    required
+                    onChange={(e) => setCostCenter(e.target.value)}
+                    className={`w-full px-3.5 py-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold ${
+                      !costCenter ? 'border-l-2 border-l-red-400' : ''
+                    }`}
+                  >
+                    <option value="">Select Cost Center</option>
+                    {PROJECT_COST_CENTERS.map((cc) => (
+                      <option key={cc} value={cc}>
+                        {cc}
+                      </option>
+                    ))}
+                    {costCenter &&
+                      !(PROJECT_COST_CENTERS as readonly string[]).includes(costCenter) && (
+                        <option value={costCenter}>{costCenter}</option>
+                      )}
+                  </SmartSelect>
                 </div>
 
                 <div>
@@ -1587,20 +2317,77 @@ export default function ProjectsTab() {
                     className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
                   />
                 </div>
-              </div>
 
-              {/* Section 4: Full Product Technical Description */}
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                  Product Complete Description & Specifications (Auto-fetched from PO)
-                </label>
-                <textarea
-                  rows={3}
-                  value={productDescription}
-                  onChange={(e) => setProductDescription(e.target.value)}
-                  placeholder="Full product technical specifications, model code, and custom attachments..."
-                  className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono text-slate-800 placeholder:text-slate-400"
-                />
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Technical Specification Sheet (PDF)
+                  </label>
+                  {techSpecPdf ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 bg-orange-50/60 border border-orange-200 rounded-xl">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileText className="w-4 h-4 text-red-600 shrink-0" />
+                        <span className="text-xs font-bold text-slate-800 truncate">
+                          {techSpecPdf.fileName || 'Tech_Spec.pdf'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {resolveS3DocumentHref(techSpecPdf) && (
+                          <a
+                            href={resolveS3DocumentHref(techSpecPdf)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="See PDF"
+                            className="p-1 text-slate-500 hover:text-orange-600 rounded-lg hover:bg-white transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        <label
+                          title="Replace PDF"
+                          className="px-2 py-1 text-[10px] font-bold text-orange-700 bg-white border border-orange-200 hover:bg-orange-100 rounded-lg cursor-pointer transition-colors"
+                        >
+                          {isUploadingTechSpecPdf ? '...' : 'Replace'}
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            onChange={handleTechSpecPdfUpload}
+                            disabled={isUploadingTechSpecPdf}
+                            className="hidden"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          title="Remove PDF"
+                          onClick={() => setTechSpecPdf(null)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-bold text-slate-600 bg-slate-50 hover:bg-orange-50/50 border border-dashed border-slate-300 hover:border-orange-400 rounded-xl cursor-pointer transition-all">
+                      {isUploadingTechSpecPdf ? (
+                        <>
+                          <Loader2 className="w-4 h-4 text-orange-500 animate-spin" />
+                          <span>Uploading PDF...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-4 h-4 text-orange-500" />
+                          <span>Upload Tech Spec PDF</span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        onChange={handleTechSpecPdfUpload}
+                        disabled={isUploadingTechSpecPdf}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
 
               {/* Section 5: Department Stages Configuration (Self-added by user, not pre-populated by default) */}
@@ -1785,10 +2572,402 @@ export default function ProjectsTab() {
         </div>
       )}
 
+      {/* Dedicated Work Order Revision Modal (Only for Already-Approved Work Orders) */}
+      {revisionTargetProject && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] xl:max-w-[1440px] 2xl:max-w-[1560px] overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
+            {/* Crisp White Header Ribbon with Amber Top Accent Stripe */}
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
+                  <GitBranch className="w-4 h-4 text-amber-700" />
+                </div>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
+                    Revise Work Order — {revisionTargetProject.workOrderNumber}
+                  </h3>
+                  <span className="px-2.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 font-mono text-[11px] font-extrabold">
+                    {revNextCode}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-600 text-[10px] font-bold">
+                    * Required fields
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRevisionTargetProject(null)}
+                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitRevision} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
+              {/* Immutable Identity Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Work Order No.</span>
+                  <span className="font-mono font-extrabold text-orange-600">
+                    {revisionTargetProject.workOrderNumber}
+                  </span>
+                  <span className="ml-2 px-1.5 py-0.5 rounded-md bg-slate-200 text-slate-700 font-mono text-[10px] font-bold">
+                    Current: {revisionTargetProject.currentRevision || 'REV-0'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Customer</span>
+                  <span className="font-bold text-slate-900">
+                    {revisionTargetProject.customerCode ? `[${revisionTargetProject.customerCode}] ` : ''}
+                    {revisionTargetProject.customerName}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Customer PO</span>
+                  <span className="font-mono font-semibold text-slate-800">
+                    {revisionTargetProject.customerPoNumber ||
+                      revisionTargetProject.customerPoRef?.poNumber ||
+                      'Direct Entry'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Section A: Revision Record Details */}
+              <div className="p-4 bg-amber-50/70 border border-amber-300 rounded-2xl space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-8">
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Revision Description / Reason<span className="text-red-500 font-bold ml-0.5">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={revReason}
+                      onChange={(e) => setRevReason(e.target.value)}
+                      placeholder="What changed in this revision (appears in Work Order PDF & department alerts)"
+                      className={`w-full px-3.5 py-2.5 text-xs bg-white border border-amber-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold ${
+                        !revReason.trim() ? 'border-l-2 border-l-red-400' : ''
+                      }`}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">Qty</label>
+                    <input
+                      type="text"
+                      value={revQty}
+                      onChange={(e) => setRevQty(e.target.value)}
+                      placeholder="1"
+                      className="w-full px-3 py-2.5 text-xs bg-white border border-amber-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-semibold"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">Unit</label>
+                    <input
+                      type="text"
+                      value={revUnit}
+                      onChange={(e) => setRevUnit(e.target.value)}
+                      placeholder="Nos."
+                      className="w-full px-3 py-2.5 text-xs bg-white border border-amber-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section B: Technical Details & Technical Specification Sheet (PDF) */}
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Machine / Product Model<span className="text-red-500 font-bold ml-0.5">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={revMachineModel}
+                      onChange={(e) => setRevMachineModel(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Tech Spec Reference
+                    </label>
+                    <input
+                      type="text"
+                      value={revTechSpec}
+                      onChange={(e) => setRevTechSpec(e.target.value)}
+                      placeholder="NA"
+                      className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      Technical Specification Sheet (PDF)
+                    </label>
+                    {revTechSpecPdf ? (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-orange-50/60 border border-orange-200 rounded-xl">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="w-4 h-4 text-red-600 shrink-0" />
+                          <span className="text-xs font-bold text-slate-800 truncate">
+                            {revTechSpecPdf.fileName || 'Tech_Spec.pdf'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {resolveS3DocumentHref(revTechSpecPdf) && (
+                            <a
+                              href={resolveS3DocumentHref(revTechSpecPdf)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="See PDF"
+                              className="p-1 text-slate-500 hover:text-orange-600 rounded-lg hover:bg-white transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                          <label
+                            title="Replace PDF"
+                            className="px-2 py-1 text-[10px] font-bold text-orange-700 bg-white border border-orange-200 hover:bg-orange-100 rounded-lg cursor-pointer transition-colors"
+                          >
+                            {isUploadingRevPdf ? '...' : 'Replace'}
+                            <input
+                              type="file"
+                              accept="application/pdf,.pdf"
+                              onChange={handleRevPdfUpload}
+                              disabled={isUploadingRevPdf}
+                              className="hidden"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            title="Remove PDF"
+                            onClick={() => setRevTechSpecPdf(null)}
+                            className="p-1 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-bold text-slate-600 bg-slate-50 hover:bg-orange-50/50 border border-dashed border-slate-300 hover:border-orange-400 rounded-xl cursor-pointer transition-all">
+                        {isUploadingRevPdf ? (
+                          <>
+                            <Loader2 className="w-4 h-4 text-orange-500 animate-spin" />
+                            <span>Uploading PDF...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="w-4 h-4 text-orange-500" />
+                            <span>Upload Revised Tech Spec PDF</span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          onChange={handleRevPdfUpload}
+                          disabled={isUploadingRevPdf}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Product Technical Description &amp; Specifications
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={revProductDescription}
+                    onChange={(e) => setRevProductDescription(e.target.value)}
+                    placeholder="Technical specifications, model details, and revisions..."
+                    className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono text-slate-800"
+                  />
+                </div>
+              </div>
+
+              {/* Section C: Classification & Schedule Dates */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">Order Type</label>
+                  <SmartSelect
+                    value={revOrderType}
+                    onChange={(e) => setRevOrderType(e.target.value)}
+                    className="w-full px-3 py-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                  >
+                    <option value="">Select Order Type</option>
+                    {PROJECT_ORDER_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">Cost Center</label>
+                  <SmartSelect
+                    value={revCostCenter}
+                    onChange={(e) => setRevCostCenter(e.target.value)}
+                    className="w-full px-3 py-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-semibold"
+                  >
+                    <option value="">Select Cost Center</option>
+                    {PROJECT_COST_CENTERS.map((cc) => (
+                      <option key={cc} value={cc}>
+                        {cc}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Delivery Commitment Date
+                  </label>
+                  <input
+                    type="date"
+                    value={revDeliveryCommitmentDate}
+                    onChange={(e) => setRevDeliveryCommitmentDate(e.target.value)}
+                    className="w-full px-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Target Dispatch Date
+                  </label>
+                  <input
+                    type="date"
+                    value={revTargetDispatchDate}
+                    onChange={(e) => setRevTargetDispatchDate(e.target.value)}
+                    className="w-full px-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-mono font-semibold"
+                  />
+                </div>
+              </div>
+
+              {/* Section D: Department Stages & Target Dates */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-200">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                    Department Stages &amp; Target Dates
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={handleAddRevStage}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs transition-all cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Stage</span>
+                  </button>
+                </div>
+
+                {revStages.length > 0 && (
+                  <div className="space-y-2">
+                    {revStages.map((st, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center"
+                      >
+                        <div className="sm:col-span-5">
+                          <SmartSelect
+                            value={st.stageCode}
+                            onChange={(e) => {
+                              const code = e.target.value;
+                              const found = stageMasters.find((sm: any) => sm.stageCode === code);
+                              setRevStages((prev) =>
+                                prev.map((s, i) =>
+                                  i === idx
+                                    ? {
+                                        ...s,
+                                        stageCode: code,
+                                        title: found ? found.stageName : s.title,
+                                        leadRole: found ? found.leadRole : s.leadRole
+                                      }
+                                    : s
+                                )
+                              );
+                            }}
+                            className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl font-semibold"
+                          >
+                            <option value={st.stageCode}>{st.title || st.stageCode}</option>
+                            {stageMasters.map((sm: any) => (
+                              <option key={sm.stageCode} value={sm.stageCode}>
+                                {sm.stageName} ({sm.stageCode})
+                              </option>
+                            ))}
+                          </SmartSelect>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <input
+                            type="date"
+                            value={st.targetDate}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRevStages((prev) =>
+                                prev.map((s, i) => (i === idx ? { ...s, targetDate: val } : s))
+                              );
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-xl font-mono font-semibold"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <input
+                            type="text"
+                            value={st.notes}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setRevStages((prev) =>
+                                prev.map((s, i) => (i === idx ? { ...s, notes: val } : s))
+                              );
+                            }}
+                            placeholder="Stage note..."
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-xl"
+                          />
+                        </div>
+                        <div className="sm:col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setRevStages((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setRevisionTargetProject(null)}
+                  className="px-5 py-2.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-all"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdating || isUploadingRevPdf}
+                  className="px-6 py-2.5 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs shadow-orange-500/20 transition-all flex items-center gap-2 disabled:opacity-50"
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  <span>{isUpdating ? 'Submitting...' : `Submit Revision (${revNextCode})`}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Clickable Preview Dossier Modal (Spacious width w-full max-w-5xl xl:max-w-6xl) */}
       {previewProject && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl xl:max-w-6xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] xl:max-w-[1520px] 2xl:max-w-[1680px] overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
             {/* Crisp White Header Ribbon with Amber/Yellow Top Accent Stripe */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
@@ -1836,22 +3015,46 @@ export default function ProjectsTab() {
                   <span>Work Order PDF</span>
                 </button>
 
-                {/* Edit from Dossier */}
+                {/* Revise from Dossier (Shown ONLY After First Approval) */}
+                {previewProject.status !== 'CREATED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = previewProject;
+                      setPreviewProject(null);
+                      handleOpenRevisionModal(p);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl shadow-xs transition-all cursor-pointer"
+                  >
+                    <GitBranch className="w-3.5 h-3.5" />
+                    <span>Revise</span>
+                  </button>
+                )}
+
+                {/* Edit from Dossier (Locked After First Approval) */}
                 {(() => {
                   const editWin = checkProjectTimeWindow(previewProject, 'EDIT');
+                  const isApprovedLocked = previewProject.status !== 'CREATED';
+                  const canEdit = editWin.allowed && !isApprovedLocked;
                   return (
                     <button
                       type="button"
-                      disabled={!editWin.allowed}
+                      disabled={!canEdit}
                       onClick={() => {
-                        if (!editWin.allowed) return;
+                        if (!canEdit) return;
                         const p = previewProject;
                         setPreviewProject(null);
                         handleOpenEditModal(p);
                       }}
-                      title={editWin.allowed ? 'Edit Work Order' : editWin.message}
+                      title={
+                        isApprovedLocked
+                          ? 'Approved Work Orders cannot be edited directly. Use Revise.'
+                          : editWin.allowed
+                          ? 'Edit Work Order'
+                          : editWin.message
+                      }
                       className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl shadow-xs transition-all ${
-                        editWin.allowed
+                        canEdit
                           ? 'text-white bg-orange-500 hover:bg-orange-600 cursor-pointer'
                           : 'text-slate-300 bg-slate-100 border border-slate-200 opacity-50 cursor-not-allowed'
                       }`}
@@ -1939,6 +3142,30 @@ export default function ProjectsTab() {
 
               <button
                 type="button"
+                onClick={() => setDossierActiveTab('tech-spec')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                  dossierActiveTab === 'tech-spec'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Technical Specification</span>
+                {(previewProject.techSpecPdf || previewProject.contractValue?.techSpecPdf) && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                      dossierActiveTab === 'tech-spec'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    PDF
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setDossierActiveTab('bom-boq')}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
                   dossierActiveTab === 'bom-boq'
@@ -1984,10 +3211,152 @@ export default function ProjectsTab() {
                   {previewDesignSubStages.length}
                 </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setDossierActiveTab('revisions')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                  dossierActiveTab === 'revisions'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Revisions &amp; Acknowledgements</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                    dossierActiveTab === 'revisions'
+                      ? 'bg-white/20 text-white'
+                      : previewProject.pendingRevision
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {(previewProject.revisions?.length || 0) + (previewProject.pendingRevision ? 1 : 0)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDossierActiveTab('mom-commissioning')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                  dossierActiveTab === 'mom-commissioning'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>MOM &amp; Commissioning Reports</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                    dossierActiveTab === 'mom-commissioning'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {Array.isArray(previewProject.afterSalesReports)
+                    ? previewProject.afterSalesReports.length
+                    : 0}
+                </span>
+              </button>
             </div>
 
             {/* Tab Contents */}
             <div className="p-6 max-h-[76vh] overflow-y-auto">
+              {/* Tab: MOM & Commissioning Reports (Attached in After Sales) */}
+              {dossierActiveTab === 'mom-commissioning' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      MOM &amp; Commissioning Reports (PDF)
+                    </h4>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-mono font-bold">
+                      {Array.isArray(previewProject.afterSalesReports)
+                        ? previewProject.afterSalesReports.length
+                        : 0}{' '}
+                      Documents
+                    </span>
+                  </div>
+
+                  {!Array.isArray(previewProject.afterSalesReports) ||
+                  previewProject.afterSalesReports.length === 0 ? (
+                    <div className="p-10 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-1.5">
+                      <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-600">
+                        No MOM or Commissioning Report attached yet
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {previewProject.afterSalesReports.map((rep: any) => {
+                        const href = resolveS3DocumentHref(rep);
+                        const isMom = String(rep.reportType || '').toUpperCase() === 'MOM';
+                        return (
+                          <div
+                            key={rep.id || rep.key}
+                            className="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-9 h-9 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
+                                <FileText className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                      isMom
+                                        ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}
+                                  >
+                                    {isMom ? 'MOM' : 'Commissioning Report'}
+                                  </span>
+                                  <span className="text-xs font-extrabold text-slate-900 truncate">
+                                    {rep.title || rep.fileName}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {rep.fileName}
+                                  {rep.uploadedByName ? ` • ${rep.uploadedByName}` : ''}
+                                  {rep.uploadedAt ? ` • ${formatDateTime(rep.uploadedAt)}` : ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            {href && (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-colors"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5 text-orange-500" />
+                                  <span>See PDF</span>
+                                </a>
+                                <a
+                                  href={href}
+                                  download={rep.fileName || 'Report.pdf'}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-colors"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Download PDF</span>
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab: Technical Specification Sheet & Revision Details */}
+              {dossierActiveTab === 'tech-spec' && (
+                <WorkOrderTechSpecTab project={previewProject} moduleKey="project-setup" />
+              )}
+
               {/* Tab 1: Basic Details & Complete Product Description */}
               {dossierActiveTab === 'basic' && (
                 <div className="space-y-6">
@@ -2002,6 +3371,18 @@ export default function ProjectsTab() {
                           <span className="text-slate-500">Work Order No:</span>
                           <span className="font-mono font-bold text-orange-600">
                             {previewProject.workOrderNumber}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
+                          <span className="text-slate-500">Order Type:</span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-800 text-[10px] font-bold">
+                            {previewProject.orderType || '—'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
+                          <span className="text-slate-500">Cost Center:</span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-800 text-[10px] font-bold">
+                            {previewProject.costCenter || previewProject.contractValue?.costCenter || '—'}
                           </span>
                         </div>
                         <div className="flex justify-between py-1 border-b border-slate-200/60">
@@ -2050,6 +3431,14 @@ export default function ProjectsTab() {
                         Timeline & Commercials
                       </h4>
                       <div className="space-y-1.5 text-xs">
+                        <div className="flex justify-between py-1 border-b border-slate-200/60">
+                          <span className="text-slate-500">PO Date:</span>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {previewProject.poReceiptDate || previewProject.customerPoRef?.poDate
+                              ? formatDate(previewProject.poReceiptDate || previewProject.customerPoRef?.poDate)
+                              : '—'}
+                          </span>
+                        </div>
                         <div className="flex justify-between py-1 border-b border-slate-200/60">
                           <span className="text-slate-500">Delivery Commitment Date:</span>
                           <span className="font-mono font-bold text-emerald-700">
@@ -2599,6 +3988,294 @@ export default function ProjectsTab() {
                   )}
                 </div>
               )}
+
+              {/* Tab 5: Revisions & Department Acknowledgements */}
+              {dossierActiveTab === 'revisions' && (
+                <div className="space-y-5">
+                  {(() => {
+                    const deptLabelMap: Record<string, string> = {
+                      'project-setup': 'Project Setup',
+                      design: 'Design',
+                      purchase: 'Purchase',
+                      store: 'Store',
+                      quality: 'Quality',
+                      production: 'Production & Trial',
+                      'production-trial': 'Production & Trial',
+                      dispatch: 'Dispatch',
+                      'after-sales': 'After Sales'
+                    };
+                    const normalizeDeptKey = (raw?: string) => {
+                      const k = String(raw || '').trim().toLowerCase();
+                      if (k === 'production') return 'production-trial';
+                      return k;
+                    };
+                    const formatDeptName = (key: string) =>
+                      deptLabelMap[key] ||
+                      key.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+                    const attachedModules = Array.from(
+                      new Set(
+                        (previewProject.milestones || [])
+                          .map((m: any) => normalizeDeptKey(m.departmentModule))
+                          .filter(Boolean)
+                      )
+                    ) as string[];
+
+                    const revisionsList: any[] = Array.isArray(previewProject.revisions)
+                      ? [...previewProject.revisions].reverse()
+                      : [];
+                    const pendingRev = previewProject.pendingRevision || null;
+
+                    return (
+                      <>
+                        {/* Pending Revision Card */}
+                        {pendingRev && (
+                          <div className="bg-amber-50/90 border-2 border-amber-300 rounded-2xl p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                                <span className="px-2 py-0.5 rounded-md bg-amber-200 text-amber-950 font-mono text-[11px] font-extrabold">
+                                  {pendingRev.revisionCode || 'REV-1'}
+                                </span>
+                                <span className="text-xs font-extrabold text-amber-950">
+                                  Pending Work Order Revision Approval
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setApprovalModalTarget({
+                                    idOrWo: previewProject.id || previewProject.workOrderNumber,
+                                    project: previewProject
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>Review &amp; Approve</span>
+                              </button>
+                            </div>
+
+                            <div className="bg-white rounded-xl border border-amber-200 p-3 text-xs space-y-1">
+                              <p className="font-bold text-slate-900">{pendingRev.description}</p>
+                              <p className="text-[11px] text-slate-500">
+                                Revised by <strong className="text-slate-700">{pendingRev.revisedBy || 'User'}</strong> on{' '}
+                                <span className="font-mono">{formatDateTime(pendingRev.date)}</span> • Qty:{' '}
+                                <strong className="font-mono">{pendingRev.qty || '1'}</strong> {pendingRev.unit || 'Nos.'}
+                              </p>
+                            </div>
+
+                            {Array.isArray(pendingRev.changes) && pendingRev.changes.length > 0 && (
+                              <div className="bg-white rounded-xl border border-amber-200 overflow-hidden">
+                                <table className="w-full text-left border-collapse text-xs">
+                                  <thead>
+                                    <tr className="bg-amber-100/60 border-b border-amber-200 text-[10px] font-extrabold text-amber-900 uppercase">
+                                      <th className="py-2 px-3">Field Changed</th>
+                                      <th className="py-2 px-3">Previous</th>
+                                      <th className="py-2 px-3">Proposed</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-amber-100">
+                                    {pendingRev.changes.map((ch: any, cIdx: number) => (
+                                      <tr key={cIdx}>
+                                        <td className="py-2 px-3 font-bold text-slate-800">{ch.label || ch.field}</td>
+                                        <td className="py-2 px-3 text-slate-500 line-through">{ch.from || '—'}</td>
+                                        <td className="py-2 px-3 font-bold text-emerald-700">{ch.to || '—'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Approved Revisions & Department Acknowledgements */}
+                        {revisionsList.length === 0 && !pendingRev ? (
+                          <div className="p-10 text-center bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+                            <RotateCcw className="w-9 h-9 text-slate-300 mx-auto" />
+                            <h5 className="text-xs font-bold text-slate-700">No Revisions Recorded (REV-0)</h5>
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            {revisionsList.map((rev: any, rIdx: number) => {
+                              const acks: any[] = Array.isArray(rev.acknowledgedModules)
+                                ? rev.acknowledgedModules
+                                : [];
+                              const ackByKey = new Map<string, any>();
+                              acks.forEach((a) => {
+                                const k = normalizeDeptKey(a.moduleKey);
+                                if (k) ackByKey.set(k, a);
+                              });
+                              const allModules = Array.from(
+                                new Set([...attachedModules, ...Array.from(ackByKey.keys())])
+                              );
+                              const ackCount = allModules.filter((m) => ackByKey.has(m)).length;
+
+                              return (
+                                <div
+                                  key={rev.revisionCode || rIdx}
+                                  className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
+                                >
+                                  {/* Revision Header */}
+                                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="px-2.5 py-0.5 rounded-lg bg-orange-500 text-white font-mono text-[11px] font-extrabold">
+                                        {rev.revisionCode || `REV-${revisionsList.length - rIdx}`}
+                                      </span>
+                                      <span className="text-xs font-extrabold text-slate-900">
+                                        {rev.description || 'Work Order Revised'}
+                                      </span>
+                                    </div>
+                                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                                      {ackCount}/{allModules.length} Acknowledged
+                                    </span>
+                                  </div>
+
+                                  <div className="p-4 space-y-4">
+                                    {/* Revision Metadata */}
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                          Revised By
+                                        </span>
+                                        <span className="font-bold text-slate-900">{rev.revisedBy || '—'}</span>
+                                        <span className="block text-[10px] font-mono text-slate-500">
+                                          {formatDateTime(rev.date)}
+                                        </span>
+                                      </div>
+                                      <div className="p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200/80">
+                                        <span className="text-[10px] font-bold uppercase text-emerald-700 block">
+                                          Approved By
+                                        </span>
+                                        <span className="font-bold text-emerald-900">
+                                          {rev.approvedByName || '—'}
+                                        </span>
+                                        <span className="block text-[10px] font-mono text-emerald-700/80">
+                                          {formatDateTime(rev.approvedAt)}
+                                        </span>
+                                      </div>
+                                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                          Qty / Approval Remark
+                                        </span>
+                                        <span className="font-mono font-bold text-slate-800">
+                                          {rev.qty || '1'} {rev.unit || 'Nos.'}
+                                        </span>
+                                        {rev.approvalRemark && (
+                                          <span className="block text-[11px] text-slate-600 mt-0.5">
+                                            {rev.approvalRemark}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    {/* Field Changes Diff */}
+                                    {Array.isArray(rev.changes) && rev.changes.length > 0 && (
+                                      <div className="border border-slate-200 rounded-xl overflow-hidden">
+                                        <table className="w-full text-left border-collapse text-xs">
+                                          <thead>
+                                            <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold text-slate-500 uppercase">
+                                              <th className="py-1.5 px-3">Field Changed</th>
+                                              <th className="py-1.5 px-3">Previous</th>
+                                              <th className="py-1.5 px-3">Updated</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-100">
+                                            {rev.changes.map((ch: any, cIdx: number) => (
+                                              <tr key={cIdx}>
+                                                <td className="py-1.5 px-3 font-bold text-slate-800">
+                                                  {ch.label || ch.field}
+                                                </td>
+                                                <td className="py-1.5 px-3 text-slate-500 line-through">
+                                                  {ch.from || '—'}
+                                                </td>
+                                                <td className="py-1.5 px-3 font-bold text-emerald-700">
+                                                  {ch.to || '—'}
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    )}
+
+                                    {/* Department / Module Acknowledgements Table */}
+                                    <div className="space-y-2">
+                                      <h5 className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                                        Department Acknowledgements &amp; Comments
+                                      </h5>
+                                      {allModules.length === 0 ? (
+                                        <p className="text-xs text-slate-400 italic">
+                                          No department stages attached to this Work Order.
+                                        </p>
+                                      ) : (
+                                        <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                                          <table className="w-full text-left border-collapse text-xs">
+                                            <thead>
+                                              <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold text-slate-600 uppercase">
+                                                <th className="py-2 px-3">Department / Module</th>
+                                                <th className="py-2 px-3">Status</th>
+                                                <th className="py-2 px-3">Acknowledged By</th>
+                                                <th className="py-2 px-3">Date &amp; Time</th>
+                                                <th className="py-2 px-3">Comment</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                              {allModules.map((modKey) => {
+                                                const ack = ackByKey.get(modKey);
+                                                return (
+                                                  <tr key={modKey} className="hover:bg-slate-50/70">
+                                                    <td className="py-2.5 px-3 font-bold text-slate-900">
+                                                      {formatDeptName(modKey)}
+                                                    </td>
+                                                    <td className="py-2.5 px-3">
+                                                      {ack ? (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                                                          <CheckCircle2 className="w-3 h-3" />
+                                                          <span>Acknowledged</span>
+                                                        </span>
+                                                      ) : (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold">
+                                                          <Clock className="w-3 h-3" />
+                                                          <span>Pending</span>
+                                                        </span>
+                                                      )}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 font-semibold text-slate-800">
+                                                      {ack?.acknowledgedByName || '—'}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                                      {ack?.acknowledgedAt
+                                                        ? formatDateTime(ack.acknowledgedAt)
+                                                        : '—'}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 text-slate-700">
+                                                      {ack?.comment ? (
+                                                        <span>{ack.comment}</span>
+                                                      ) : (
+                                                        <span className="text-slate-400">—</span>
+                                                      )}
+                                                    </td>
+                                                  </tr>
+                                                );
+                                              })}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2606,8 +4283,8 @@ export default function ProjectsTab() {
 
       {/* Official Work Order PDF Sheet Modal (With Target Dates & Approval) */}
       {woPdfProject && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl xl:max-w-7xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[96vw] xl:max-w-[1520px] 2xl:max-w-[1680px] max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto">
             {/* Crisp White Modal Header Ribbon with Amber/Yellow Top Accent Stripe */}
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
@@ -2618,6 +4295,11 @@ export default function ProjectsTab() {
                   <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
                     Work Order Sheet — {woPdfProject.workOrderNumber}
                   </h3>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-mono text-[10px] font-bold">
+                    {getWorkOrderPdfTemplate(woPdfProject) === 'MACHINE_D27'
+                      ? 'D-27 (Machine)'
+                      : 'Z-220 (Spares / Modification)'}
+                  </span>
                   {(() => {
                     const meta = getWorkOrderStatusMeta(woPdfProject.status);
                     return (
@@ -2663,11 +4345,11 @@ export default function ProjectsTab() {
               </div>
             </div>
 
-            {/* Scrollable Preview Area Containing Printable A4 Document */}
+            {/* Scrollable Preview Area Containing Printable A4 Landscape Document */}
             <div className="p-4 sm:p-6 bg-slate-100 overflow-y-auto flex-1">
               <div
                 id="wo-printable-document"
-                className="bg-white border border-slate-900 max-w-4xl mx-auto shadow-sm font-serif text-slate-950 flex flex-col justify-between min-h-[1040px]"
+                className="bg-white border border-slate-900 max-w-[1280px] mx-auto shadow-sm font-serif text-slate-950 flex flex-col justify-between min-h-[740px]"
               >
                 <div>
                   {/* 1. Official Machine House Corporate Nameplate Header */}
@@ -2795,19 +4477,24 @@ export default function ProjectsTab() {
                     </table>
 
                     {/* Unified Project Timeline + Line Items + Revision Record Details Sheet Block */}
+                    {(() => {
+                      const pdfTemplate = getWorkOrderPdfTemplate(woPdfProject);
+                      const isMachineD27 = pdfTemplate === 'MACHINE_D27';
+                      const d27Items = isMachineD27 ? buildMachineD27Items(woPdfProject) : [];
+                      const z220Items = !isMachineD27 ? buildSparesModZ220Items(woPdfProject) : [];
+                      const colCount = Math.max((woPdfProject.milestones || []).length, 1);
+
+                      return (
                     <div className="border border-slate-900">
-                      {/* Dynamic Project Timeline Section (Only stages added to this Work Order) */}
+                      {/* Dynamic Project Timeline Section (D-27 has "Project Timeline" header; Z-220 has blank top bar) */}
                       <table className="w-full border-collapse text-xs text-slate-950">
                         <thead>
                           <tr>
                             <th
-                              colSpan={Math.max(
-                                (woPdfProject.milestones || []).length,
-                                1
-                              )}
-                              className="border-b border-slate-900 px-2.5 py-1.5 text-center font-normal"
+                              colSpan={colCount}
+                              className="border-b border-slate-900 px-2.5 py-1.5 text-center font-normal h-7"
                             >
-                              Project Timeline
+                              {isMachineD27 ? 'Project Timeline' : ''}
                             </th>
                           </tr>
                           {(woPdfProject.milestones || []).length > 0 ? (
@@ -2851,129 +4538,167 @@ export default function ProjectsTab() {
                         </tbody>
                       </table>
 
-                      {/* Work Order Line Items Table */}
-                      <table className="w-full border-collapse text-xs text-slate-950">
-                        <thead>
-                          <tr>
-                            <th className="w-[8%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
-                              Sl. No.
-                            </th>
-                            <th className="w-[18%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
-                              PART ID
-                            </th>
-                            <th className="w-[7%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
-                              Rev
-                            </th>
-                            <th className="w-[45%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
-                              DESCRIPTION
-                            </th>
-                            <th className="w-[11%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
-                              Qty
-                            </th>
-                            <th className="w-[11%] border-b border-slate-900 px-2 py-1 text-center font-bold">
-                              Unit
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {Array.isArray(woPdfProject.poItems) &&
-                          woPdfProject.poItems.length > 0 ? (
-                            woPdfProject.poItems.map((item: any, idx: number) => {
-                              const partName = String(
-                                item.itemName ||
-                                  item.description ||
-                                  item.partId ||
-                                  item.modelCode ||
-                                  woPdfProject.machineModel ||
-                                  ''
-                              ).trim();
-                              const itemDesc = String(
-                                item.specifications ||
-                                  (item.itemName && item.description && item.description !== item.itemName
-                                    ? item.description
-                                    : '') ||
-                                  (idx === 0 ? woPdfProject.productDescription || '' : '')
-                              ).trim();
-                              return (
-                                <tr key={idx}>
-                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                    {item.slNo || idx + 1}
-                                  </td>
-                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center font-bold text-slate-950">
-                                    {partName}
-                                  </td>
-                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                    {item.revision || item.rev || ''}
-                                  </td>
-                                  <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-left whitespace-pre-line leading-snug text-slate-800">
-                                    {itemDesc}
-                                  </td>
-                                  <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                    {item.quantity || 1}
-                                  </td>
-                                  <td className="border-b border-slate-900 px-2 py-1.5 text-center">
-                                    {item.uom || 'Nos.'}
-                                  </td>
-                                </tr>
-                              );
-                            })
-                          ) : (
+                      {/* Work Order Line Items Table (D-27: 5-Col with rowSpan specs | Z-220: 6-Col with Rev) */}
+                      {isMachineD27 ? (
+                        <table className="w-full border-collapse text-xs text-slate-950">
+                          <thead>
                             <tr>
-                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                1
-                              </td>
-                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center font-bold text-slate-950">
-                                {woPdfProject.machineModel || woPdfProject.attachedAssemblyCode || ''}
-                              </td>
-                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                {woPdfProject.bomRevision || ''}
-                              </td>
-                              <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-left whitespace-pre-line leading-snug text-slate-800">
-                                {woPdfProject.productDescription || ''}
-                              </td>
-                              <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
-                                1
-                              </td>
-                              <td className="border-b border-slate-900 px-2 py-1.5 text-center">
-                                Nos.
-                              </td>
+                              <th className="w-[8%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Sl. No.
+                              </th>
+                              <th className="w-[22%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Model Name
+                              </th>
+                              <th className="w-[50%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Description / Specification
+                              </th>
+                              <th className="w-[10%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Qty
+                              </th>
+                              <th className="w-[10%] border-b border-slate-900 px-2 py-1 text-center font-bold">
+                                Unit
+                              </th>
                             </tr>
-                          )}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {d27Items.map((item, idx) => {
+                              const totalRows = 1 + item.specLines.length;
+                              return (
+                                <React.Fragment key={idx}>
+                                  <tr>
+                                    <td
+                                      rowSpan={totalRows}
+                                      className="border-b border-r border-slate-900 px-2 py-1.5 text-center align-middle"
+                                    >
+                                      {item.slNo}
+                                    </td>
+                                    <td
+                                      rowSpan={totalRows}
+                                      className="border-b border-r border-slate-900 px-2 py-1.5 text-center align-middle font-bold text-slate-950 whitespace-pre-line"
+                                    >
+                                      {item.partId}
+                                    </td>
+                                    <td
+                                      className={`border-b border-r border-slate-900 px-2.5 py-1.5 text-left ${
+                                        item.specLines.length > 0 ? 'font-bold text-slate-950' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {item.headerLine}
+                                    </td>
+                                    <td
+                                      rowSpan={totalRows}
+                                      className="border-b border-r border-slate-900 px-2 py-1.5 text-center align-middle"
+                                    >
+                                      {item.qty}
+                                    </td>
+                                    <td
+                                      rowSpan={totalRows}
+                                      className="border-b border-slate-900 px-2 py-1.5 text-center align-middle"
+                                    >
+                                      {item.unit}
+                                    </td>
+                                  </tr>
+                                  {item.specLines.map((specLine, sIdx) => (
+                                    <tr key={`${idx}-spec-${sIdx}`}>
+                                      <td className="border-b border-r border-slate-900 px-2.5 py-1 text-left leading-snug text-slate-900">
+                                        {specLine}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <table className="w-full border-collapse text-xs text-slate-950">
+                          <thead>
+                            <tr>
+                              <th className="w-[8%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Sl. No.
+                              </th>
+                              <th className="w-[22%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Model Name
+                              </th>
+                              <th className="w-[7%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Rev
+                              </th>
+                              <th className="w-[41%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Description / Specification
+                              </th>
+                              <th className="w-[11%] border-b border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                Qty
+                              </th>
+                              <th className="w-[11%] border-b border-slate-900 px-2 py-1 text-center font-bold">
+                                Unit
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {z220Items.map((item, idx) => (
+                              <tr key={idx}>
+                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                  {item.slNo}
+                                </td>
+                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center font-bold text-slate-950 whitespace-pre-line">
+                                  {item.partId}
+                                </td>
+                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                  {item.rev}
+                                </td>
+                                <td className="border-b border-r border-slate-900 px-2.5 py-1.5 text-center whitespace-pre-line leading-snug text-slate-900">
+                                  {item.description}
+                                </td>
+                                <td className="border-b border-r border-slate-900 px-2 py-1.5 text-center">
+                                  {item.qty}
+                                </td>
+                                <td className="border-b border-slate-900 px-2 py-1.5 text-center">
+                                  {item.unit}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
 
-                      {/* Open Sheet Space Below Items (Matches Official Format) */}
-                      <div className="h-44 border-b border-slate-900 bg-white"></div>
+                      {/* Open Sheet Space Below Items (Matches Official Landscape Format) */}
+                      <div className="h-24 border-b border-slate-900 bg-white"></div>
 
-                      {/* Revision Record Details Table */}
+                      {/* Revision Record Details Table (Bottom of Work Order PDF) */}
                       <table className="w-full border-collapse text-xs text-slate-950">
                         <thead>
                           <tr>
                             <th
-                              colSpan={6}
-                              className="border-b border-slate-900 px-2.5 py-1 text-left font-normal"
+                              colSpan={8}
+                              className="border-b border-slate-900 px-2.5 py-1 text-left font-bold bg-slate-50"
                             >
                               Revision Record Details
                             </th>
                           </tr>
                           <tr>
-                            <th className="w-[8%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
+                            <th className="w-[6%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
                               Sl. No.
                             </th>
-                            <th className="w-[44%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
+                            <th className="w-[8%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
+                              Rev
+                            </th>
+                            <th className="w-[38%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
                               Description
                             </th>
-                            <th className="w-[9%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
+                            <th className="w-[7%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
                               Qty
                             </th>
-                            <th className="w-[9%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
+                            <th className="w-[7%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
                               Unit
                             </th>
-                            <th className="w-[14%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
+                            <th className="w-[10%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
                               Date
                             </th>
-                            <th className="w-[16%] border-b border-slate-900 px-2 py-1 text-center font-normal">
+                            <th className="w-[12%] border-b border-r border-slate-900 px-2 py-1 text-center font-normal">
                               Revised by
+                            </th>
+                            <th className="w-[12%] border-b border-slate-900 px-2 py-1 text-center font-normal">
+                              Approved by
                             </th>
                           </tr>
                         </thead>
@@ -2984,6 +4709,9 @@ export default function ProjectsTab() {
                               <tr key={rIdx} className="h-7">
                                 <td className="border-t border-r border-slate-900 px-2 py-1 text-center">
                                   {rev.slNo || rIdx + 1}
+                                </td>
+                                <td className="border-t border-r border-slate-900 px-2 py-1 text-center font-bold">
+                                  {rev.revisionCode || `REV-${rIdx + 1}`}
                                 </td>
                                 <td className="border-t border-r border-slate-900 px-2 py-1 text-left">
                                   {rev.description || ''}
@@ -2997,13 +4725,18 @@ export default function ProjectsTab() {
                                 <td className="border-t border-r border-slate-900 px-2 py-1 text-center">
                                   {formatWoSheetDate(rev.date)}
                                 </td>
-                                <td className="border-t border-slate-900 px-2 py-1 text-center">
+                                <td className="border-t border-r border-slate-900 px-2 py-1 text-center">
                                   {rev.revisedBy || ''}
+                                </td>
+                                <td className="border-t border-slate-900 px-2 py-1 text-center font-semibold">
+                                  {rev.approvedByName || (rev.status === 'PENDING_APPROVAL' ? 'Pending' : '')}
                                 </td>
                               </tr>
                             ))
                           ) : (
                             <tr className="h-7">
+                              <td className="border-r border-slate-900 px-2 py-1"></td>
+                              <td className="border-r border-slate-900 px-2 py-1"></td>
                               <td className="border-r border-slate-900 px-2 py-1"></td>
                               <td className="border-r border-slate-900 px-2 py-1"></td>
                               <td className="border-r border-slate-900 px-2 py-1"></td>
@@ -3015,6 +4748,8 @@ export default function ProjectsTab() {
                         </tbody>
                       </table>
                     </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

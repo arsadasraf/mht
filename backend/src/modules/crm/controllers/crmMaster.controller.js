@@ -336,19 +336,45 @@ export const deleteAllProductsFromMaster = async (req, res, next) => {
 
 export const addCategory = async (req, res, next) => {
   try {
-    const { name, description = '' } = req.body;
-    const trimmedName = (name || '').trim();
+    const { code = '', name, description = '', isActive = true } = req.body;
+    const trimmedName = String(name || '').trim();
     if (!trimmedName) {
       return res.status(400).json({ success: false, message: 'Category name is required.' });
     }
     const slug = trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const actorName = getActorName(req.user);
 
-    const existing = await prisma.productCategory.findFirst({
-      where: { OR: [{ name: { equals: trimmedName, mode: 'insensitive' } }, { slug }] }
-    });
+    // Layer 1 & 2: Normalize or collision-free auto-generate Category Code (CAT-001...)
+    const allCats = await prisma.productCategory.findMany({ select: { id: true, code: true, name: true, slug: true } });
+    let cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      const existingCodes = new Set(allCats.map((c) => String(c.code || '').toUpperCase()));
+      let maxSeq = 0;
+      for (const c of allCats) {
+        const m = String(c.code || '').toUpperCase().match(/^CAT-(\d+)$/);
+        if (m) maxSeq = Math.max(maxSeq, parseInt(m[1], 10));
+      }
+      let nextSeq = maxSeq + 1;
+      cleanCode = `CAT-${String(nextSeq).padStart(3, '0')}`;
+      while (existingCodes.has(cleanCode)) {
+        nextSeq += 1;
+        cleanCode = `CAT-${String(nextSeq).padStart(3, '0')}`;
+      }
+    }
+
+    const dupCode = allCats.find((c) => c.code && c.code.toUpperCase() === cleanCode);
+    if (dupCode) {
+      return res.status(409).json({
+        success: false,
+        message: `Category code '${cleanCode}' is already in use by '${dupCode.name}'. Please enter a unique code.`
+      });
+    }
+
+    const existing = allCats.find(
+      (c) => c.name.toLowerCase() === trimmedName.toLowerCase() || c.slug === slug
+    );
     if (existing) {
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
         message: `Category '${trimmedName}' already exists.`
       });
@@ -356,9 +382,11 @@ export const addCategory = async (req, res, next) => {
 
     await prisma.productCategory.create({
       data: {
+        code: cleanCode,
         name: trimmedName,
         slug,
-        description: description.trim(),
+        description: String(description || '').trim(),
+        isActive: Boolean(isActive),
         createdById: req.user?.id || null,
         createdByName: actorName,
         updatedById: req.user?.id || null,
@@ -369,7 +397,7 @@ export const addCategory = async (req, res, next) => {
     const categories = await prisma.productCategory.findMany({ orderBy: { createdAt: 'asc' } });
     res.status(201).json({
       success: true,
-      message: `All set! Category '${trimmedName}' added.`,
+      message: `All set! Category [${cleanCode}] '${trimmedName}' added.`,
       categories: categories.map((c) => ({ ...c, _id: c.id }))
     });
   } catch (error) {
@@ -380,7 +408,7 @@ export const addCategory = async (req, res, next) => {
 export const updateCategory = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { name, description } = req.body;
+    const { code, name, description, isActive } = req.body;
     const actorName = getActorName(req.user);
     const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -391,11 +419,40 @@ export const updateCategory = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Category not found.' });
     }
 
+    const cleanCode = code !== undefined ? String(code || '').trim().toUpperCase() : undefined;
+    const trimmedName = name !== undefined ? String(name || '').trim() : undefined;
+
+    if (cleanCode) {
+      const dupCode = await prisma.productCategory.findFirst({
+        where: { code: { equals: cleanCode, mode: 'insensitive' }, NOT: { id: existing.id } }
+      });
+      if (dupCode) {
+        return res.status(409).json({
+          success: false,
+          message: `Category code '${cleanCode}' is already in use. Please enter a unique code.`
+        });
+      }
+    }
+
+    if (trimmedName) {
+      const dupName = await prisma.productCategory.findFirst({
+        where: { name: { equals: trimmedName, mode: 'insensitive' }, NOT: { id: existing.id } }
+      });
+      if (dupName) {
+        return res.status(409).json({
+          success: false,
+          message: `Category '${trimmedName}' already exists.`
+        });
+      }
+    }
+
     await prisma.productCategory.update({
       where: { id: existing.id },
       data: {
-        ...(name ? { name: name.trim() } : {}),
-        ...(description !== undefined ? { description: description.trim() } : {}),
+        ...(cleanCode !== undefined ? { code: cleanCode } : {}),
+        ...(trimmedName ? { name: trimmedName, slug: trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '-') } : {}),
+        ...(description !== undefined ? { description: String(description || '').trim() } : {}),
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
         updatedById: req.user?.id || null,
         updatedByName: actorName
       }

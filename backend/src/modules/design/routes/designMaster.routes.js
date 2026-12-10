@@ -2,6 +2,9 @@ import { Router } from 'express';
 import {
   getDesignMasters,
   getDesignTeamUsers,
+  createDesignTeamMember,
+  updateDesignTeamMember,
+  deleteDesignTeamMember,
   updateDesignTeamMembership,
   getDesignCategories,
   createDesignCategory,
@@ -20,6 +23,10 @@ const router = Router();
 router.use(authenticate, authorizeRouteAccess('/design'));
 
 router.get('/team-users', getDesignTeamUsers);
+router.get('/team', getDesignTeamUsers);
+router.post('/team', createDesignTeamMember);
+router.put('/team/:id', updateDesignTeamMember);
+router.delete('/team/:id', deleteDesignTeamMember);
 router.patch('/team-membership', updateDesignTeamMembership);
 router.get('/categories', getDesignCategories);
 router.post('/categories', createDesignCategory);

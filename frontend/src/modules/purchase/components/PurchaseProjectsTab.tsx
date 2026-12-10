@@ -21,6 +21,7 @@ import {
   Check,
   X,
   FileCode2,
+  FileText,
   Lock,
   Download,
   ShieldCheck,
@@ -64,6 +65,11 @@ import {
   useUpdatePurchaseItemMakeMutation
 } from '../api/purchaseApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import TablePagination from '../../../components/ui/TablePagination';
+import WorkOrderRevisionAlertBanner, {
+  WorkOrderRevisionBadge
+} from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import OutwardPurchaseOrderModal from './OutwardPurchaseOrderModal';
@@ -97,13 +103,15 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   }, [urlProjectId]);
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [columnFilters, setColumnFilters] = useState<Record<string, string[] | null>>({});
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
 
   // Modals state
   const [selectedProjectForSubStages, setSelectedProjectForSubStages] = useState<any | null>(null);
   const [previewProject, setPreviewProject] = useState<any | null>(null);
-  const [previewTab, setPreviewTab] = useState<'substages' | 'machines'>('substages');
+  const [previewTab, setPreviewTab] = useState<'substages' | 'machines' | 'tech-spec'>('substages');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // New Sub-Stage form state
@@ -326,12 +334,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           drawingsCount: attachedDrawings.length
         };
       })
-      .sort((a: any, b: any) => {
-        // Active sub-stages & overdue first
-        if (a.isOverdue && !b.isOverdue) return -1;
-        if (!a.isOverdue && b.isOverdue) return 1;
-        return a.targetTs - b.targetTs;
-      });
+      .sort(
+        (a: any, b: any) =>
+          new Date(b.rawProject?.createdAt || 0).getTime() -
+          new Date(a.rawProject?.createdAt || 0).getTime()
+      );
   }, [rawProjects, bomsMap]);
 
   // Distinct Values for Header Excel Column Filters
@@ -2698,6 +2705,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
 
   return (
     <div className="space-y-4">
+      <WorkOrderRevisionAlertBanner moduleKey="purchase" projects={purchaseProjects} />
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 px-4 py-3 bg-slate-900 text-white text-xs font-semibold rounded-2xl shadow-2xl flex items-center gap-2 border border-slate-700 animate-in fade-in slide-in-from-bottom-3 duration-200">
@@ -2841,7 +2849,19 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       </div>
 
       {/* Work Orders Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs">
+        <TablePagination
+          position="top"
+          page={page}
+          pageSize={pageSize}
+          total={filteredProjects.length}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          itemLabel="work orders"
+        />
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
@@ -2950,11 +2970,18 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                   </td>
                 </tr>
               ) : (
-                filteredProjects.map((p: any, idx: number) => {
+                filteredProjects
+                  .slice((page - 1) * pageSize, page * pageSize)
+                  .map((p: any, idx: number) => {
                   return (
-                    <tr key={p.projectId || idx} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={p.projectId || idx}
+                      onDoubleClick={() => handleOpenPreviewModal(p)}
+                      title="Double-click row to preview Work Order"
+                      className="hover:bg-slate-50/70 transition-colors cursor-pointer"
+                    >
                       <td className="py-3.5 px-4 text-center font-mono text-slate-400 text-[11px]">
-                        {idx + 1}
+                        {(page - 1) * pageSize + idx + 1}
                       </td>
 
                       {/* Work Order ID + BOM Status Badge (Clickable Identifier) */}
@@ -2972,6 +2999,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                               </span>
                               <Eye size={12} className="opacity-0 group-hover:opacity-100 text-orange-500 transition-opacity" />
                             </button>
+                            <WorkOrderRevisionBadge project={p} moduleKey="purchase" />
 
                             <Link
                               href={`/purchase/projects/kanban?projectId=${encodeURIComponent(p.projectId)}`}
@@ -3152,6 +3180,18 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
             </tbody>
           </table>
         </div>
+        <TablePagination
+          position="bottom"
+          page={page}
+          pageSize={pageSize}
+          total={filteredProjects.length}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          itemLabel="work orders"
+        />
       </div>
     </div>
   )}
@@ -3548,10 +3588,35 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                 <ShoppingCart size={14} />
                 <span>Attached Machinery</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setPreviewTab('tech-spec')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  previewTab === 'tech-spec'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <FileText size={14} />
+                <span>Technical Specification</span>
+                {(activePreviewProject.rawProject?.revisions?.length || 0) > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                      previewTab === 'tech-spec' ? 'bg-white text-orange-600' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {activePreviewProject.rawProject?.currentRevision || 'REV'}
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* Scrollable Dossier Body */}
             <div className="flex-1 overflow-y-auto p-6 lg:p-8 space-y-6">
+              {previewTab === 'tech-spec' && (
+                <WorkOrderTechSpecTab project={activePreviewProject} moduleKey="purchase" />
+              )}
               {/* TAB 1: SUB-STAGES PROGRESS */}
               {previewTab === 'substages' && (
                 <div className="space-y-5">

@@ -65,6 +65,10 @@ model User {
   refreshTokenExpiry   String      @default("7d")
   currentRefreshToken  String?
   lastLoginAt          DateTime?
+  activeSessionId      String      @default("")
+  activeSessionDevice  String      @default("")
+  activeSessionIp      String      @default("")
+  activeSessionAt      DateTime?
 
   // Non-deletable Account Status
   isActive             Boolean     @default(true)

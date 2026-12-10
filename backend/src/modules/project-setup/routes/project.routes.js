@@ -8,6 +8,11 @@ import {
   getProjectById,
   createProject,
   approveProject,
+  approveProjectRevision,
+  rejectProjectRevision,
+  acknowledgeProjectRevision,
+  addProjectAfterSalesReport,
+  deleteProjectAfterSalesReport,
   updateProject,
   deleteProject,
   updateProjectStage
@@ -31,6 +36,11 @@ router.get('/:id/export-excel', exportSingleProjectExcel);
 router.get('/:id', getProjectById);
 router.post('/', createProject);
 router.patch('/:id/approve', approveProject);
+router.patch('/:id/approve-revision', approveProjectRevision);
+router.patch('/:id/reject-revision', rejectProjectRevision);
+router.patch('/:id/acknowledge-revision', acknowledgeProjectRevision);
+router.post('/:id/after-sales-reports', addProjectAfterSalesReport);
+router.delete('/:id/after-sales-reports/:reportId', deleteProjectAfterSalesReport);
 router.patch('/:id/bom-prices', updateProjectBomItemPrices);
 router.put('/:id', updateProject);
 router.delete('/:id', deleteProject);

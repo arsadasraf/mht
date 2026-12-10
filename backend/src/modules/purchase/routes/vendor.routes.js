@@ -17,7 +17,7 @@ import { authorizeRouteAccess } from '../../../middleware/rbac.middleware.js';
 
 const router = Router();
 
-router.use(authenticate, authorizeRouteAccess('/purchase/vendors'));
+router.use(authenticate, authorizeRouteAccess('/purchase/masters'));
 
 // Master Config Endpoint (MUST be defined before parameterized /:id routes)
 router.get('/config', getPurchaseConfig);

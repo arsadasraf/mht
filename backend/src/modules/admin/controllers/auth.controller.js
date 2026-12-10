@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { OAuth2Client } from 'google-auth-library';
@@ -22,12 +23,14 @@ const getDeviceType = (userAgent = '') => {
   return 'Desktop';
 };
 
-const generateTokens = (user) => {
+const generateTokens = (user, sessionId) => {
+  const sid = sessionId || crypto.randomUUID();
   const payload = {
     userId: user.id,
     email: user.email,
     role: user.role?.slug || user.role,
-    department: user.department
+    department: user.department,
+    sid
   };
 
   // 15-minute access token
@@ -46,7 +49,7 @@ const generateTokens = (user) => {
     { expiresIn: refreshExpiry }
   );
 
-  return { accessToken, refreshToken, refreshExpiry };
+  return { accessToken, refreshToken, refreshExpiry, sessionId: sid };
 };
 
 const setTokenCookies = (res, accessToken, refreshToken) => {
@@ -181,7 +184,7 @@ export const login = async (req, res, next) => {
     const userAgent = req.headers['user-agent'] || 'Browser Client';
     const deviceType = getDeviceType(userAgent);
 
-    const { accessToken, refreshToken, refreshExpiry } = generateTokens(user);
+    const { accessToken, refreshToken, refreshExpiry, sessionId } = generateTokens(user);
 
     await prisma.user.update({
       where: { id: user.id },
@@ -190,7 +193,11 @@ export const login = async (req, res, next) => {
         isOnline: true,
         lastActiveAt: new Date(),
         currentActiveTab: '/admin/users',
-        currentRefreshToken: refreshToken
+        currentRefreshToken: refreshToken,
+        activeSessionId: sessionId,
+        activeSessionDevice: deviceType,
+        activeSessionIp: clientIp,
+        activeSessionAt: new Date()
       }
     });
 
@@ -347,7 +354,7 @@ export const googleLogin = async (req, res, next) => {
     const userAgent = req.headers['user-agent'] || 'Browser Client';
     const deviceType = getDeviceType(userAgent);
 
-    const { accessToken, refreshToken, refreshExpiry } = generateTokens(user);
+    const { accessToken, refreshToken, refreshExpiry, sessionId } = generateTokens(user);
 
     await prisma.user.update({
       where: { id: user.id },
@@ -357,7 +364,11 @@ export const googleLogin = async (req, res, next) => {
         isOnline: true,
         lastActiveAt: new Date(),
         currentActiveTab: '/admin/users',
-        currentRefreshToken: refreshToken
+        currentRefreshToken: refreshToken,
+        activeSessionId: sessionId,
+        activeSessionDevice: deviceType,
+        activeSessionIp: clientIp,
+        activeSessionAt: new Date()
       }
     });
 
@@ -441,33 +452,36 @@ export const refreshSession = async (req, res, next) => {
             });
           }
 
-          // Cryptographic Refresh Token Rotation (RTR) & Reuse Detection
-          // If the presented token does not match the active refresh token in database,
-          // it indicates token theft or replay! Invalidate session immediately.
-          if (user.currentRefreshToken && user.currentRefreshToken !== refreshToken) {
-            await prisma.user.update({
-              where: { id: user.id },
-              data: { currentRefreshToken: null, isOnline: false }
-            });
+          // Single-Device Session Enforcement: if another device logged in, reject this old device without touching the new device's session
+          if (user.activeSessionId && decoded.sid !== user.activeSessionId) {
             clearTokenCookies(res);
-            await logAuditEvent({
-              req: { ...req, user },
-              action: 'REFRESH_TOKEN_REUSE_DETECTED',
-              module: 'admin',
-              entityId: user.id,
-              entityType: 'User',
-              notes: 'Potential token reuse or replay detected. Active session revoked.'
-            });
             return res.status(401).json({
               success: false,
-              message: 'Security Notice: Stale or duplicate session token detected. Please sign in again.'
+              code: 'SESSION_CONFLICT_ANOTHER_DEVICE',
+              device: user.activeSessionDevice || 'another device',
+              message: `You were signed out because your account was logged in on another device (${user.activeSessionDevice || 'New Device'}).`
             });
           }
 
-          const tokens = generateTokens(user);
+          // Cryptographic Refresh Token Rotation (RTR) & Reuse Detection
+          if (user.currentRefreshToken && user.currentRefreshToken !== refreshToken) {
+            clearTokenCookies(res);
+            return res.status(401).json({
+              success: false,
+              code: 'SESSION_CONFLICT_ANOTHER_DEVICE',
+              device: user.activeSessionDevice || 'another device',
+              message: 'You were signed out because your account was logged in on another device.'
+            });
+          }
+
+          const tokens = generateTokens(user, user.activeSessionId || decoded.sid);
           await prisma.user.update({
             where: { id: user.id },
-            data: { currentRefreshToken: tokens.refreshToken, lastActiveAt: new Date() }
+            data: {
+              currentRefreshToken: tokens.refreshToken,
+              activeSessionId: tokens.sessionId,
+              lastActiveAt: new Date()
+            }
           });
 
           setTokenCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -508,13 +522,18 @@ export const refreshSession = async (req, res, next) => {
 export const logout = async (req, res, next) => {
   try {
     if (req.user) {
-      await prisma.user.update({
-        where: { id: req.user.id },
-        data: {
-          currentRefreshToken: null,
-          isOnline: false
-        }
-      });
+      // Only clear the active session if this device owns it (so an evicted old device doesn't kick the new device)
+      const isActiveOwner = !req.user.activeSessionId || !req.sessionId || req.sessionId === req.user.activeSessionId;
+      if (isActiveOwner) {
+        await prisma.user.update({
+          where: { id: req.user.id },
+          data: {
+            currentRefreshToken: null,
+            activeSessionId: '',
+            isOnline: false
+          }
+        });
+      }
 
       await logAuditEvent({
         req,

@@ -54,6 +54,8 @@ function LoginPageContent() {
   const dispatch = useAppDispatch();
   const { user, isAuthenticated, isLoading: isAuthLoading } = useAppSelector((state) => state.auth);
   const nextParam = searchParams?.get('next');
+  const logoutReason = searchParams?.get('reason');
+  const conflictDevice = searchParams?.get('device');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -307,6 +309,20 @@ function LoginPageContent() {
               Secure Operational Access • Machine House Technologies
             </p>
           </div>
+
+          {/* Single-Device Session Conflict Banner */}
+          {logoutReason === 'another_device' && !errorMsg && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
+              <div className="flex items-center gap-2 font-extrabold text-red-700 mb-1">
+                <AlertCircle size={15} />
+                <span>Signed Out — Logged In On Another Device</span>
+              </div>
+              <p className="text-amber-900 leading-relaxed">
+                Your session ended because this account was signed in on{' '}
+                <strong className="font-bold">{conflictDevice || 'another device'}</strong>. Sign in again to resume on this device.
+              </p>
+            </div>
+          )}
 
           {/* Actionable Error Alert */}
           {errorMsg && (

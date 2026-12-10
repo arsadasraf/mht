@@ -13,6 +13,7 @@ const formatPo = (po, grnRecordsMap = {}) => {
   return {
     ...po,
     _id: po.id,
+    deliveryDate: po.deliveryDate || totalAmount.deliveryDate || '',
     vendorId: po.vendorId
       ? {
           _id: po.vendorId,
@@ -107,6 +108,7 @@ export const createPurchaseOrder = async (req, res, next) => {
       poNumber: submittedPoNumber,
       poType = 'BO',
       poDate = new Date().toISOString().split('T')[0],
+      deliveryDate = '',
       projectId,
       vendorId,
       vendorCode = '',
@@ -220,7 +222,7 @@ export const createPurchaseOrder = async (req, res, next) => {
           exchangeRate: itemRate,
           baseAmountINR: lineBaseINR
         },
-        expectedDeliveryDate: item.expectedDeliveryDate || deliverySchedule || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        expectedDeliveryDate: item.expectedDeliveryDate || deliveryDate || deliverySchedule || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
         status: 'OPEN'
       };
     });
@@ -268,6 +270,7 @@ export const createPurchaseOrder = async (req, res, next) => {
         vendorName: resolvedVendorName || 'Hiwin Motion Controls India Pvt Ltd',
         status: initialStatus,
         isLocked: Boolean(policy.lockPoAfterApproval && initialStatus === 'APPROVED'),
+        deliveryDate: String(deliveryDate || '').trim(),
         items: computedItems,
         totalAmount: {
           currency,
@@ -291,6 +294,7 @@ export const createPurchaseOrder = async (req, res, next) => {
           grandTotal,
           poType,
           poDate,
+          deliveryDate: String(deliveryDate || '').trim(),
           paymentTerms,
           deliveryPlant,
           deliverySchedule,
@@ -607,6 +611,7 @@ export const updatePurchaseOrder = async (req, res, next) => {
       gstRate,
       paymentTerms,
       deliveryPlant,
+      deliveryDate,
       deliverySchedule,
       notes,
       items
@@ -618,6 +623,7 @@ export const updatePurchaseOrder = async (req, res, next) => {
     const updated = await prisma.purchaseOrder.update({
       where: { id },
       data: {
+        deliveryDate: deliveryDate !== undefined ? String(deliveryDate || '').trim() : po.deliveryDate,
         notes: notes !== undefined ? notes : po.notes,
         items: items !== undefined ? items : po.items,
         totalAmount: {
@@ -632,6 +638,7 @@ export const updatePurchaseOrder = async (req, res, next) => {
           gstRate: gstRate !== undefined ? gstRate : prevTotalAmount.gstRate,
           paymentTerms: paymentTerms !== undefined ? paymentTerms : prevTotalAmount.paymentTerms,
           deliveryPlant: deliveryPlant !== undefined ? deliveryPlant : prevTotalAmount.deliveryPlant,
+          deliveryDate: deliveryDate !== undefined ? String(deliveryDate || '').trim() : prevTotalAmount.deliveryDate,
           deliverySchedule: deliverySchedule !== undefined ? deliverySchedule : prevTotalAmount.deliverySchedule
         },
         updatedById: req.user?.id || null,

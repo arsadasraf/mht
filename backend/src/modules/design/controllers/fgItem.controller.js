@@ -88,46 +88,78 @@ const computeBomDiff = (oldBom = [], newBom = []) => {
 
 export const getFgItems = async (req, res, next) => {
   try {
-    const { search, classification, category, isActive } = req.query;
+    const { search, classification, category, isActive, page, limit } = req.query;
 
-    const where = {};
+    const andClauses = [];
     if (classification && classification !== 'ALL') {
-      where.classification = classification.toUpperCase();
+      andClauses.push({ classification: String(classification).toUpperCase() });
     }
     if (category && category !== 'ALL') {
-      where.OR = [
-        { categoryCode: { equals: category, mode: 'insensitive' } },
-        { categoryName: { equals: category, mode: 'insensitive' } }
-      ];
+      andClauses.push({
+        OR: [
+          { categoryCode: { equals: String(category), mode: 'insensitive' } },
+          { categoryName: { equals: String(category), mode: 'insensitive' } }
+        ]
+      });
     }
     if (isActive !== undefined) {
-      where.isActive = isActive === 'true' || isActive === true;
+      andClauses.push({ isActive: isActive === 'true' || isActive === true });
     }
-    if (search && search.trim()) {
-      const q = search.trim();
-      where.OR = [
-        { name: { contains: q, mode: 'insensitive' } },
-        { description: { contains: q, mode: 'insensitive' } },
-        { make: { contains: q, mode: 'insensitive' } },
-        { categoryName: { contains: q, mode: 'insensitive' } },
-        { revision: { contains: q, mode: 'insensitive' } },
-        { hsnCode: { contains: q, mode: 'insensitive' } }
-      ];
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      andClauses.push({
+        OR: [
+          { name: { contains: q, mode: 'insensitive' } },
+          { description: { contains: q, mode: 'insensitive' } },
+          { make: { contains: q, mode: 'insensitive' } },
+          { categoryName: { contains: q, mode: 'insensitive' } },
+          { revision: { contains: q, mode: 'insensitive' } },
+          { hsnCode: { contains: q, mode: 'insensitive' } }
+        ]
+      });
+    }
+
+    const where = andClauses.length > 0 ? { AND: andClauses } : {};
+    const orderBy = [{ name: 'asc' }, { revision: 'desc' }];
+
+    if (page && limit) {
+      const p = Math.max(1, parseInt(String(page), 10) || 1);
+      const l = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
+
+      const [total, rawItems] = await Promise.all([
+        prisma.fgItemMaster.count({ where }),
+        prisma.fgItemMaster.findMany({
+          where,
+          orderBy,
+          skip: (p - 1) * l,
+          take: l
+        })
+      ]);
+
+      const mapped = rawItems.map((it) => ({ ...it, _id: it.id }));
+
+      return res.status(200).json({
+        success: true,
+        total,
+        count: mapped.length,
+        page: p,
+        pages: Math.ceil(total / l),
+        items: mapped
+      });
     }
 
     const items = await prisma.fgItemMaster.findMany({
       where,
-      orderBy: [
-        { name: 'asc' },
-        { revision: 'desc' }
-      ]
+      orderBy
     });
+    const mapped = items.map((it) => ({ ...it, _id: it.id }));
 
     res.status(200).json({
       success: true,
-      count: items.length,
-      data: items.map((it) => ({ ...it, _id: it.id })),
-      items: items.map((it) => ({ ...it, _id: it.id }))
+      total: mapped.length,
+      count: mapped.length,
+      data: mapped,
+      items: mapped
     });
   } catch (error) {
     next(error);

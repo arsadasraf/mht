@@ -72,7 +72,20 @@ export const authenticate = async (req, res, next) => {
             });
           }
 
+          // Single-Device Session Enforcement (Applies to ALL users including Super Admin)
+          if (user.activeSessionId && decoded.sid !== user.activeSessionId) {
+            res.clearCookie('accessToken', { path: '/' });
+            res.clearCookie('refreshToken', { path: '/' });
+            return res.status(401).json({
+              success: false,
+              code: 'SESSION_CONFLICT_ANOTHER_DEVICE',
+              device: user.activeSessionDevice || 'another device',
+              message: `You were signed out because your account was logged in on another device (${user.activeSessionDevice || 'New Device'}).`
+            });
+          }
+
           req.user = user;
+          req.sessionId = decoded.sid || '';
           return enforceIpWhitelist(req, res, next);
         } catch (dbErr) {
           return res.status(500).json({

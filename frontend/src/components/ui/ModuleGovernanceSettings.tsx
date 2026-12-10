@@ -179,9 +179,21 @@ export default function ModuleGovernanceSettings({
   const includeYear = prefixPolicy.includeYear !== false;
 
   const prefixKeys = useMemo(
-    () => Object.keys(prefixPolicy).filter((k) => k !== 'padLength' && k !== 'includeYear'),
+    () =>
+      Object.keys(prefixPolicy).filter(
+        (k) => k !== 'padLength' && k !== 'includeYear' && k !== 'orderTypePrefixes' && typeof prefixPolicy[k] !== 'object'
+      ),
     [prefixPolicy]
   );
+
+  const PROJECT_ORDER_TYPES: Array<{ key: string; defaultPrefix: string }> = [
+    { key: 'POWER SECTOR', defaultPrefix: 'A' },
+    { key: 'AUTOMOTIVE SECTOR', defaultPrefix: 'B' },
+    { key: 'ELECTRICAL SECTOR', defaultPrefix: 'C' },
+    { key: 'TABLE TOP SECTOR', defaultPrefix: 'D' },
+    { key: 'MODIFICATION', defaultPrefix: 'SP' },
+    { key: 'SPARES', defaultPrefix: 'Z' }
+  ];
 
   const filteredUsers = useMemo(() => {
     if (!userSearchText.trim()) return activeUsers;
@@ -314,7 +326,8 @@ export default function ModuleGovernanceSettings({
       {/* ============================================================ */}
       {activeSubTab === 'prefix' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left 4 cols: Sequence Format Rules */}
+          {/* Left 4 cols: Sequence Format Rules (Hidden for Project Setup — pure PREFIX-N auto-increment) */}
+          {moduleKey !== 'project-setup' && (
           <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 border-t-4 border-t-amber-400 p-5 shadow-xs space-y-5">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
@@ -374,9 +387,10 @@ export default function ModuleGovernanceSettings({
               </button>
             </div>
           </div>
+          )}
 
-          {/* Right 8 cols: Document Prefixes Grid */}
-          <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+          {/* Right 8 cols (Full 12 cols for Project Setup): Document Prefixes Grid */}
+          <div className={`${moduleKey === 'project-setup' ? 'lg:col-span-12' : 'lg:col-span-8'} bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4`}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
@@ -398,10 +412,13 @@ export default function ModuleGovernanceSettings({
                   .replace(/Prefix$/, '')
                   .replace(/([A-Z])/g, ' $1')
                   .replace(/^./, (str) => str.toUpperCase());
-                const sampleNum = '1'.padStart(padLength, '0');
-                const preview = `${val.trim().toUpperCase() || 'CODE'}-${
-                  includeYear ? `${currentYear}-` : ''
-                }${sampleNum}`;
+                const sampleNum = moduleKey === 'project-setup' ? '1' : '1'.padStart(padLength, '0');
+                const preview =
+                  moduleKey === 'project-setup'
+                    ? `${val.trim().toUpperCase() || 'CODE'}-${sampleNum}`
+                    : `${val.trim().toUpperCase() || 'CODE'}-${
+                        includeYear ? `${currentYear}-` : ''
+                      }${sampleNum}`;
 
                 return (
                   <div
@@ -432,6 +449,71 @@ export default function ModuleGovernanceSettings({
                 );
               })}
             </div>
+
+            {/* Project Setup Specific: Order Type Work Order Prefixes */}
+            {moduleKey === 'project-setup' && (
+              <div className="pt-4 mt-4 border-t border-slate-200 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                      Order Type Work Order Prefixes
+                    </h4>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-500">
+                    Used automatically when selecting Order Type in New Project form
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {PROJECT_ORDER_TYPES.map((ot) => {
+                    const currentMap =
+                      prefixPolicy.orderTypePrefixes && typeof prefixPolicy.orderTypePrefixes === 'object'
+                        ? prefixPolicy.orderTypePrefixes
+                        : {};
+                    const val = String(currentMap[ot.key] ?? ot.defaultPrefix);
+                    const preview = `${val.trim().toUpperCase() || ot.defaultPrefix}-1`;
+                    return (
+                      <div
+                        key={ot.key}
+                        className="p-3.5 rounded-xl border border-slate-200 bg-orange-50/40 hover:border-orange-300 transition-colors space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-extrabold text-slate-800 truncate">{ot.key}</span>
+                          <span className="font-mono text-[10px] font-bold text-orange-700 bg-white border border-orange-200 px-2 py-0.5 rounded-md shrink-0">
+                            {preview}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) => {
+                            const nextVal = e.target.value.toUpperCase();
+                            setPrefixPolicy((prev) => ({
+                              ...prev,
+                              orderTypePrefixes: {
+                                ...(prev.orderTypePrefixes && typeof prev.orderTypePrefixes === 'object'
+                                  ? prev.orderTypePrefixes
+                                  : {
+                                      'POWER SECTOR': 'A',
+                                      'AUTOMOTIVE SECTOR': 'B',
+                                      'ELECTRICAL SECTOR': 'C',
+                                      'TABLE TOP SECTOR': 'D',
+                                      'MODIFICATION': 'SP',
+                                      'SPARES': 'Z'
+                                    }),
+                                [ot.key]: nextVal
+                              }
+                            }));
+                          }}
+                          placeholder={ot.defaultPrefix}
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 uppercase focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 focus:outline-none transition-all"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -577,19 +659,24 @@ export default function ModuleGovernanceSettings({
                 }`}
               >
                 {/* Card Header with Status Pill & Safety Orange Toggle */}
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h4 className="text-xs font-extrabold text-slate-900 truncate">
+                    <h4 className="text-xs font-extrabold text-slate-900">
                       {rule.title || docKey}
                     </h4>
+                    {rule.subtitle && (
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                        {rule.subtitle}
+                      </p>
+                    )}
                     <span
-                      className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                      className={`inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                         enabled
                           ? 'bg-orange-50 text-orange-700 border-orange-200'
                           : 'bg-slate-100 text-slate-500 border-slate-200'
                       }`}
                     >
-                      {enabled ? 'Approval Required' : 'Direct PDF'}
+                      {enabled ? 'Approval Required' : 'Direct Release'}
                     </span>
                   </div>
 

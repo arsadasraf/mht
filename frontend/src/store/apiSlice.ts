@@ -24,12 +24,35 @@ const rawBaseQuery = fetchBaseQuery({
   }
 });
 
+const dispatchSessionConflict = (errData: any) => {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem('mht_access_token');
+  localStorage.removeItem('mht_refresh_token');
+  localStorage.removeItem('mht_user');
+  window.dispatchEvent(
+    new CustomEvent('mht:session-conflict', {
+      detail: {
+        device: errData?.device || 'another device',
+        message:
+          errData?.message ||
+          'You were signed out because your account was logged in on another device.'
+      }
+    })
+  );
+};
+
 const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryError> = async (
   args,
   api,
   extraOptions
 ) => {
   let result = await rawBaseQuery(args, api, extraOptions);
+
+  // Immediately handle Single-Device Session Conflict without attempting token refresh
+  if (result.error && (result.error.data as any)?.code === 'SESSION_CONFLICT_ANOTHER_DEVICE') {
+    dispatchSessionConflict(result.error.data);
+    return result;
+  }
 
   if (result.error && (result.error.status === 401 || (result.error.data as any)?.code === 'TOKEN_EXPIRED')) {
     // Attempt session refresh via HttpOnly cookie
@@ -47,6 +70,11 @@ const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQue
       api,
       extraOptions
     );
+
+    if (refreshResult.error && (refreshResult.error.data as any)?.code === 'SESSION_CONFLICT_ANOTHER_DEVICE') {
+      dispatchSessionConflict(refreshResult.error.data);
+      return result;
+    }
 
     if (refreshResult.data && (refreshResult.data as any).success) {
       // If server rotated tokens and set new HttpOnly cookies, retry original request

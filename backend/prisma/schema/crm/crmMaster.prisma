@@ -1,5 +1,6 @@
 model ProductCategory {
   id            String   @id @default(uuid()) @db.Uuid
+  code          String   @default("")
   name          String   @unique
   slug          String   @unique
   description   String   @default("")

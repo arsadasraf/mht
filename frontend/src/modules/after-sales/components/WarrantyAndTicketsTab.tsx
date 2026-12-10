@@ -24,8 +24,14 @@ import {
   Kanban,
   Table2,
   Cpu,
-  ArrowRight
+  ArrowRight,
+  FileText,
+  Upload,
+  ExternalLink,
+  Download,
+  Loader2
 } from 'lucide-react';
+import { resolveS3DocumentHref } from '../../../components/ui/WorkOrderTechSpecTab';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import {
@@ -246,8 +252,151 @@ export default function WarrantyAndTicketsTab({ initialSubTab }: WarrantyAndTick
     preventiveAction: '',
     targetClosureDate: '',
     verificationNotes: '',
-    capaStatus: 'OPEN'
+    capaStatus: 'OPEN',
+    reportDocuments: [] as any[]
   });
+
+  const [capaDocType, setCapaDocType] = useState<'SERVICE_REPORT' | 'MOM'>('SERVICE_REPORT');
+  const [capaDocTitle, setCapaDocTitle] = useState('');
+  const [isUploadingCapaDoc, setIsUploadingCapaDoc] = useState(false);
+
+  const handleUploadCapaReportPdf = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    directPreviewTicket?: any
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          message: 'Please select a valid PDF file for the MOM or Service Report.'
+        })
+      );
+      return;
+    }
+
+    setIsUploadingCapaDoc(true);
+    try {
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const refSlug = String(
+        directPreviewTicket?.capaNumber ||
+          directPreviewTicket?.ticketNumber ||
+          editingCapa?.capaNumber ||
+          capaForm.projectId ||
+          'capa'
+      )
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-');
+      const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const s3Key = `after-sales/capa/documents/${refSlug}/${Date.now()}_${cleanName}`;
+      const token =
+        (typeof window !== 'undefined' &&
+          (localStorage.getItem('mht_access_token') ||
+            localStorage.getItem('mht_token') ||
+            localStorage.getItem('token'))) ||
+        '';
+
+      const uploadRes = await fetch('/api/v1/s3/direct-upload', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          key: s3Key,
+          base64Data,
+          contentType: 'application/pdf'
+        })
+      });
+      const uploadJson = await uploadRes.json();
+      if (!uploadRes.ok || !uploadJson?.success) {
+        throw new Error(uploadJson?.message || 'PDF upload failed.');
+      }
+
+      const newDoc = {
+        id: `capadoc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        reportType: capaDocType,
+        title: capaDocTitle.trim(),
+        fileName: file.name,
+        key: uploadJson.key,
+        url: uploadJson.url,
+        permanentUrl: uploadJson.permanentUrl,
+        uploadedAt: new Date().toISOString()
+      };
+
+      if (directPreviewTicket) {
+        const existingDocs = Array.isArray(directPreviewTicket.reportDocuments)
+          ? directPreviewTicket.reportDocuments
+          : [];
+        const updatedDocs = [newDoc, ...existingDocs];
+        const res = await updateTicket({
+          id: directPreviewTicket.id,
+          reportDocuments: updatedDocs
+        }).unwrap();
+        setPreviewCapa(res?.ticket || { ...directPreviewTicket, reportDocuments: updatedDocs });
+        setCapaDocTitle('');
+        dispatch(
+          addToast({
+            type: 'success',
+            message: `All set! "${file.name}" attached to ${directPreviewTicket.capaNumber || directPreviewTicket.ticketNumber}.`
+          })
+        );
+      } else {
+        setCapaForm((prev) => ({
+          ...prev,
+          reportDocuments: [newDoc, ...(Array.isArray(prev.reportDocuments) ? prev.reportDocuments : [])]
+        }));
+        setCapaDocTitle('');
+        dispatch(
+          addToast({
+            type: 'success',
+            message: `All set! "${file.name}" uploaded.`
+          })
+        );
+      }
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || err?.message || 'We could not upload this PDF right now.'
+        })
+      );
+    } finally {
+      setIsUploadingCapaDoc(false);
+    }
+  };
+
+  const handleRemovePreviewCapaDoc = async (docId: string) => {
+    if (!previewCapa) return;
+    try {
+      const existingDocs = Array.isArray(previewCapa.reportDocuments) ? previewCapa.reportDocuments : [];
+      const updatedDocs = existingDocs.filter((d: any) => String(d.id) !== String(docId));
+      const res = await updateTicket({
+        id: previewCapa.id,
+        reportDocuments: updatedDocs
+      }).unwrap();
+      setPreviewCapa(res?.ticket || { ...previewCapa, reportDocuments: updatedDocs });
+      dispatch(addToast({ type: 'success', message: 'Report removed.' }));
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || 'We could not remove this report right now.'
+        })
+      );
+    }
+  };
 
   // Helper: normalize machines array from a warranty record
   const getWarrantyMachines = (w: any) => {
@@ -488,7 +637,8 @@ export default function WarrantyAndTicketsTab({ initialSubTab }: WarrantyAndTick
       preventiveAction: '',
       targetClosureDate: '',
       verificationNotes: '',
-      capaStatus: 'OPEN'
+      capaStatus: 'OPEN',
+      reportDocuments: []
     });
     setIsCapaModalOpen(true);
   };
@@ -514,7 +664,8 @@ export default function WarrantyAndTicketsTab({ initialSubTab }: WarrantyAndTick
       preventiveAction: t.preventiveAction || '',
       targetClosureDate: t.targetClosureDate ? toDateInput(t.targetClosureDate) : '',
       verificationNotes: t.verificationNotes || '',
-      capaStatus: t.capaStatus || 'OPEN'
+      capaStatus: t.capaStatus || 'OPEN',
+      reportDocuments: Array.isArray(t.reportDocuments) ? t.reportDocuments : []
     });
     setIsCapaModalOpen(true);
   };
@@ -2161,6 +2312,119 @@ export default function WarrantyAndTicketsTab({ initialSubTab }: WarrantyAndTick
                     </div>
                   </div>
                 </div>
+
+                {/* Section 3: MOM / Service Report PDF Attachments */}
+                <div className="pt-4 border-t border-slate-200 space-y-3">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-orange-600">
+                    3. MOM &amp; Service Report Attachments (PDF)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                        Report Type
+                      </label>
+                      <SmartSelect
+                        value={capaDocType}
+                        onChange={(e) => setCapaDocType(e.target.value as 'SERVICE_REPORT' | 'MOM')}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl font-semibold"
+                      >
+                        <option value="SERVICE_REPORT">Service Report</option>
+                        <option value="MOM">MOM (Minutes of Meeting)</option>
+                      </SmartSelect>
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                        Title / Note (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={capaDocTitle}
+                        onChange={(e) => setCapaDocTitle(e.target.value)}
+                        placeholder="e.g. Field Visit Service Report"
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-orange-500 hover:bg-orange-600 rounded-xl shadow-xs cursor-pointer transition-all">
+                        {isUploadingCapaDoc ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Uploading...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Attach PDF</span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          onChange={(e) => handleUploadCapaReportPdf(e)}
+                          disabled={isUploadingCapaDoc}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {Array.isArray(capaForm.reportDocuments) && capaForm.reportDocuments.length > 0 && (
+                    <div className="space-y-2">
+                      {capaForm.reportDocuments.map((doc: any) => {
+                        const href = resolveS3DocumentHref(doc);
+                        const isMom = String(doc.reportType || '').toUpperCase() === 'MOM';
+                        return (
+                          <div
+                            key={doc.id || doc.key}
+                            className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText className="w-4 h-4 text-red-600 shrink-0" />
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border shrink-0 ${
+                                  isMom
+                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {isMom ? 'MOM' : 'Service Report'}
+                              </span>
+                              <span className="font-bold text-slate-800 truncate">
+                                {doc.title || doc.fileName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {href && (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+                                >
+                                  See PDF
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCapaForm((prev) => ({
+                                    ...prev,
+                                    reportDocuments: (prev.reportDocuments || []).filter(
+                                      (d: any) => String(d.id) !== String(doc.id)
+                                    )
+                                  }))
+                                }
+                                className="p-1 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="bg-slate-50 border-t border-slate-200 px-6 py-3.5 flex items-center justify-end gap-2 shrink-0">
@@ -2482,6 +2746,119 @@ export default function WarrantyAndTicketsTab({ initialSubTab }: WarrantyAndTick
                   <p className="text-slate-800 whitespace-pre-wrap">{previewCapa.verificationNotes}</p>
                 </div>
               )}
+
+              {/* MOM & Service Report PDFs Section */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-orange-500" />
+                    <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      MOM &amp; Service Reports (PDF)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="w-36">
+                      <SmartSelect
+                        value={capaDocType}
+                        onChange={(e) => setCapaDocType(e.target.value as 'SERVICE_REPORT' | 'MOM')}
+                        className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-slate-200 rounded-xl font-bold"
+                      >
+                        <option value="SERVICE_REPORT">Service Report</option>
+                        <option value="MOM">MOM</option>
+                      </SmartSelect>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold shadow-xs cursor-pointer transition-all">
+                      {isUploadingCapaDoc ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Uploading...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Attach PDF</span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        onChange={(e) => handleUploadCapaReportPdf(e, previewCapa)}
+                        disabled={isUploadingCapaDoc}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {!Array.isArray(previewCapa.reportDocuments) || previewCapa.reportDocuments.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic">No MOM or Service Report PDF attached yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {previewCapa.reportDocuments.map((doc: any) => {
+                      const href = resolveS3DocumentHref(doc);
+                      const isMom = String(doc.reportType || '').toUpperCase() === 'MOM';
+                      return (
+                        <div
+                          key={doc.id || doc.key}
+                          className="bg-white border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <FileText className="w-4 h-4 text-red-600 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                    isMom
+                                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  }`}
+                                >
+                                  {isMom ? 'MOM' : 'Service Report'}
+                                </span>
+                                <span className="text-xs font-bold text-slate-900 truncate">
+                                  {doc.title || doc.fileName}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-500 truncate">{doc.fileName}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {href && (
+                              <>
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold"
+                                >
+                                  <ExternalLink className="w-3 h-3 text-orange-500" />
+                                  <span>See PDF</span>
+                                </a>
+                                <a
+                                  href={href}
+                                  download={doc.fileName || 'Report.pdf'}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Download PDF</span>
+                                </a>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePreviewCapaDoc(doc.id)}
+                              title="Remove PDF"
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {/* Dual-Card Audit Trail */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">

@@ -74,7 +74,7 @@ export const CORE_MODULES: CoreModule[] = [
       { id: 'rfq', label: 'Outward RFQ', path: '/purchase/rfq', icon: 'Inbox' },
       { id: 'quotations', label: 'Inward Quotation', path: '/purchase/quotations', icon: 'FileSpreadsheet' },
       { id: 'orders', label: 'Outward PO', path: '/purchase/orders', icon: 'IndianRupee' },
-      { id: 'bills', label: 'Purchase Bills', path: '/purchase/bills', icon: 'Receipt' },
+      { id: 'bills', label: 'Purchase Bills', path: '/purchase/bills', icon: 'IndianRupee' },
       { id: 'price-list', label: 'Price List', path: '/purchase/price-list', icon: 'Calculator' },
       { id: 'masters', label: 'Master', path: '/purchase/masters', icon: 'Settings' }
     ]
@@ -87,6 +87,7 @@ export const CORE_MODULES: CoreModule[] = [
     icon: 'ScanLine',
     description: '',
     tabs: [
+      { id: 'projects', label: 'Projects & Work Orders', path: '/quality/projects', icon: 'FolderGit2' },
       { id: 'incoming-inspection', label: 'Incoming Inspection', path: '/quality/incoming-inspection', icon: 'ShieldCheck' },
       { id: 'process-inspection', label: 'Process Inspection', path: '/quality/process-inspection', icon: 'CheckSquare' },
       { id: 'pdi', label: 'PDI', path: '/quality/pdi', icon: 'Award' },
@@ -101,6 +102,7 @@ export const CORE_MODULES: CoreModule[] = [
     icon: 'Boxes',
     description: '',
     tabs: [
+      { id: 'projects', label: 'Projects & Work Orders', path: '/store/projects', icon: 'FolderGit2' },
       { id: 'inventory', label: 'Inventory Ledger', path: '/store/inventory', icon: 'Boxes' },
       { id: 'wip', label: 'WIP Management', path: '/store/wip', icon: 'Wrench' },
       { id: 'dc', label: 'Delivery Challan (DC)', path: '/store/dc', icon: 'Truck' },

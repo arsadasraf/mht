@@ -114,6 +114,14 @@ export const purchaseApi = apiSlice.injectEndpoints({
       }),
       providesTags: ['PurchaseOrder']
     }),
+    getPendingGrnsForBilling: builder.query({
+      query: () => '/purchase/bills/grn-queue',
+      providesTags: ['PurchaseOrder']
+    }),
+    getAllBillPayments: builder.query({
+      query: () => '/purchase/bills/payments',
+      providesTags: ['PurchaseOrder']
+    }),
     createRfq: builder.mutation({
       query: (body) => ({
         url: '/purchase/rfq',
@@ -172,6 +180,29 @@ export const purchaseApi = apiSlice.injectEndpoints({
         url: '/purchase/bills',
         method: 'POST',
         body
+      }),
+      invalidatesTags: ['PurchaseOrder']
+    }),
+    approvePurchaseBill: builder.mutation({
+      query: ({ id, action, rejectionReason }: { id: string; action: 'APPROVE' | 'REJECT'; rejectionReason?: string }) => ({
+        url: `/purchase/bills/${id}/approve`,
+        method: 'PATCH',
+        body: { action, rejectionReason }
+      }),
+      invalidatesTags: ['PurchaseOrder']
+    }),
+    recordBillPayment: builder.mutation({
+      query: ({ id, ...body }: { id: string; [key: string]: any }) => ({
+        url: `/purchase/bills/${id}/payments`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['PurchaseOrder']
+    }),
+    deleteBillPayment: builder.mutation({
+      query: ({ id, paymentId }: { id: string; paymentId: string }) => ({
+        url: `/purchase/bills/${id}/payments/${paymentId}`,
+        method: 'DELETE'
       }),
       invalidatesTags: ['PurchaseOrder']
     }),
@@ -267,6 +298,8 @@ export const {
   useGetRfqsQuery,
   useGetQuotationsQuery,
   useGetBillsQuery,
+  useGetPendingGrnsForBillingQuery,
+  useGetAllBillPaymentsQuery,
   useCreateRfqMutation,
   useUpdateRfqMutation,
   useDeleteRfqMutation,
@@ -274,5 +307,8 @@ export const {
   useUpdateQuotationMutation,
   useAwardL1QuotationMutation,
   useDeleteQuotationMutation,
-  useCreateBillMutation
+  useCreateBillMutation,
+  useApprovePurchaseBillMutation,
+  useRecordBillPaymentMutation,
+  useDeleteBillPaymentMutation
 } = purchaseApi;

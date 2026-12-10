@@ -44,7 +44,10 @@ import {
   Copy,
   Eye,
   RotateCcw,
-  Lock
+  Lock,
+  Image as ImageIcon,
+  ZoomIn,
+  Paperclip
 } from 'lucide-react';
 import { useAppSelector } from '../../../store/hooks';
 import {
@@ -60,8 +63,11 @@ import {
   useUpdateQuotationMutation,
   useDeleteQuotationMutation,
   useCreateQuotationRevisionMutation,
-  useLazyGetQuotationRevisionsQuery
+  useLazyGetQuotationRevisionsQuery,
+  useLazyGetS3PresignedUploadQuery
 } from '../api/crmApi';
+import ExcelColumnFilter from '../../../components/ui/ExcelColumnFilter';
+import TablePagination from '../../../components/ui/TablePagination';
 import BulkImportModal from './BulkImportModal';
 import {
   CompanyBillingInfo,
@@ -69,10 +75,7 @@ import {
   OrderAcceptanceSignatory,
   MachineCatalogProduct
 } from '../types';
-import {
-  resolveCompanyPdfInfo,
-  PdfCompanyInfoMode
-} from '../utils/resolveCompanyPdfInfo';
+import { resolveCompanyPdfInfo } from '../utils/resolveCompanyPdfInfo';
 import SmartSelect from '../../../components/ui/SmartSelect';
 
 interface LeadsInquiryTabProps {
@@ -223,6 +226,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   const [quoteDeliveryWeeks, setQuoteDeliveryWeeks] = useState(8);
   const [quotePaymentTerms, setQuotePaymentTerms] = useState(DEFAULT_QUOTE_TERMS.paymentTerms);
   const [quotePriceBasis, setQuotePriceBasis] = useState(DEFAULT_QUOTE_TERMS.priceBasis);
+  const [quoteTermsText, setQuoteTermsText] = useState('');
+  const [quoteValidUntilDate, setQuoteValidUntilDate] = useState(() =>
+    new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]
+  );
   const [quoteValidityDays, setQuoteValidityDays] = useState(30);
   const [quoteWarrantyMonths, setQuoteWarrantyMonths] = useState(12);
   const [quoteInstallation, setQuoteInstallation] = useState('Inclusive');
@@ -255,37 +262,82 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   const [previewQuote, setPreviewQuote] = useState<any>(null);
   const [revisionHistoryList, setRevisionHistoryList] = useState<any[]>([]);
 
+  // Server-Side Pagination & Debounced Search State (Default 50 rows/page)
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [leadPage, setLeadPage] = useState(1);
+  const [leadPageSize, setLeadPageSize] = useState(50);
+  const [quotePage, setQuotePage] = useState(1);
+  const [quotePageSize, setQuotePageSize] = useState(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    setLeadPage(1);
+  }, [debouncedSearch, selectedSource, selectedPriority, selectedStage, leadPageSize]);
+
+  useEffect(() => {
+    setQuotePage(1);
+  }, [debouncedSearch, quotePageSize]);
+
   // API Queries & Mutations
-  const { data: leadsData, isLoading, refetch } = useGetLeadsQuery({
+  const {
+    data: leadsData,
+    isLoading,
+    isFetching: isFetchingLeads,
+    refetch
+  } = useGetLeadsQuery({
     source: selectedSource || undefined,
     priority: selectedPriority || undefined,
     stage: selectedStage || undefined,
-    search: searchTerm || undefined
+    search: debouncedSearch || undefined,
+    page: viewMode === 'kanban' ? 1 : leadPage,
+    limit: viewMode === 'kanban' ? 200 : leadPageSize
   });
 
-  const { data: quotationsData, refetch: refetchQuotations } = useGetQuotationsQuery();
+  const {
+    data: quotationsData,
+    isFetching: isFetchingQuotations,
+    refetch: refetchQuotations
+  } = useGetQuotationsQuery({
+    page: quotePage,
+    limit: quotePageSize,
+    search: viewMode === 'quotations' && debouncedSearch ? debouncedSearch : undefined
+  });
   const quotations = quotationsData?.quotations || [];
+  const totalLeadsCount = leadsData?.total ?? 0;
+  const totalQuotationsCount = quotationsData?.total ?? quotations.length;
 
   const { data: mastersData } = useGetCrmMastersQuery();
   const machinePresets = (mastersData?.masters?.machines || []) as any[];
+  const masterCategories = useMemo(
+    () =>
+      (((mastersData as any)?.masters?.categories || (mastersData as any)?.categories || []) as any[]).filter(
+        (c: any) => c.isActive !== false
+      ),
+    [mastersData]
+  );
   const companyBilling = mastersData?.masters?.companyBillingInfo;
 
-  // Toggle between Live CRM > Masters > Company Info (default) and saved historical snapshot
-  const [quotePdfCompanyMode, setQuotePdfCompanyMode] = useState<PdfCompanyInfoMode>('LATEST');
   const resolvedQuoteCompany = useMemo(
     () =>
       resolveCompanyPdfInfo({
-        mode: quotePdfCompanyMode,
+        mode: 'LATEST',
         master: companyBilling,
         snapshot: previewQuote?.companySnapshot,
         bankDetails: previewQuote?.bankDetails,
         signatory: previewQuote?.signatory
       }),
-    [quotePdfCompanyMode, companyBilling, previewQuote]
+    [companyBilling, previewQuote]
   );
 
   const [createLead, { isLoading: isCreatingLead }] = useCreateLeadMutation();
   const [updateLead, { isLoading: isUpdatingLead }] = useUpdateLeadMutation();
+  const [triggerGetUploadUrl] = useLazyGetS3PresignedUploadQuery();
   const [createQuotation, { isLoading: isCreatingQuote }] = useCreateQuotationMutation();
   const [updateQuotation, { isLoading: isUpdatingQuote }] = useUpdateQuotationMutation();
   const [deleteQuotation, { isLoading: isDeletingQuote }] = useDeleteQuotationMutation();
@@ -445,15 +497,65 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   const [editingLead, setEditingLead] = useState<any | null>(null);
   const [previewLead, setPreviewLead] = useState<any | null>(null);
   const [deletingLead, setDeletingLead] = useState<any | null>(null);
+  const [leadFormSubmitted, setLeadFormSubmitted] = useState(false);
+  const [uploadingAttachmentKey, setUploadingAttachmentKey] = useState<string | null>(null);
+  const [zoomedPhoto, setZoomedPhoto] = useState<{ url: string; name: string } | null>(null);
+  const [activePreviewPhotoIdx, setActivePreviewPhotoIdx] = useState<Record<number, number>>({});
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+
+  // Leads Table Excel-Style Column Filters & Sorting
+  const [leadColumnFilters, setLeadColumnFilters] = useState<{
+    leadNumber: string[] | null;
+    companyName: string[] | null;
+    category: string[] | null;
+    requirement: string[] | null;
+    source: string[] | null;
+    stage: string[] | null;
+  }>({
+    leadNumber: null,
+    companyName: null,
+    category: null,
+    requirement: null,
+    source: null,
+    stage: null
+  });
+  const [leadSortField, setLeadSortField] = useState<string>('createdAt');
+  const [leadSortDirection, setLeadSortDirection] = useState<'asc' | 'desc'>('desc');
+
+  // Quotations Table Excel-Style Column Filters & Sorting
+  const [quoteColumnFilters, setQuoteColumnFilters] = useState<{
+    quoteNumber: string[] | null;
+    companyName: string[] | null;
+    grandTotal: string[] | null;
+    deliveryTerms: string[] | null;
+    status: string[] | null;
+    createdByName: string[] | null;
+  }>({
+    quoteNumber: null,
+    companyName: null,
+    grandTotal: null,
+    deliveryTerms: null,
+    status: null,
+    createdByName: null
+  });
+  const [quoteSortField, setQuoteSortField] = useState<string>('createdAt');
+  const [quoteSortDirection, setQuoteSortDirection] = useState<'asc' | 'desc'>('desc');
 
   const EMPTY_PRODUCT_ROW = {
+    categoryId: '',
+    categoryCode: '',
+    categoryName: '',
     modelCode: '',
     modelName: '',
     quantity: 1,
     unitPrice: 0,
     currency: 'INR',
     specifications: '',
-    customToolingNotes: ''
+    remark: '',
+    customToolingNotes: '',
+    photos: [] as Array<{ url: string; name: string }>,
+    pdfs: [] as Array<{ url: string; name: string }>,
+    excels: [] as Array<{ url: string; name: string }>
   };
 
   // Multi-Product Form State for Manual Entry & Editing
@@ -474,21 +576,384 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
   const leads = leadsData?.leads || [];
 
-  // Filtered Leads
-  const filteredLeads = useMemo(() => {
-    return leads.filter((ld) => {
-      if (searchTerm) {
-        const q = searchTerm.toLowerCase();
-        const match =
-          ld.leadNumber?.toLowerCase().includes(q) ||
-          ld.customerName?.toLowerCase().includes(q) ||
-          ld.companyName?.toLowerCase().includes(q) ||
-          (ld as any).machineModel?.toLowerCase().includes(q);
-        if (!match) return false;
-      }
-      return true;
+  const getLeadCategoryLabels = (ld: any): string[] => {
+    const prods = Array.isArray(ld.products) ? ld.products : [];
+    const labels = prods
+      .map((p: any) =>
+        p?.categoryCode && p?.categoryName
+          ? `[${p.categoryCode}] ${p.categoryName}`
+          : p?.categoryName || p?.categoryCode || ''
+      )
+      .filter(Boolean);
+    return Array.from(new Set(labels));
+  };
+
+  const getLeadRequirementSummary = (ld: any): string => {
+    const prods = Array.isArray(ld.products) ? ld.products : [];
+    if (prods.length > 0) {
+      return prods.map((p: any) => p.modelName || p.modelCode || 'Custom Requirement').join(', ');
+    }
+    return (ld as any).machineModel || '—';
+  };
+
+  const buildLeadDistinct = (values: string[]) => {
+    const map = new Map<string, number>();
+    values.forEach((v) => {
+      const key = v || '—';
+      map.set(key, (map.get(key) || 0) + 1);
     });
-  }, [leads, searchTerm]);
+    return Array.from(map.entries()).map(([value, count]) => ({ value, count }));
+  };
+
+  const distinctLeadNumbers = useMemo(() => buildLeadDistinct(leads.map((l) => l.leadNumber || '—')), [leads]);
+  const distinctLeadCompanies = useMemo(() => buildLeadDistinct(leads.map((l) => l.companyName || '—')), [leads]);
+  const distinctLeadCategories = useMemo(() => {
+    const all: string[] = [];
+    leads.forEach((l) => {
+      const cats = getLeadCategoryLabels(l);
+      if (cats.length === 0) all.push('Uncategorized');
+      else cats.forEach((c) => all.push(c));
+    });
+    return buildLeadDistinct(all);
+  }, [leads]);
+  const distinctLeadRequirements = useMemo(
+    () => buildLeadDistinct(leads.map((l) => getLeadRequirementSummary(l))),
+    [leads]
+  );
+  const distinctLeadSources = useMemo(() => buildLeadDistinct(leads.map((l) => l.source || 'DIRECT_SALES')), [leads]);
+  const distinctLeadStages = useMemo(
+    () =>
+      buildLeadDistinct(
+        leads.map((l) => (KANBAN_STAGES.find((s) => s.id === l.stage)?.title || l.stage || 'New'))
+      ),
+    [leads]
+  );
+
+  const hasActiveLeadTableFilters = Boolean(
+    searchTerm.trim() ||
+      selectedSource ||
+      leadColumnFilters.leadNumber ||
+      leadColumnFilters.companyName ||
+      leadColumnFilters.category ||
+      leadColumnFilters.requirement ||
+      leadColumnFilters.source ||
+      leadColumnFilters.stage
+  );
+
+  const resetAllLeadFilters = () => {
+    setSearchTerm('');
+    setSelectedSource('');
+    setLeadColumnFilters({
+      leadNumber: null,
+      companyName: null,
+      category: null,
+      requirement: null,
+      source: null,
+      stage: null
+    });
+  };
+
+  // Filtered & Sorted Leads
+  const filteredLeads = useMemo(() => {
+    return leads
+      .filter((ld) => {
+        const cats = getLeadCategoryLabels(ld);
+        const catDisplay = cats.length > 0 ? cats : ['Uncategorized'];
+        const reqSummary = getLeadRequirementSummary(ld);
+        const stageTitle = KANBAN_STAGES.find((s) => s.id === ld.stage)?.title || ld.stage || 'New';
+        const srcVal = ld.source || 'DIRECT_SALES';
+
+        if (searchTerm.trim()) {
+          const q = searchTerm.toLowerCase();
+          const match =
+            ld.leadNumber?.toLowerCase().includes(q) ||
+            ld.customerName?.toLowerCase().includes(q) ||
+            ld.companyName?.toLowerCase().includes(q) ||
+            reqSummary.toLowerCase().includes(q) ||
+            catDisplay.some((c) => c.toLowerCase().includes(q));
+          if (!match) return false;
+        }
+        if (leadColumnFilters.leadNumber && !leadColumnFilters.leadNumber.includes(ld.leadNumber || '—')) return false;
+        if (leadColumnFilters.companyName && !leadColumnFilters.companyName.includes(ld.companyName || '—')) return false;
+        if (leadColumnFilters.category && !catDisplay.some((c) => leadColumnFilters.category!.includes(c))) return false;
+        if (leadColumnFilters.requirement && !leadColumnFilters.requirement.includes(reqSummary)) return false;
+        if (leadColumnFilters.source && !leadColumnFilters.source.includes(srcVal)) return false;
+        if (leadColumnFilters.stage && !leadColumnFilters.stage.includes(stageTitle)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        let va = '';
+        let vb = '';
+        if (leadSortField === 'leadNumber') {
+          va = a.leadNumber || '';
+          vb = b.leadNumber || '';
+        } else if (leadSortField === 'companyName') {
+          va = a.companyName || '';
+          vb = b.companyName || '';
+        } else if (leadSortField === 'category') {
+          va = getLeadCategoryLabels(a)[0] || '';
+          vb = getLeadCategoryLabels(b)[0] || '';
+        } else if (leadSortField === 'requirement') {
+          va = getLeadRequirementSummary(a);
+          vb = getLeadRequirementSummary(b);
+        } else if (leadSortField === 'source') {
+          va = a.source || '';
+          vb = b.source || '';
+        } else if (leadSortField === 'stage') {
+          va = KANBAN_STAGES.find((s) => s.id === a.stage)?.title || a.stage || '';
+          vb = KANBAN_STAGES.find((s) => s.id === b.stage)?.title || b.stage || '';
+        } else {
+          va = a.createdAt || '';
+          vb = b.createdAt || '';
+        }
+        return leadSortDirection === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
+      });
+  }, [leads, searchTerm, leadColumnFilters, leadSortField, leadSortDirection]);
+
+  // Quotations Table Distinct Values, Filtering & Sorting
+  const getQuoteTotalLabel = (q: any) =>
+    `₹${Number(q.grandTotalINR || q.totalAmount?.baseAmountINR || 0).toLocaleString('en-IN')}`;
+  const getQuoteDeliveryLabel = (q: any) => `${q.deliveryWeeks || 8} Weeks`;
+
+  const distinctQuoteNumbers = useMemo(
+    () => buildLeadDistinct(quotations.map((q: any) => q.quoteNumber || '—')),
+    [quotations]
+  );
+  const distinctQuoteCompanies = useMemo(
+    () => buildLeadDistinct(quotations.map((q: any) => q.companyName || '—')),
+    [quotations]
+  );
+  const distinctQuoteTotals = useMemo(
+    () => buildLeadDistinct(quotations.map((q: any) => getQuoteTotalLabel(q))),
+    [quotations]
+  );
+  const distinctQuoteDeliveries = useMemo(
+    () => buildLeadDistinct(quotations.map((q: any) => getQuoteDeliveryLabel(q))),
+    [quotations]
+  );
+  const distinctQuoteStatuses = useMemo(
+    () => buildLeadDistinct(quotations.map((q: any) => q.status || 'SENT')),
+    [quotations]
+  );
+  const distinctQuotePreparedBy = useMemo(
+    () => buildLeadDistinct(quotations.map((q: any) => q.createdByName || 'Sales Engineer')),
+    [quotations]
+  );
+
+  const hasActiveQuoteTableFilters = Boolean(
+    searchTerm.trim() ||
+      quoteColumnFilters.quoteNumber ||
+      quoteColumnFilters.companyName ||
+      quoteColumnFilters.grandTotal ||
+      quoteColumnFilters.deliveryTerms ||
+      quoteColumnFilters.status ||
+      quoteColumnFilters.createdByName
+  );
+
+  const resetAllQuoteFilters = () => {
+    setSearchTerm('');
+    setQuoteColumnFilters({
+      quoteNumber: null,
+      companyName: null,
+      grandTotal: null,
+      deliveryTerms: null,
+      status: null,
+      createdByName: null
+    });
+    setQuoteSortField('createdAt');
+    setQuoteSortDirection('desc');
+  };
+
+  const filteredQuotations = useMemo(() => {
+    return quotations
+      .filter((q: any) => {
+        const qNum = q.quoteNumber || '—';
+        const qComp = q.companyName || '—';
+        const qTotal = getQuoteTotalLabel(q);
+        const qDeliv = getQuoteDeliveryLabel(q);
+        const qStatus = q.status || 'SENT';
+        const qPrep = q.createdByName || 'Sales Engineer';
+
+        if (searchTerm.trim()) {
+          const term = searchTerm.toLowerCase();
+          const match =
+            qNum.toLowerCase().includes(term) ||
+            String(q.revisionCode || '').toLowerCase().includes(term) ||
+            qComp.toLowerCase().includes(term) ||
+            String(q.customerCode || '').toLowerCase().includes(term) ||
+            String(q.customerName || '').toLowerCase().includes(term) ||
+            String(q.paymentTerms || '').toLowerCase().includes(term) ||
+            qStatus.toLowerCase().includes(term) ||
+            qPrep.toLowerCase().includes(term);
+          if (!match) return false;
+        }
+        if (quoteColumnFilters.quoteNumber && !quoteColumnFilters.quoteNumber.includes(qNum)) return false;
+        if (quoteColumnFilters.companyName && !quoteColumnFilters.companyName.includes(qComp)) return false;
+        if (quoteColumnFilters.grandTotal && !quoteColumnFilters.grandTotal.includes(qTotal)) return false;
+        if (quoteColumnFilters.deliveryTerms && !quoteColumnFilters.deliveryTerms.includes(qDeliv)) return false;
+        if (quoteColumnFilters.status && !quoteColumnFilters.status.includes(qStatus)) return false;
+        if (quoteColumnFilters.createdByName && !quoteColumnFilters.createdByName.includes(qPrep)) return false;
+        return true;
+      })
+      .sort((a: any, b: any) => {
+        if (quoteSortField === 'grandTotal') {
+          const na = Number(a.grandTotalINR || a.totalAmount?.baseAmountINR || 0);
+          const nb = Number(b.grandTotalINR || b.totalAmount?.baseAmountINR || 0);
+          return quoteSortDirection === 'asc' ? na - nb : nb - na;
+        }
+        if (quoteSortField === 'deliveryTerms') {
+          const na = Number(a.deliveryWeeks || 8);
+          const nb = Number(b.deliveryWeeks || 8);
+          return quoteSortDirection === 'asc' ? na - nb : nb - na;
+        }
+        let va = '';
+        let vb = '';
+        if (quoteSortField === 'quoteNumber') {
+          va = a.quoteNumber || '';
+          vb = b.quoteNumber || '';
+        } else if (quoteSortField === 'companyName') {
+          va = a.companyName || '';
+          vb = b.companyName || '';
+        } else if (quoteSortField === 'status') {
+          va = a.status || 'SENT';
+          vb = b.status || 'SENT';
+        } else if (quoteSortField === 'createdByName') {
+          va = a.createdByName || 'Sales Engineer';
+          vb = b.createdByName || 'Sales Engineer';
+        } else {
+          va = a.createdAt || '';
+          vb = b.createdAt || '';
+        }
+        return quoteSortDirection === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
+      });
+  }, [quotations, searchTerm, quoteColumnFilters, quoteSortField, quoteSortDirection]);
+
+  // S3 File Uploader for Per-Requirement Photos, PDFs & Excel Files (Dedicated S3 Subfolder Separation)
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+  const handleUploadRequirementFiles = async (
+    rowIndex: number,
+    kind: 'photos' | 'pdfs' | 'excels',
+    fileList: FileList | null
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    const subfolder = kind === 'photos' ? 'photos' : kind === 'pdfs' ? 'documents' : 'spreadsheets';
+    const rawSlug = (newLead.companyName || 'enquiry').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'enquiry';
+
+    setUploadingAttachmentKey(`${rowIndex}-${kind}`);
+    try {
+      const uploaded: Array<{ url: string; name: string }> = [];
+      for (const file of files) {
+        const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const s3Key = `crm/enquiries/${subfolder}/${rawSlug}/${Date.now()}_${cleanFileName}`;
+        let finalUrl = '';
+
+        try {
+          const res = await triggerGetUploadUrl({
+            key: s3Key,
+            contentType: file.type || 'application/octet-stream'
+          }).unwrap();
+
+          if (res?.url && !(res as any).isMock && !res.url.startsWith('/api/')) {
+            const putRes = await fetch(res.url, {
+              method: 'PUT',
+              headers: { 'Content-Type': file.type || 'application/octet-stream' },
+              body: file
+            });
+            if (putRes.ok) {
+              finalUrl = `https://${res.bucket || 'aws-mht'}.s3.${process.env.NEXT_PUBLIC_AWS_REGION || 'ap-south-2'}.amazonaws.com/${s3Key}`;
+            }
+          }
+        } catch {
+          // Fallback to DataURL if S3 is unavailable in local dev
+        }
+
+        if (!finalUrl) {
+          finalUrl = await readFileAsDataUrl(file);
+        }
+        uploaded.push({ url: finalUrl, name: file.name });
+      }
+
+      setNewLead((prev) => ({
+        ...prev,
+        products: prev.products.map((row, idx) =>
+          idx === rowIndex
+            ? { ...row, [kind]: [...(Array.isArray((row as any)[kind]) ? (row as any)[kind] : []), ...uploaded] }
+            : row
+        )
+      }));
+      showToast(`Uploaded ${uploaded.length} file(s) successfully.`, 'success');
+    } catch {
+      showToast('We could not upload that file right now. Please try again.', 'error');
+    } finally {
+      setUploadingAttachmentKey(null);
+    }
+  };
+
+  const handleRemoveRequirementFile = (rowIndex: number, kind: 'photos' | 'pdfs' | 'excels', fileIdx: number) => {
+    setNewLead((prev) => ({
+      ...prev,
+      products: prev.products.map((row, idx) =>
+        idx === rowIndex
+          ? {
+              ...row,
+              [kind]: (Array.isArray((row as any)[kind]) ? (row as any)[kind] : []).filter(
+                (_: any, i: number) => i !== fileIdx
+              )
+            }
+          : row
+      )
+    }));
+  };
+
+  const handleExportLeadsExcel = async () => {
+    if (filteredLeads.length === 0) {
+      showToast('There are no enquiries to export with the current filters.', 'error');
+      return;
+    }
+    setIsExportingExcel(true);
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('mht_access_token') : null;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const leadIds = filteredLeads.map((l: any) => l.id || l._id).filter(Boolean);
+      const resp = await fetch('/api/v1/crm/leads/export-excel', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ leadIds })
+      });
+      if (!resp.ok) throw new Error('Export failed');
+
+      const blob = await resp.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStamp = new Date().toISOString().split('T')[0];
+      a.href = url;
+      a.download = `MHT_Leads_Enquiries_${dateStamp}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+
+      showToast(`All set! Exported ${filteredLeads.length} enquiries to Excel (3 sheets).`, 'success');
+    } catch {
+      showToast('We could not export the enquiries Excel right now. Please try again.', 'error');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
 
   // Handle Multi-Product Row Add (100% Custom Entry)
   const handleAddProductRow = () => {
@@ -515,6 +980,15 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         if (field === 'modelName') {
           return { ...row, modelName: value, modelCode: value };
         }
+        if (field === 'categoryId') {
+          const matchedCat = masterCategories.find((c: any) => c.id === value || c._id === value);
+          return {
+            ...row,
+            categoryId: value,
+            categoryCode: matchedCat?.code || '',
+            categoryName: matchedCat?.name || ''
+          };
+        }
         return { ...row, [field]: value };
       })
     }));
@@ -523,6 +997,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   // Open Create Enquiry Modal
   const handleOpenCreateLead = () => {
     setEditingLead(null);
+    setLeadFormSubmitted(false);
     setNewLead({
       customerName: '',
       companyName: '',
@@ -542,17 +1017,33 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
   // Open Edit Enquiry Modal
   const handleOpenEditLead = (ld: any) => {
+    setLeadFormSubmitted(false);
     const existingProducts =
       Array.isArray(ld.products) && ld.products.length > 0
-        ? ld.products.map((p: any) => ({
-          modelCode: p.modelCode || p.modelName || '',
-          modelName: p.modelName || p.modelCode || '',
-          quantity: Number(p.quantity) || 1,
-          unitPrice: Number(p.unitPrice?.amount ?? p.unitPrice ?? 0),
-          currency: p.currency || 'INR',
-          specifications: p.specifications || '',
-          customToolingNotes: p.customToolingNotes || ''
-        }))
+        ? ld.products.map((p: any) => {
+            const matchedCat = masterCategories.find(
+              (c: any) =>
+                (p.categoryId && (c.id === p.categoryId || c._id === p.categoryId)) ||
+                (p.categoryCode && c.code && c.code.toUpperCase() === String(p.categoryCode).toUpperCase()) ||
+                (p.categoryName && c.name && c.name.toLowerCase() === String(p.categoryName).toLowerCase())
+            );
+            return {
+              categoryId: matchedCat?.id || matchedCat?._id || p.categoryId || '',
+              categoryCode: matchedCat?.code || p.categoryCode || '',
+              categoryName: matchedCat?.name || p.categoryName || '',
+              modelCode: p.modelCode || p.modelName || '',
+              modelName: p.modelName || p.modelCode || '',
+              quantity: Number(p.quantity) || 1,
+              unitPrice: Number(p.unitPrice?.amount ?? p.unitPrice ?? 0),
+              currency: p.currency || 'INR',
+              specifications: p.specifications || '',
+              remark: p.remark || '',
+              customToolingNotes: p.customToolingNotes || '',
+              photos: Array.isArray(p.photos) ? p.photos : [],
+              pdfs: Array.isArray(p.pdfs) ? p.pdfs : [],
+              excels: Array.isArray(p.excels) ? p.excels : []
+            };
+          })
         : [
           {
             ...EMPTY_PRODUCT_ROW,
@@ -588,29 +1079,64 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   // Submit Create or Edit Lead
   const handleCreateLeadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const cleanProducts = newLead.products
-        .map((p) => ({
+    setLeadFormSubmitted(true);
+
+    if (!newLead.customerName.trim() || !newLead.companyName.trim() || !newLead.contactPhone.trim()) {
+      showToast('Please fill in all required fields marked with *.', 'error');
+      return;
+    }
+
+    const cleanProducts = newLead.products
+      .map((p) => {
+        const matchedCat = masterCategories.find(
+          (c: any) =>
+            (p.categoryId && (c.id === p.categoryId || c._id === p.categoryId)) ||
+            (p.categoryCode && c.code && c.code.toUpperCase() === String(p.categoryCode).toUpperCase()) ||
+            (p.categoryName && c.name && c.name.toLowerCase() === String(p.categoryName).toLowerCase())
+        );
+        return {
+          categoryId: matchedCat?.id || matchedCat?._id || p.categoryId || '',
+          categoryCode: matchedCat?.code || p.categoryCode || '',
+          categoryName: matchedCat?.name || p.categoryName || '',
           modelCode: String(p.modelName || p.modelCode || '').trim(),
           modelName: String(p.modelName || p.modelCode || '').trim(),
           quantity: Math.max(1, Number(p.quantity) || 1),
-          unitPrice: Math.max(0, Number(p.unitPrice) || 0),
+          unitPrice: 0,
           currency: p.currency || 'INR',
           specifications: String(p.specifications || '').trim(),
-          customToolingNotes: String(p.customToolingNotes || '').trim()
-        }))
-        .filter((p) => p.modelName || p.specifications);
+          remark: String((p as any).remark || '').trim(),
+          customToolingNotes: String(p.customToolingNotes || '').trim(),
+          photos: Array.isArray((p as any).photos) ? (p as any).photos : [],
+          pdfs: Array.isArray((p as any).pdfs) ? (p as any).pdfs : [],
+          excels: Array.isArray((p as any).excels) ? (p as any).excels : []
+        };
+      })
+      .filter((p) => p.modelName || p.specifications);
 
+    if (cleanProducts.length === 0) {
+      showToast('Please add at least one Customer Requirement.', 'error');
+      return;
+    }
+
+    if (masterCategories.length > 0 && cleanProducts.some((p) => !p.categoryId)) {
+      showToast('Please select a Category for each Customer Requirement.', 'error');
+      return;
+    }
+
+    try {
       const payload = {
         ...newLead,
+        gstin: '',
         products: cleanProducts,
         machineModel: cleanProducts[0]?.modelName || '',
-        machineRequirement: cleanProducts.map((p) => `${p.quantity}x ${p.modelName}`).join(', '),
+        machineRequirement: cleanProducts
+          .map((p) => `${p.quantity > 1 ? `${p.quantity}x ` : ''}${p.modelName}`)
+          .join(', '),
         estimatedValue: {
-          currency: cleanProducts[0]?.currency || 'INR',
-          amount: computedLeadTotal,
+          currency: 'INR',
+          amount: 0,
           exchangeRate: 1.0,
-          baseAmountINR: computedLeadTotal
+          baseAmountINR: 0
         }
       };
 
@@ -623,6 +1149,8 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
       }
 
       setIsAddLeadModalOpen(false);
+      setEditingLead(null);
+      refetch();
       setEditingLead(null);
       refetch();
     } catch (err: any) {
@@ -875,9 +1403,11 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     setQuotePaymentTerms(DEFAULT_QUOTE_TERMS.paymentTerms);
     setQuotePriceBasis(DEFAULT_QUOTE_TERMS.priceBasis);
     setQuoteValidityDays(30);
+    setQuoteValidUntilDate(new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);
     setQuoteWarrantyMonths(12);
     setQuoteInstallation('Inclusive');
     setQuoteInsurance('To buyer');
+    setQuoteTermsText(String(mastersData?.masters?.companyBillingInfo?.standardTerms || '').trim());
     setQuoteNotes('');
     setQuoteErrorMsg('');
     setQuoteSuccessMsg('');
@@ -941,9 +1471,39 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     setQuotePaymentTerms(q.termsAndConditions?.paymentTerms || q.paymentTerms || DEFAULT_QUOTE_TERMS.paymentTerms);
     setQuotePriceBasis(q.termsAndConditions?.priceBasis || DEFAULT_QUOTE_TERMS.priceBasis);
     setQuoteValidityDays(Number(q.validityDays ?? 30));
+    setQuoteValidUntilDate(
+      q.validUntil
+        ? new Date(q.validUntil).toISOString().split('T')[0]
+        : new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]
+    );
     setQuoteWarrantyMonths(Number(q.warrantyMonths ?? 12));
     setQuoteInstallation(q.termsAndConditions?.installationAndCommissioning || 'Inclusive');
     setQuoteInsurance(q.termsAndConditions?.insurance || 'To buyer');
+    if (q.termsAndConditions && typeof q.termsAndConditions.customText === 'string') {
+      setQuoteTermsText(q.termsAndConditions.customText);
+    } else if (q.termsAndConditions && typeof q.termsAndConditions === 'object') {
+      const legacyLines = [
+        q.termsAndConditions.priceBasis ? `Price Basis: ${q.termsAndConditions.priceBasis}` : '',
+        q.termsAndConditions.tax ? `Taxes & Duties: ${q.termsAndConditions.tax}` : '',
+        q.termsAndConditions.delivery ? `Delivery: ${q.termsAndConditions.delivery}` : '',
+        q.termsAndConditions.paymentTerms ? `Payment Terms: ${q.termsAndConditions.paymentTerms}` : '',
+        q.termsAndConditions.installationAndCommissioning
+          ? `Installation & Commissioning: ${q.termsAndConditions.installationAndCommissioning}`
+          : '',
+        q.termsAndConditions.freight ? `Freight: ${q.termsAndConditions.freight}` : '',
+        q.termsAndConditions.packaging ? `Packaging: ${q.termsAndConditions.packaging}` : '',
+        q.termsAndConditions.insurance ? `Insurance: ${q.termsAndConditions.insurance}` : '',
+        q.termsAndConditions.validity ? `Validity: ${q.termsAndConditions.validity}` : '',
+        q.termsAndConditions.warranty ? `Warranty: ${q.termsAndConditions.warranty}` : ''
+      ].filter(Boolean);
+      setQuoteTermsText(
+        legacyLines.length > 0
+          ? legacyLines.join('\n')
+          : String(mastersData?.masters?.companyBillingInfo?.standardTerms || '').trim()
+      );
+    } else {
+      setQuoteTermsText(String(mastersData?.masters?.companyBillingInfo?.standardTerms || '').trim());
+    }
     setQuoteNotes(q.notes || '');
     setQuoteErrorMsg('');
     setQuoteSuccessMsg('');
@@ -993,35 +1553,8 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         companyWebsite: billingInfo.website || DEFAULT_OA_SIGNATORY.companyWebsite
       };
 
-      const taxLabel = quoteIsGstIncluded
-        ? quoteGstCategory === 'INTRA_STATE'
-          ? `GST - ${quoteTaxRate}% (CGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}%) (Inclusive)`
-          : `IGST - ${quoteTaxRate}% (Inclusive)`
-        : quoteGstCategory === 'INTRA_STATE'
-          ? `GST - ${quoteTaxRate}% (CGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}% + SGST ${(quoteTaxRate / 2).toFixed(1).replace(/\.0$/, '')}%) Extra`
-          : `IGST - ${quoteTaxRate}% Extra`;
-
       const mappedTerms = {
-        priceBasis: quotePriceBasis,
-        tax: taxLabel,
-        delivery: `${quoteDeliveryWeeks} weeks from the date of P.O. along with advance`,
-        paymentTerms: quotePaymentTerms,
-        installationAndCommissioning: quoteInstallation,
-        freight:
-          quoteTransportationType === 'BUYER_ACTUALS'
-            ? 'To buyer / At Actuals'
-            : quoteTransportationType === 'INCLUDED'
-              ? 'Inclusive'
-              : `₹ ${quoteTransportationValue} (Prepaid & Added)`,
-        packaging:
-          quotePackingType === 'INCLUDED'
-            ? 'Inclusive'
-            : quotePackingType === 'PERCENT'
-              ? `${quotePackingValue}% Extra`
-              : `₹ ${quotePackingValue} Extra`,
-        insurance: quoteInsurance,
-        validity: `${quoteValidityDays} Days`,
-        warranty: `${quoteWarrantyMonths} Months from the date of supply/commissioning`
+        customText: quoteTermsText.trim()
       };
 
       const payload = {
@@ -1060,7 +1593,9 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         isTransportationGstApplicable: quoteIsTransportationGstApplicable,
         deliveryWeeks: Number(quoteDeliveryWeeks),
         paymentTerms: quotePaymentTerms,
-        validUntil: new Date(Date.now() + quoteValidityDays * 24 * 60 * 60 * 1000),
+        validUntil: quoteValidUntilDate
+          ? new Date(quoteValidUntilDate)
+          : new Date(Date.now() + quoteValidityDays * 24 * 60 * 60 * 1000),
         notes: quoteNotes.trim(),
         termsAndConditions: mappedTerms,
         bankDetails: mappedBankDetails,
@@ -1295,9 +1830,33 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
               title="Quotations & Revisions (R0, R1, R2...)"
             >
               <FileText size={13} />
-              <span>Quotations ({quotations.length})</span>
+              <span>Quotations ({totalQuotationsCount})</span>
             </button>
           </div>
+
+          {/* Reset Filters Button (Auto-shown when any column filter or search is active) */}
+          {(viewMode === 'quotations' ? hasActiveQuoteTableFilters : hasActiveLeadTableFilters) && (
+            <button
+              type="button"
+              onClick={viewMode === 'quotations' ? resetAllQuoteFilters : resetAllLeadFilters}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold shadow-xs transition-all cursor-pointer"
+            >
+              <RotateCcw size={13} />
+              <span>Reset Filters</span>
+            </button>
+          )}
+
+          {/* Export Branded 3-Sheet Excel Button */}
+          <button
+            type="button"
+            disabled={isExportingExcel || filteredLeads.length === 0}
+            onClick={handleExportLeadsExcel}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+            title={`Export ${filteredLeads.length} filtered enquiry record(s) to 3-sheet Excel`}
+          >
+            {isExportingExcel ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />}
+            <span>{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+          </button>
 
           {/* Excel Import Button */}
           <button
@@ -1324,17 +1883,102 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
       {/* 3. Main Content: Table View, Kanban View, or Quotations & Revisions View */}
       {viewMode === 'table' ? (
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-extrabold uppercase tracking-wider text-[10px]">
-                  <th className="py-3 px-4">Lead # &amp; Date</th>
-                  <th className="py-3 px-4">Customer &amp; Company</th>
-                  <th className="py-3 px-4">Machines / Products Requested</th>
-                  <th className="py-3 px-4">Est. Value</th>
-                  <th className="py-3 px-4">Source</th>
-                  <th className="py-3 px-4">Stage</th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Lead #"
+                      columnKey="leadNumber"
+                      distinctValues={distinctLeadNumbers}
+                      selectedValues={leadColumnFilters.leadNumber}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, leadNumber: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Customer & Company"
+                      columnKey="companyName"
+                      distinctValues={distinctLeadCompanies}
+                      selectedValues={leadColumnFilters.companyName}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, companyName: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Category"
+                      columnKey="category"
+                      distinctValues={distinctLeadCategories}
+                      selectedValues={leadColumnFilters.category}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, category: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Customer Requirement"
+                      columnKey="requirement"
+                      distinctValues={distinctLeadRequirements}
+                      selectedValues={leadColumnFilters.requirement}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, requirement: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Source"
+                      columnKey="source"
+                      distinctValues={distinctLeadSources}
+                      selectedValues={leadColumnFilters.source}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, source: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Stage"
+                      columnKey="stage"
+                      distinctValues={distinctLeadStages}
+                      selectedValues={leadColumnFilters.stage}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, stage: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                      align="right"
+                    />
+                  </th>
                   <th className="py-3 px-4 text-right">Actions &amp; Stage Notes</th>
                 </tr>
               </thead>
@@ -1415,35 +2059,59 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                             <span>{ld.city || 'India'}</span>
                           </div>
                         </td>
+                        {/* Category Column */}
+                        <td className="py-3 px-4">
+                          {(() => {
+                            const cats = getLeadCategoryLabels(ld);
+                            if (cats.length === 0) return <span className="text-slate-400 text-[11px]">—</span>;
+                            return (
+                              <div className="flex flex-wrap gap-1">
+                                {cats.map((c, i) => (
+                                  <span
+                                    key={i}
+                                    className="inline-flex px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold"
+                                  >
+                                    {c}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        {/* Customer Requirement Column */}
                         <td className="py-3 px-4">
                           {hasMultiple ? (
                             <div className="flex flex-wrap gap-1">
-                              {ld.products.map((p: any, idx: number) => (
-                                <button
-                                  type="button"
-                                  key={idx}
-                                  onClick={() => setPreviewLead(ld)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-800 text-[10px] font-mono font-bold transition-colors cursor-pointer"
-                                  title="Click to view machine details"
-                                >
-                                  {Number(p.quantity) > 1 && <span>{p.quantity}x</span>}
-                                  <span>{p.modelName || p.modelCode || 'Custom Item'}</span>
-                                </button>
-                              ))}
+                              {ld.products.map((p: any, idx: number) => {
+                                const attCount =
+                                  (Array.isArray(p.photos) ? p.photos.length : 0) +
+                                  (Array.isArray(p.pdfs) ? p.pdfs.length : 0) +
+                                  (Array.isArray(p.excels) ? p.excels.length : 0);
+                                return (
+                                  <button
+                                    type="button"
+                                    key={idx}
+                                    onClick={() => setPreviewLead(ld)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-800 text-[10px] font-mono font-bold transition-colors cursor-pointer"
+                                    title="Click to view requirement details & attachments"
+                                  >
+                                    {Number(p.quantity) > 1 && <span>{p.quantity}x</span>}
+                                    <span>{p.modelName || p.modelCode || 'Custom Requirement'}</span>
+                                    {attCount > 0 && <Paperclip size={10} className="text-orange-600" />}
+                                  </button>
+                                );
+                              })}
                             </div>
                           ) : (
                             <button
                               type="button"
                               onClick={() => setPreviewLead(ld)}
                               className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-mono font-bold transition-colors cursor-pointer"
-                              title="Click to view machine details"
+                              title="Click to view requirement details"
                             >
                               {(ld as any).machineModel || '—'}
                             </button>
                           )}
-                        </td>
-                        <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                          {formatINR((ld as any).estimatedValue?.baseAmountINR || (ld as any).estimatedValueINR || (ld as any).estimatedValue?.amount)}
                         </td>
                         <td className="py-3 px-4">
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600">
@@ -1537,6 +2205,18 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
               </tbody>
             </table>
           </div>
+          <TablePagination
+            page={leadPage}
+            pageSize={leadPageSize}
+            total={totalLeadsCount}
+            onPageChange={setLeadPage}
+            onPageSizeChange={(nextSize) => {
+              setLeadPageSize(nextSize);
+              setLeadPage(1);
+            }}
+            isFetching={isFetchingLeads}
+            itemLabel="leads"
+          />
         </div>
       ) : viewMode === 'kanban' ? (
         /* Kanban View (Enquiry -> Technical Review -> Quote Sent -> Negotiation -> Won -> In Production -> Dispatched) */
@@ -1653,29 +2333,116 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         </div>
       ) : (
         /* Quotations & Immutable Revision History View (R0, R1, R2...) */
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-extrabold uppercase tracking-wider text-[10px]">
-                  <th className="py-3 px-4">Quote # &amp; Revision</th>
-                  <th className="py-3 px-4">Customer &amp; Company</th>
-                  <th className="py-3 px-4">Grand Total (INR)</th>
-                  <th className="py-3 px-4">Delivery &amp; Payment</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Prepared By</th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Quote # & Revision"
+                      columnKey="quoteNumber"
+                      distinctValues={distinctQuoteNumbers}
+                      selectedValues={quoteColumnFilters.quoteNumber}
+                      onFilterChange={(vals) => setQuoteColumnFilters((p) => ({ ...p, quoteNumber: vals }))}
+                      currentSortField={quoteSortField}
+                      currentSortDirection={quoteSortDirection}
+                      onSortChange={(f, d) => {
+                        setQuoteSortField(f);
+                        setQuoteSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Customer & Company"
+                      columnKey="companyName"
+                      distinctValues={distinctQuoteCompanies}
+                      selectedValues={quoteColumnFilters.companyName}
+                      onFilterChange={(vals) => setQuoteColumnFilters((p) => ({ ...p, companyName: vals }))}
+                      currentSortField={quoteSortField}
+                      currentSortDirection={quoteSortDirection}
+                      onSortChange={(f, d) => {
+                        setQuoteSortField(f);
+                        setQuoteSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Grand Total (INR)"
+                      columnKey="grandTotal"
+                      distinctValues={distinctQuoteTotals}
+                      selectedValues={quoteColumnFilters.grandTotal}
+                      onFilterChange={(vals) => setQuoteColumnFilters((p) => ({ ...p, grandTotal: vals }))}
+                      currentSortField={quoteSortField}
+                      currentSortDirection={quoteSortDirection}
+                      onSortChange={(f, d) => {
+                        setQuoteSortField(f);
+                        setQuoteSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Delivery & Payment"
+                      columnKey="deliveryTerms"
+                      distinctValues={distinctQuoteDeliveries}
+                      selectedValues={quoteColumnFilters.deliveryTerms}
+                      onFilterChange={(vals) => setQuoteColumnFilters((p) => ({ ...p, deliveryTerms: vals }))}
+                      currentSortField={quoteSortField}
+                      currentSortDirection={quoteSortDirection}
+                      onSortChange={(f, d) => {
+                        setQuoteSortField(f);
+                        setQuoteSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Status"
+                      columnKey="status"
+                      distinctValues={distinctQuoteStatuses}
+                      selectedValues={quoteColumnFilters.status}
+                      onFilterChange={(vals) => setQuoteColumnFilters((p) => ({ ...p, status: vals }))}
+                      currentSortField={quoteSortField}
+                      currentSortDirection={quoteSortDirection}
+                      onSortChange={(f, d) => {
+                        setQuoteSortField(f);
+                        setQuoteSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
+                      title="Prepared By"
+                      columnKey="createdByName"
+                      align="right"
+                      distinctValues={distinctQuotePreparedBy}
+                      selectedValues={quoteColumnFilters.createdByName}
+                      onFilterChange={(vals) => setQuoteColumnFilters((p) => ({ ...p, createdByName: vals }))}
+                      currentSortField={quoteSortField}
+                      currentSortDirection={quoteSortDirection}
+                      onSortChange={(f, d) => {
+                        setQuoteSortField(f);
+                        setQuoteSortDirection(d);
+                      }}
+                    />
+                  </th>
                   <th className="py-3 px-4 text-right">Revision &amp; PDF Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {quotations.length === 0 ? (
+                {filteredQuotations.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-8 text-center text-slate-400">
-                      No quotations generated yet. Click &quot;Send Quote&quot; on any enquiry to generate R0.
+                      {quotations.length === 0
+                        ? 'No quotations generated yet. Click "Send Quote" on any enquiry to generate R0.'
+                        : 'No quotations match your current search or column filters.'}
                     </td>
                   </tr>
                 ) : (
-                  quotations.map((q: any) => {
+                  filteredQuotations.map((q: any) => {
                     const qEditPerm = getQuoteEditPermission(q);
                     const qDeletePerm = getQuoteDeletePermission(q);
                     const isHighlighted = highlightedQuoteId === (q._id || q.id);
@@ -1804,13 +2571,25 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
               </tbody>
             </table>
           </div>
+          <TablePagination
+            page={quotePage}
+            pageSize={quotePageSize}
+            total={totalQuotationsCount}
+            onPageChange={setQuotePage}
+            onPageSizeChange={(nextSize) => {
+              setQuotePageSize(nextSize);
+              setQuotePage(1);
+            }}
+            isFetching={isFetchingQuotations}
+            itemLabel="quotations"
+          />
         </div>
       )}
 
-      {/* 4. Modal: Create / Edit Customer Enquiry with Custom Multi-Line Machine & Line Items */}
+      {/* 4. Modal: Create / Edit Customer Enquiry with Customer Requirement Details */}
       {isAddLeadModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="w-full max-w-5xl xl:max-w-6xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-6xl xl:max-w-7xl 2xl:max-w-[1560px] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[94vh] flex flex-col">
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
@@ -1820,263 +2599,433 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   {editingLead ? `Edit Customer Enquiry — ${editingLead.leadNumber}` : 'New Customer Enquiry'}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsAddLeadModalOpen(false);
-                  setEditingLead(null);
-                }}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
-              >
-                <X size={20} />
-              </button>
+              <div className="flex items-center gap-3">
+                <span className="px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-[11px] font-bold text-red-700">
+                  <span className="text-red-600 font-extrabold">*</span> Required fields
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddLeadModalOpen(false);
+                    setEditingLead(null);
+                  }}
+                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
             </div>
 
-            <form onSubmit={handleCreateLeadSubmit} className="flex flex-col flex-1 min-h-0">
-              <div className="p-6 pb-20 space-y-5 overflow-y-auto flex-1">
-                {/* Customer Information Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Customer / Contact Name *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newLead.customerName}
-                      onChange={(e) => setNewLead({ ...newLead, customerName: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                      placeholder="Contact name"
-                    />
+            <form onSubmit={handleCreateLeadSubmit} noValidate className="flex flex-col flex-1 min-h-0">
+              <div className="p-6 pb-44 space-y-6 overflow-y-auto flex-1">
+                {/* Customer Information Grid (No GSTIN — Compulsory Fields Marked with Red * & Highlight) */}
+                <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-5 space-y-4">
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-slate-800 border-b border-slate-200 pb-2">
+                    Customer &amp; Enquiry Details
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Company / Organization *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newLead.companyName}
-                      onChange={(e) => setNewLead({ ...newLead, companyName: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                      placeholder="Company name"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">GSTIN</label>
-                    <input
-                      type="text"
-                      value={newLead.gstin}
-                      onChange={(e) => setNewLead({ ...newLead, gstin: e.target.value.toUpperCase() })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:bg-white focus:border-orange-500"
-                      placeholder="GSTIN"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Contact Email *</label>
-                    <input
-                      type="email"
-                      required
-                      value={newLead.contactEmail}
-                      onChange={(e) => setNewLead({ ...newLead, contactEmail: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                      placeholder="email@company.com"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Contact Phone / WhatsApp *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newLead.contactPhone}
-                      onChange={(e) => setNewLead({ ...newLead, contactPhone: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500 font-mono"
-                      placeholder="+91 ..."
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">City, State &amp; Country</label>
-                    <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Customer / Contact Name <span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
                       <input
                         type="text"
-                        value={newLead.city}
-                        onChange={(e) => setNewLead({ ...newLead, city: e.target.value })}
-                        className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                        placeholder="City"
+                        value={newLead.customerName}
+                        onChange={(e) => setNewLead({ ...newLead, customerName: e.target.value })}
+                        className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border focus:outline-none transition-all ${
+                          leadFormSubmitted && !newLead.customerName.trim()
+                            ? 'border-red-400 bg-red-50/60 text-red-950'
+                            : !newLead.customerName.trim()
+                            ? 'bg-white border-slate-200 border-l-2 border-l-red-400 focus:border-orange-500'
+                            : 'bg-white border-slate-200 focus:border-orange-500'
+                        }`}
+                        placeholder="Contact name"
                       />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Company / Organization <span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
                       <input
                         type="text"
-                        value={newLead.state}
-                        onChange={(e) => setNewLead({ ...newLead, state: e.target.value })}
-                        className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                        placeholder="State"
+                        value={newLead.companyName}
+                        onChange={(e) => setNewLead({ ...newLead, companyName: e.target.value })}
+                        className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-medium border focus:outline-none transition-all ${
+                          leadFormSubmitted && !newLead.companyName.trim()
+                            ? 'border-red-400 bg-red-50/60 text-red-950'
+                            : !newLead.companyName.trim()
+                            ? 'bg-white border-slate-200 border-l-2 border-l-red-400 focus:border-orange-500'
+                            : 'bg-white border-slate-200 focus:border-orange-500'
+                        }`}
+                        placeholder="Company name"
                       />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Contact Phone / WhatsApp <span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
                       <input
                         type="text"
-                        value={newLead.country}
-                        onChange={(e) => setNewLead({ ...newLead, country: e.target.value })}
-                        className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                        placeholder="Country"
+                        value={newLead.contactPhone}
+                        onChange={(e) => setNewLead({ ...newLead, contactPhone: e.target.value })}
+                        className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-mono font-medium border focus:outline-none transition-all ${
+                          leadFormSubmitted && !newLead.contactPhone.trim()
+                            ? 'border-red-400 bg-red-50/60 text-red-950'
+                            : !newLead.contactPhone.trim()
+                            ? 'bg-white border-slate-200 border-l-2 border-l-red-400 focus:border-orange-500'
+                            : 'bg-white border-slate-200 focus:border-orange-500'
+                        }`}
+                        placeholder="+91 ..."
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Contact Email
+                      </label>
+                      <input
+                        type="email"
+                        value={newLead.contactEmail}
+                        onChange={(e) => setNewLead({ ...newLead, contactEmail: e.target.value })}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-orange-500"
+                        placeholder="email@company.com"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Inquiry Source <span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
+                      <SmartSelect
+                        value={newLead.source}
+                        onChange={(e) => setNewLead({ ...newLead, source: e.target.value })}
+                        className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                      >
+                        <option value="DIRECT_SALES">Direct Sales</option>
+                        <option value="INDIAMART">IndiaMART</option>
+                        <option value="TRADEINDIA">TradeIndia</option>
+                        <option value="EXHIBITION">Exhibition</option>
+                        <option value="WEBSITE">Website Portal</option>
+                      </SmartSelect>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Priority</label>
+                      <SmartSelect
+                        value={newLead.priority}
+                        onChange={(e) => setNewLead({ ...newLead, priority: e.target.value })}
+                        className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                      >
+                        <option value="LOW">Low Priority</option>
+                        <option value="MEDIUM">Medium Priority</option>
+                        <option value="HIGH">High Priority</option>
+                        <option value="URGENT">Urgent Priority</option>
+                      </SmartSelect>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">City, State &amp; Country</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={newLead.city}
+                          onChange={(e) => setNewLead({ ...newLead, city: e.target.value })}
+                          className="px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs"
+                          placeholder="City"
+                        />
+                        <input
+                          type="text"
+                          value={newLead.state}
+                          onChange={(e) => setNewLead({ ...newLead, state: e.target.value })}
+                          className="px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs"
+                          placeholder="State"
+                        />
+                        <input
+                          type="text"
+                          value={newLead.country}
+                          onChange={(e) => setNewLead({ ...newLead, country: e.target.value })}
+                          className="px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs"
+                          placeholder="Country"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-2 lg:col-span-4">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">General Enquiry Notes</label>
+                      <input
+                        type="text"
+                        value={newLead.notes}
+                        onChange={(e) => setNewLead({ ...newLead, notes: e.target.value })}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-orange-500"
+                        placeholder="Delivery expectation / remarks"
                       />
                     </div>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Inquiry Source</label>
-                    <SmartSelect
-                      value={newLead.source}
-                      onChange={(e) => setNewLead({ ...newLead, source: e.target.value })}
-                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                    >
-                      <option value="DIRECT_SALES">Direct Sales</option>
-                      <option value="INDIAMART">IndiaMART</option>
-                      <option value="TRADEINDIA">TradeIndia</option>
-                      <option value="EXHIBITION">Exhibition</option>
-                      <option value="WEBSITE">Website Portal</option>
-                    </SmartSelect>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Priority</label>
-                    <SmartSelect
-                      value={newLead.priority}
-                      onChange={(e) => setNewLead({ ...newLead, priority: e.target.value })}
-                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                    >
-                      <option value="LOW">Low Priority</option>
-                      <option value="MEDIUM">Medium Priority</option>
-                      <option value="HIGH">High Priority</option>
-                      <option value="URGENT">Urgent Priority</option>
-                    </SmartSelect>
-                  </div>
-
-                  <div className="sm:col-span-2 lg:col-span-1">
-                    <label className="block text-xs font-bold text-slate-700 mb-1">General Enquiry Notes</label>
-                    <input
-                      type="text"
-                      value={newLead.notes}
-                      onChange={(e) => setNewLead({ ...newLead, notes: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:bg-white focus:border-orange-500"
-                      placeholder="Delivery expectation / remarks"
-                    />
-                  </div>
                 </div>
 
-                {/* Custom Multi-Machine / Line Items Section (No Dropdown — Pure Custom + Multiline Description) */}
-                <div className="border border-slate-200 rounded-2xl p-4 bg-slate-50/60 space-y-3">
-                  <div className="flex items-center justify-between flex-wrap gap-2">
+                {/* Customer Requirement Details Section */}
+                <div className="border border-slate-200 rounded-2xl p-5 bg-slate-50/70 space-y-4">
+                  <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-200">
                     <div className="flex items-center gap-2">
-                      <Cpu size={15} className="text-orange-500" />
+                      <Cpu size={16} className="text-orange-500" />
                       <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
-                        Machines / Line Items ({newLead.products.length})
+                        Customer Requirement Details ({newLead.products.length})
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={handleAddProductRow}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 text-xs font-bold shadow-2xs transition-all cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
                     >
-                      <Plus size={13} />
-                      <span>Add Machine / Line Item</span>
+                      <Plus size={14} />
+                      <span>Add Requirement</span>
                     </button>
                   </div>
 
-                  <div className="space-y-3">
-                    {newLead.products.map((prod, idx) => {
-                      const lineTotal = (Number(prod.quantity) || 0) * (Number(prod.unitPrice) || 0);
-                      return (
-                        <div
-                          key={idx}
-                          className="p-4 bg-white border border-slate-200 rounded-xl shadow-2xs space-y-3"
-                        >
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                            <div className="sm:col-span-5">
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                                Machine / Line Item Name *
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                value={prod.modelName || prod.modelCode}
-                                onChange={(e) => handleProductChange(idx, 'modelName', e.target.value)}
-                                placeholder="Enter machine name, model, or line item"
-                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:bg-white focus:border-orange-500 focus:outline-none"
-                              />
-                            </div>
-
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Qty</label>
-                              <input
-                                type="number"
-                                min={1}
-                                value={prod.quantity}
-                                onChange={(e) => handleProductChange(idx, 'quantity', Number(e.target.value) || 1)}
-                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:border-orange-500 focus:outline-none"
-                              />
-                            </div>
-
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                                Unit Price (₹)
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                value={prod.unitPrice}
-                                onChange={(e) => handleProductChange(idx, 'unitPrice', Number(e.target.value) || 0)}
-                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:border-orange-500 focus:outline-none"
-                              />
-                            </div>
-
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                                Line Total
-                              </label>
-                              <div className="px-3 py-2 bg-orange-50/60 border border-orange-200/70 rounded-xl text-xs font-mono font-extrabold text-orange-700">
-                                {formatINR(lineTotal)}
-                              </div>
-                            </div>
-
-                            <div className="sm:col-span-1 flex justify-end">
-                              {newLead.products.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveProductRow(idx)}
-                                  className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition-colors cursor-pointer"
-                                  title="Remove Line Item"
-                                >
-                                  <Trash2 size={15} />
-                                </button>
-                              )}
-                            </div>
+                  <div className="space-y-4">
+                    {newLead.products.map((prod, idx) => (
+                      <div
+                        key={idx}
+                        className="p-4 sm:p-5 bg-white border border-slate-200 rounded-2xl shadow-2xs space-y-3.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-end">
+                          {/* Category (From CRM Masters -> Categories) */}
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                              Category <span className="text-red-500 font-bold ml-0.5">*</span>
+                            </label>
+                            <SmartSelect
+                              value={prod.categoryId || ''}
+                              onChange={(e) => handleProductChange(idx, 'categoryId', e.target.value)}
+                              className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all ${
+                                leadFormSubmitted && masterCategories.length > 0 && !prod.categoryId
+                                  ? 'border-red-400 bg-red-50/60 text-red-950'
+                                  : !prod.categoryId
+                                  ? 'bg-white border-slate-200 border-l-2 border-l-red-400'
+                                  : 'bg-white border-slate-200'
+                              }`}
+                            >
+                              <option value="">
+                                {masterCategories.length > 0
+                                  ? 'Select Category...'
+                                  : 'No categories yet — add in CRM Masters > Categories'}
+                              </option>
+                              {masterCategories.map((cat: any) => (
+                                <option key={cat.id || cat._id} value={cat.id || cat._id}>
+                                  {cat.code ? `[${cat.code}] ` : ''}
+                                  {cat.name}
+                                </option>
+                              ))}
+                            </SmartSelect>
                           </div>
 
+                          {/* Customer Requirement */}
+                          <div className="sm:col-span-5">
+                            <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                              Customer Requirement <span className="text-red-500 font-bold ml-0.5">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              value={prod.modelName || prod.modelCode}
+                              onChange={(e) => handleProductChange(idx, 'modelName', e.target.value)}
+                              placeholder="Enter customer requirement / machine description"
+                              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-semibold border focus:outline-none transition-all ${
+                                leadFormSubmitted && !(prod.modelName || prod.modelCode).trim()
+                                  ? 'border-red-400 bg-red-50/60 text-red-950'
+                                  : !(prod.modelName || prod.modelCode).trim()
+                                  ? 'bg-white border-slate-200 border-l-2 border-l-red-400 focus:border-orange-500'
+                                  : 'bg-white border-slate-200 focus:border-orange-500'
+                              }`}
+                            />
+                          </div>
+
+                          {/* Quantity */}
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                              Qty <span className="text-red-500 font-bold ml-0.5">*</span>
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={prod.quantity}
+                              onChange={(e) => handleProductChange(idx, 'quantity', Number(e.target.value) || 1)}
+                              className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold focus:border-orange-500 focus:outline-none"
+                            />
+                          </div>
+
+                          {/* Delete Row */}
+                          <div className="sm:col-span-1 flex justify-end">
+                            {newLead.products.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveProductRow(idx)}
+                                className="p-2.5 rounded-xl text-red-500 hover:bg-red-50 transition-colors cursor-pointer"
+                                title="Remove Requirement"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                           <div>
-                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                              Details &amp; Technical Description
+                            <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
+                              Technical Specifications &amp; Details
                             </label>
                             <textarea
                               rows={3}
                               placeholder="Enter detailed specifications, wire range, spindles, automation/tooling requirements..."
                               value={prod.specifications}
                               onChange={(e) => handleProductChange(idx, 'specifications', e.target.value)}
-                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none"
+                              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
+                              Remark
+                            </label>
+                            <textarea
+                              rows={3}
+                              placeholder="Add specific remarks, delivery notes, or special instructions for this requirement..."
+                              value={(prod as any).remark || ''}
+                              onChange={(e) => handleProductChange(idx, 'remark', e.target.value)}
+                              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-none"
                             />
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
 
-                  {/* Subtotal Tally */}
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-orange-50/70 border border-orange-200 text-xs">
-                    <span className="font-bold text-orange-950">
-                      Estimated Enquiry Total ({newLead.products.length} Line Item{newLead.products.length === 1 ? '' : 's'}):
-                    </span>
-                    <span className="font-mono font-extrabold text-orange-700 text-sm">
-                      {formatINR(computedLeadTotal)}
-                    </span>
+                        {/* Per-Requirement Attachments: Photos, PDFs & Excel Files */}
+                        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mr-1">
+                              Attachments:
+                            </span>
+
+                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-700 text-[11px] font-bold cursor-pointer transition-colors">
+                              {uploadingAttachmentKey === `${idx}-photos` ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <ImageIcon size={12} />
+                              )}
+                              <span>Upload Photos</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                className="hidden"
+                                onChange={(e) => {
+                                  handleUploadRequirementFiles(idx, 'photos', e.target.files);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+
+                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] font-bold cursor-pointer transition-colors">
+                              {uploadingAttachmentKey === `${idx}-pdfs` ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <FileText size={12} />
+                              )}
+                              <span>Upload PDF</span>
+                              <input
+                                type="file"
+                                accept="application/pdf,.pdf"
+                                multiple
+                                className="hidden"
+                                onChange={(e) => {
+                                  handleUploadRequirementFiles(idx, 'pdfs', e.target.files);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+
+                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[11px] font-bold cursor-pointer transition-colors">
+                              {uploadingAttachmentKey === `${idx}-excels` ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <FileSpreadsheet size={12} />
+                              )}
+                              <span>Upload Excel</span>
+                              <input
+                                type="file"
+                                accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                                multiple
+                                className="hidden"
+                                onChange={(e) => {
+                                  handleUploadRequirementFiles(idx, 'excels', e.target.files);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </div>
+
+                          {/* Uploaded Thumbnails & File Pills */}
+                          {((Array.isArray((prod as any).photos) && (prod as any).photos.length > 0) ||
+                            (Array.isArray((prod as any).pdfs) && (prod as any).pdfs.length > 0) ||
+                            (Array.isArray((prod as any).excels) && (prod as any).excels.length > 0)) && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              {Array.isArray((prod as any).photos) &&
+                                (prod as any).photos.map((ph: any, fIdx: number) => (
+                                  <div
+                                    key={`ph-${fIdx}`}
+                                    className="relative group w-14 h-14 rounded-xl border border-slate-200 overflow-hidden bg-slate-100 shrink-0"
+                                  >
+                                    <img src={ph.url} alt={ph.name} className="w-full h-full object-cover" />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveRequirementFile(idx, 'photos', fIdx)}
+                                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center opacity-90 hover:opacity-100 cursor-pointer"
+                                      title="Remove photo"
+                                    >
+                                      <X size={10} />
+                                    </button>
+                                  </div>
+                                ))}
+
+                              {Array.isArray((prod as any).pdfs) &&
+                                (prod as any).pdfs.map((doc: any, fIdx: number) => (
+                                  <div
+                                    key={`pdf-${fIdx}`}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-red-50 border border-red-200 text-[11px] font-semibold text-red-800 max-w-[220px]"
+                                  >
+                                    <FileText size={12} className="shrink-0" />
+                                    <span className="truncate">{doc.name}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveRequirementFile(idx, 'pdfs', fIdx)}
+                                      className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </div>
+                                ))}
+
+                              {Array.isArray((prod as any).excels) &&
+                                (prod as any).excels.map((xl: any, fIdx: number) => (
+                                  <div
+                                    key={`xl-${fIdx}`}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800 max-w-[220px]"
+                                  >
+                                    <FileSpreadsheet size={12} className="shrink-0" />
+                                    <span className="truncate">{xl.name}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveRequirementFile(idx, 'excels', fIdx)}
+                                      className="text-emerald-600 hover:text-emerald-800 cursor-pointer shrink-0"
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -2112,8 +3061,8 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
 
       {/* 4B. Clickable Enquiry Preview Dossier */}
       {previewLead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl xl:max-w-7xl 2xl:max-w-[1560px] max-h-[94vh] flex flex-col overflow-hidden">
             <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
@@ -2206,71 +3155,271 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">GSTIN</div>
-                  <div className="font-mono font-semibold text-slate-800 mt-0.5">{previewLead.gstin || '—'}</div>
-                </div>
-                <div>
                   <div className="text-[10px] font-bold uppercase text-slate-400">Source / Priority</div>
                   <div className="font-bold text-slate-800 mt-0.5">
                     {previewLead.source || 'DIRECT_SALES'} • {previewLead.priority || 'MEDIUM'}
                   </div>
                 </div>
-                <div>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">Estimated Value</div>
-                  <div className="font-mono font-extrabold text-orange-700 mt-0.5">
-                    {formatINR(
-                      previewLead.estimatedValue?.baseAmountINR ||
-                      previewLead.estimatedValueINR ||
-                      previewLead.estimatedValue?.amount
-                    )}
-                  </div>
-                </div>
               </div>
 
-              {/* Attached Machines & Line Items */}
-              <div className="space-y-2">
-                <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                  Requested Machines &amp; Line Items ({Array.isArray(previewLead.products) ? previewLead.products.length : 0})
-                </h4>
+              {/* Customer Requirement Details — Modern 2-Column Split Cards (Photos & Files on Left, Details on Right) */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                    <Cpu size={14} className="text-orange-500" />
+                    <span>
+                      Customer Requirement Details ({Array.isArray(previewLead.products) ? previewLead.products.length : 0})
+                    </span>
+                  </h4>
+                </div>
+
                 {Array.isArray(previewLead.products) && previewLead.products.length > 0 ? (
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
-                        <tr>
-                          <th className="px-3.5 py-2.5 w-10 text-center">#</th>
-                          <th className="px-3.5 py-2.5">Machine / Line Item &amp; Details</th>
-                          <th className="px-3.5 py-2.5 w-16 text-right">Qty</th>
-                          <th className="px-3.5 py-2.5 w-28 text-right">Unit Price</th>
-                          <th className="px-3.5 py-2.5 w-28 text-right">Line Total</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {previewLead.products.map((p: any, i: number) => {
-                          const qty = Number(p.quantity) || 1;
-                          const unit = Number(p.unitPrice?.amount ?? p.unitPrice ?? 0);
-                          return (
-                            <tr key={i} className="align-top">
-                              <td className="px-3.5 py-2.5 text-center text-slate-400 font-mono">{i + 1}</td>
-                              <td className="px-3.5 py-2.5">
-                                <div className="font-bold text-slate-900">{p.modelName || p.modelCode || 'Custom Item'}</div>
-                                {p.specifications && (
-                                  <p className="text-[11px] text-slate-600 whitespace-pre-wrap mt-1">{p.specifications}</p>
+                  <div className="space-y-4">
+                    {previewLead.products.map((p: any, i: number) => {
+                      const qty = Number(p.quantity) || 1;
+                      const photos = Array.isArray(p.photos) ? p.photos : [];
+                      const pdfs = Array.isArray(p.pdfs) ? p.pdfs : [];
+                      const excels = Array.isArray(p.excels) ? p.excels : [];
+                      const hasAnyAttachment = photos.length > 0 || pdfs.length > 0 || excels.length > 0;
+                      const selectedPhotoIndex = Math.min(activePreviewPhotoIdx[i] || 0, Math.max(0, photos.length - 1));
+                      const heroPhoto = photos[selectedPhotoIndex];
+
+                      return (
+                        <div
+                          key={i}
+                          className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden grid grid-cols-1 lg:grid-cols-12"
+                        >
+                          {/* LEFT PANEL (lg:col-span-5): Photos & Attached Files (PDF / Excel) */}
+                          <div className="lg:col-span-5 bg-slate-50/80 border-b lg:border-b-0 lg:border-r border-slate-200 p-4 sm:p-5 flex flex-col gap-4">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                                <Paperclip size={12} className="text-orange-500" />
+                                <span>Photos &amp; Documents</span>
+                              </span>
+                              {hasAnyAttachment && (
+                                <span className="text-[10px] font-mono font-bold text-slate-500">
+                                  {photos.length + pdfs.length + excels.length} file(s)
+                                </span>
+                              )}
+                            </div>
+
+                            {!hasAnyAttachment ? (
+                              <div className="flex-1 min-h-[120px] rounded-xl border border-dashed border-slate-200 bg-white/70 flex flex-col items-center justify-center text-slate-400 p-4 text-center">
+                                <ImageIcon size={22} className="text-slate-300 mb-1.5" />
+                                <span className="text-[11px] font-semibold">No photos or files attached</span>
+                              </div>
+                            ) : (
+                              <>
+                                {/* Featured Photo Showcase + Thumbnail Strip */}
+                                {photos.length > 0 && heroPhoto && (
+                                  <div className="space-y-2.5">
+                                    <div className="group relative rounded-xl border border-slate-200 bg-white overflow-hidden aspect-[16/10] flex items-center justify-center shadow-2xs">
+                                      <img
+                                        src={heroPhoto.url}
+                                        alt={heroPhoto.name || 'Requirement Photo'}
+                                        onClick={() =>
+                                          setZoomedPhoto({ url: heroPhoto.url, name: heroPhoto.name || 'Photo' })
+                                        }
+                                        className="w-full h-full object-contain cursor-pointer transition-transform duration-200 group-hover:scale-[1.02]"
+                                      />
+                                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 opacity-95">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setZoomedPhoto({ url: heroPhoto.url, name: heroPhoto.name || 'Photo' })
+                                          }
+                                          title="Enlarge Photo"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white border border-slate-200 text-slate-800 font-bold text-[10px] shadow-xs cursor-pointer"
+                                        >
+                                          <ZoomIn size={12} className="text-orange-600" />
+                                          <span>Zoom</span>
+                                        </button>
+                                        <a
+                                          href={heroPhoto.url}
+                                          download={heroPhoto.name || 'photo.png'}
+                                          title="Download Photo"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-bold text-[10px] shadow-xs"
+                                        >
+                                          <Download size={12} />
+                                        </a>
+                                      </div>
+                                      {heroPhoto.name && (
+                                        <div className="absolute inset-x-0 bottom-0 bg-white/90 border-t border-slate-200/80 px-3 py-1 text-[10px] font-semibold text-slate-700 truncate">
+                                          {heroPhoto.name}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {photos.length > 1 && (
+                                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                                        {photos.map((ph: any, pIdx: number) => (
+                                          <button
+                                            key={pIdx}
+                                            type="button"
+                                            onClick={() =>
+                                              setActivePreviewPhotoIdx((prev) => ({ ...prev, [i]: pIdx }))
+                                            }
+                                            className={`relative w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-white transition-all cursor-pointer ${
+                                              selectedPhotoIndex === pIdx
+                                                ? 'border-orange-500 ring-2 ring-orange-500/20'
+                                                : 'border-slate-200 hover:border-slate-300 opacity-80 hover:opacity-100'
+                                            }`}
+                                          >
+                                            <img
+                                              src={ph.url}
+                                              alt={ph.name || `Photo ${pIdx + 1}`}
+                                              className="w-full h-full object-cover"
+                                            />
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
                                 )}
-                              </td>
-                              <td className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-800">{qty}</td>
-                              <td className="px-3.5 py-2.5 text-right font-mono text-slate-700">{formatINR(unit)}</td>
-                              <td className="px-3.5 py-2.5 text-right font-mono font-bold text-orange-700">
-                                {formatINR(qty * unit)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+
+                                {/* PDF Documents List */}
+                                {pdfs.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                      PDF Documents ({pdfs.length})
+                                    </div>
+                                    {pdfs.map((doc: any, dIdx: number) => (
+                                      <div
+                                        key={dIdx}
+                                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-red-200/90 shadow-2xs text-[11px]"
+                                      >
+                                        <div className="flex items-center gap-2 font-semibold text-slate-800 min-w-0">
+                                          <div className="w-7 h-7 rounded-lg bg-red-50 text-red-600 border border-red-200 flex items-center justify-center shrink-0">
+                                            <FileText size={13} />
+                                          </div>
+                                          <span className="truncate">{doc.name || 'Document.pdf'}</span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <a
+                                            href={doc.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold text-[10px]"
+                                          >
+                                            <ExternalLink size={11} />
+                                            <span>See PDF</span>
+                                          </a>
+                                          <a
+                                            href={doc.url}
+                                            download={doc.name || 'document.pdf'}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[10px]"
+                                            title="Download PDF"
+                                          >
+                                            <Download size={11} />
+                                          </a>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Excel Spreadsheets List */}
+                                {excels.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                      Excel Files ({excels.length})
+                                    </div>
+                                    {excels.map((xl: any, xIdx: number) => (
+                                      <div
+                                        key={xIdx}
+                                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-emerald-200/90 shadow-2xs text-[11px]"
+                                      >
+                                        <div className="flex items-center gap-2 font-semibold text-slate-800 min-w-0">
+                                          <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+                                            <FileSpreadsheet size={13} />
+                                          </div>
+                                          <span className="truncate">{xl.name || 'Spreadsheet.xlsx'}</span>
+                                        </div>
+                                        <a
+                                          href={xl.url}
+                                          download={xl.name || 'spreadsheet.xlsx'}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] shrink-0"
+                                        >
+                                          <Download size={11} />
+                                          <span>Download</span>
+                                        </a>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          {/* RIGHT PANEL (lg:col-span-7): Category, Requirement Name, Qty, Specifications & Remark */}
+                          <div className="lg:col-span-7 p-5 sm:p-6 flex flex-col gap-4 bg-white">
+                            {/* Top Meta Row: Index + Category Badge + Qty Pill */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 font-mono text-[11px] font-extrabold">
+                                  #{i + 1}
+                                </span>
+                                {p.categoryName || p.categoryCode ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-orange-50 text-orange-700 border border-orange-200 text-[11px] font-bold">
+                                    {p.categoryCode && <span className="font-mono">[{p.categoryCode}]</span>}
+                                    <span>{p.categoryName || 'Category'}</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex px-2.5 py-1 rounded-xl bg-slate-100 text-slate-500 text-[11px] font-semibold">
+                                    Uncategorized
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-900/5 border border-slate-200 text-slate-800 text-xs font-extrabold font-mono">
+                                <span className="text-[10px] font-sans uppercase text-slate-500">Qty:</span>
+                                <span>{qty}</span>
+                              </div>
+                            </div>
+
+                            {/* Customer Requirement Heading */}
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                Customer Requirement
+                              </div>
+                              <h5 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug">
+                                {p.modelName || p.modelCode || 'Custom Requirement'}
+                              </h5>
+                            </div>
+
+                            {/* Technical Specifications & Details */}
+                            <div className="flex-1">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                                Technical Specifications &amp; Details
+                              </div>
+                              {p.specifications ? (
+                                <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                                  {p.specifications}
+                                </div>
+                              ) : (
+                                <div className="p-3 rounded-xl bg-slate-50/50 border border-dashed border-slate-200 text-[11px] text-slate-400">
+                                  No technical specifications entered.
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Remark Callout */}
+                            {p.remark && (
+                              <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                                <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-700 mb-1">
+                                  Remark
+                                </div>
+                                <div className="whitespace-pre-wrap font-medium">{p.remark}</div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
-                  <div className="p-4 rounded-xl border border-dashed border-slate-200 text-slate-500">
-                    {previewLead.machineRequirement || previewLead.machineModel || 'No line items attached.'}
+                  <div className="p-5 rounded-2xl border border-dashed border-slate-200 text-slate-500 text-center">
+                    {previewLead.machineRequirement || previewLead.machineModel || 'No customer requirements attached.'}
                   </div>
                 )}
               </div>
@@ -2362,20 +3511,18 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   )}
                 </div>
                 <div>
-                  <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                    {activeQuoteModal.mode === 'REVISE'
-                      ? `Create Quotation Revision — ${activeQuoteModal.targetQuote?.quoteNumber || 'Quotation'}`
-                      : activeQuoteModal.mode === 'EDIT'
-                        ? `Edit Quotation — ${activeQuoteModal.targetQuote?.quoteNumber || 'Quotation'}`
-                        : `Generate Official Quotation (R0) — ${activeQuoteModal.lead?.leadNumber || 'Inquiry'}`}
-                  </h3>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    {activeQuoteModal.mode === 'REVISE'
-                      ? `Current: ${activeQuoteModal.targetQuote?.revisionCode || 'R0'} → New Revision: R${(activeQuoteModal.targetQuote?.revisionNumber ?? 0) + 1}`
-                      : activeQuoteModal.mode === 'EDIT'
-                        ? `In-place edit within CRM Master Time Policy (${activeQuoteModal.targetQuote?.revisionCode || 'R0'})`
-                        : `${quoteCompanyName || 'Customer'} • Attn: ${quoteCustomerName || 'Representative'}`}
-                  </p>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h3 className="text-base font-extrabold tracking-tight text-slate-900">
+                      {activeQuoteModal.mode === 'REVISE'
+                        ? `Create Quotation Revision — ${activeQuoteModal.targetQuote?.quoteNumber || 'Quotation'}`
+                        : activeQuoteModal.mode === 'EDIT'
+                          ? `Edit Quotation — ${activeQuoteModal.targetQuote?.quoteNumber || 'Quotation'}`
+                          : `Generate Official Quotation (R0) — ${activeQuoteModal.lead?.leadNumber || 'Inquiry'}`}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-red-600 text-[10px] font-bold">
+                      * Required fields
+                    </span>
+                  </div>
                 </div>
               </div>
               <button
@@ -2411,7 +3558,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-extrabold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
                         <History size={14} className="text-amber-600" />
-                        <span>Revision Notes / Commercial Changes *</span>
+                        <span>
+                          Revision Notes / Commercial Changes
+                          <span className="text-red-500 font-bold ml-0.5">*</span>
+                        </span>
                       </label>
                       <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-white text-amber-700 border border-amber-300">
                         Targeting R{(activeQuoteModal.targetQuote?.revisionNumber ?? 0) + 1}
@@ -2422,62 +3572,55 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       required
                       value={quoteRevisionNotes}
                       onChange={(e) => setQuoteRevisionNotes(e.target.value)}
-                      placeholder="e.g. Applied 5% bulk discount on winding heads, added safety guard tooling, revised delivery timeline to 6 weeks as requested by client."
-                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
+                      placeholder="Describe commercial or technical changes for this revision..."
+                      className={`w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500 ${
+                        !quoteRevisionNotes.trim() ? 'border-l-2 border-l-red-400' : ''
+                      }`}
                     />
                   </div>
                 )}
 
-                {/* Section 1: Customer Profile & Addresses */}
+                {/* Section 1: Customer Profile, Kind Attn & Valid Up To Date */}
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
                       <Building2 size={14} className="text-orange-500" />
-                      <span>Customer Profile &amp; Billing / Shipping Details</span>
+                      <span>Customer Profile, Kind Attn &amp; Validity</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setQuoteShippingAddress(quoteBillingAddress)}
-                      className="text-[11px] font-bold text-orange-600 hover:text-orange-700 underline cursor-pointer"
-                    >
-                      Copy Billing to Shipping Address
-                    </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Customer / Contact Name *</label>
-                      <input
-                        type="text"
-                        required
-                        value={quoteCustomerName}
-                        onChange={(e) => setQuoteCustomerName(e.target.value)}
-                        placeholder="e.g. Mr. Rajesh Sharma"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Company / Organization *</label>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Company / Organization<span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
                       <input
                         type="text"
                         required
                         value={quoteCompanyName}
                         onChange={(e) => setQuoteCompanyName(e.target.value)}
-                        placeholder="e.g. Apex Transformers & Electricals"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
+                        placeholder="Company name"
+                        className={`w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500 ${
+                          !quoteCompanyName.trim() ? 'border-l-2 border-l-red-400' : ''
+                        }`}
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Email Address</label>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Kind Attn<span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
                       <input
-                        type="email"
-                        value={quoteContactEmail}
-                        onChange={(e) => setQuoteContactEmail(e.target.value)}
-                        placeholder="client@company.com"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:outline-hidden focus:border-orange-500"
+                        type="text"
+                        required
+                        value={quoteCustomerName}
+                        onChange={(e) => setQuoteCustomerName(e.target.value)}
+                        placeholder="Contact person name"
+                        className={`w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500 ${
+                          !quoteCustomerName.trim() ? 'border-l-2 border-l-red-400' : ''
+                        }`}
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Contact Phone</label>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Mobile</label>
                       <input
                         type="text"
                         value={quoteContactPhone}
@@ -2487,43 +3630,34 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">GSTIN Number</label>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">E-mail</label>
                       <input
-                        type="text"
-                        value={quoteGstin}
-                        onChange={(e) => setQuoteGstin(e.target.value.toUpperCase())}
-                        placeholder="29AAAAA0000A1Z5"
-                        maxLength={15}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-hidden focus:border-orange-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Machine Model Code</label>
-                      <input
-                        type="text"
-                        value={quoteMachineModel}
-                        onChange={(e) => setQuoteMachineModel(e.target.value)}
-                        placeholder="e.g. MHT-2100"
+                        type="email"
+                        value={quoteContactEmail}
+                        onChange={(e) => setQuoteContactEmail(e.target.value)}
+                        placeholder="client@company.com"
                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-800 focus:outline-hidden focus:border-orange-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Billing Address</label>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Valid Up To Date</label>
                       <input
-                        type="text"
-                        value={quoteBillingAddress}
-                        onChange={(e) => setQuoteBillingAddress(e.target.value)}
-                        placeholder="Plot / Street / City / State"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-hidden focus:border-orange-500"
+                        type="date"
+                        value={quoteValidUntilDate}
+                        onChange={(e) => setQuoteValidUntilDate(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-800 focus:outline-hidden focus:border-orange-500"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Shipping / Works Address</label>
-                      <input
-                        type="text"
-                        value={quoteShippingAddress}
-                        onChange={(e) => setQuoteShippingAddress(e.target.value)}
-                        placeholder="Factory / Delivery site"
+                    <div className="sm:col-span-2 lg:col-span-5">
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Complete Address</label>
+                      <textarea
+                        rows={2}
+                        value={quoteBillingAddress}
+                        onChange={(e) => {
+                          setQuoteBillingAddress(e.target.value);
+                          setQuoteShippingAddress(e.target.value);
+                        }}
+                        placeholder="Complete company / site address..."
                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-hidden focus:border-orange-500"
                       />
                     </div>
@@ -2533,30 +3667,17 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                 {/* Section 2: Machine Line Items & Pricing */}
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900 block">
-                        Line Items &amp; Technical Scope ({quoteItems.length})
-                      </span>
-                      <p className="text-[11px] text-slate-500">
-                        Line item description is calibrated to ~30% width so pricing, HSN, and quantity fit cleanly.
-                      </p>
-                    </div>
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900 block">
+                      Line Items &amp; Technical Scope ({quoteItems.length})
+                    </span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => handleAddLineItem('NUMERIC')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-xs cursor-pointer"
-                      >
-                        <Plus size={13} className="text-orange-500" />
-                        <span>Add Machine Item</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAddLineItem('EXTRA')}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-700 text-xs font-bold shadow-xs cursor-pointer"
                       >
-                        <Plus size={13} />
-                        <span>Add Optional Extra / Attachment</span>
+                        <Plus size={13} className="text-orange-600" />
+                        <span>Add Machine Item</span>
                       </button>
                     </div>
                   </div>
@@ -2566,13 +3687,18 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600 uppercase">
                         <tr>
                           <th className="py-2.5 px-3 w-10 text-center">#</th>
-                          <th className="py-2.5 px-3 w-44">Preset / Model</th>
-                          <th className="py-2.5 px-3 w-[280px] min-w-[260px]">Description &amp; Specifications</th>
+                          <th className="py-2.5 px-3 w-[26%] min-w-[230px]">Machine Model</th>
+                          <th className="py-2.5 px-3 w-[26%] min-w-[230px]">
+                            Machine Specification<span className="text-red-500 font-bold ml-0.5">*</span>
+                          </th>
                           <th className="py-2.5 px-3 w-24">HSN</th>
-                          <th className="py-2.5 px-3 w-36">Qty Type</th>
-                          <th className="py-2.5 px-3 w-20 text-center">Qty</th>
+                          <th className="py-2.5 px-3 w-20 text-center">
+                            Qty<span className="text-red-500 font-bold ml-0.5">*</span>
+                          </th>
                           <th className="py-2.5 px-3 w-20">UOM</th>
-                          <th className="py-2.5 px-3 w-32 text-right">Unit Price (₹)</th>
+                          <th className="py-2.5 px-3 w-36 text-right">
+                            Unit Price (₹)<span className="text-red-500 font-bold ml-0.5">*</span>
+                          </th>
                           <th className="py-2.5 px-3 w-36 text-right">Line Total (₹)</th>
                           <th className="py-2.5 px-3 w-10 text-center"></th>
                         </tr>
@@ -2584,29 +3710,17 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                               {idx + 1}
                             </td>
                             <td className="py-2 px-3">
-                              <SmartSelect
+                              <textarea
+                                rows={2}
                                 value={item.modelCode || ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
-                                  const preset = machinePresets.find((m: any) => m.modelCode === val);
-                                  if (preset) {
-                                    handleLineItemChange(item.id, 'modelCode', preset.modelCode);
-                                    handleLineItemChange(item.id, 'itemCode', preset.modelCode);
-                                    handleLineItemChange(item.id, 'description', `${preset.modelName} — ${preset.modelCode}`);
-                                    handleLineItemChange(item.id, 'unitPrice', preset.basePriceINR || 250000);
-                                  } else {
-                                    handleLineItemChange(item.id, 'modelCode', val);
-                                  }
+                                  handleLineItemChange(item.id, 'modelCode', val);
+                                  handleLineItemChange(item.id, 'itemCode', val);
                                 }}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono"
-                              >
-                                <option value="">Custom Item</option>
-                                {machinePresets.map((m: any) => (
-                                  <option key={m.modelCode} value={m.modelCode}>
-                                    {m.modelCode}
-                                  </option>
-                                ))}
-                              </SmartSelect>
+                                placeholder="Machine model..."
+                                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-hidden"
+                              />
                             </td>
                             <td className="py-2 px-3">
                               <textarea
@@ -2614,8 +3728,10 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                                 required
                                 value={item.description}
                                 onChange={(e) => handleLineItemChange(item.id, 'description', e.target.value)}
-                                placeholder="Machine description and specifications..."
-                                className="w-full px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white"
+                                placeholder="Machine model & technical specifications..."
+                                className={`w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-orange-500 focus:outline-hidden ${
+                                  !String(item.description || '').trim() ? 'border-l-2 border-l-red-400' : ''
+                                }`}
                               />
                             </td>
                             <td className="py-2 px-3">
@@ -2627,49 +3743,41 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                               />
                             </td>
                             <td className="py-2 px-3">
-                              <SmartSelect
-                                value={item.qtyType || 'NUMERIC'}
-                                onChange={(e) => handleLineItemChange(item.id, 'qtyType', e.target.value)}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
-                              >
-                                <option value="NUMERIC">Standard (Numbered)</option>
-                                <option value="INCLUDED">Included in Base</option>
-                                <option value="EXTRA">Optional Extra (Tooling)</option>
-                              </SmartSelect>
-                            </td>
-                            <td className="py-2 px-3">
                               <input
                                 type="number"
-                                min={item.qtyType === 'EXTRA' ? 0 : 1}
-                                disabled={item.qtyType === 'EXTRA'}
-                                value={item.qtyType === 'EXTRA' ? 0 : item.quantity}
+                                required
+                                min={1}
+                                value={item.quantity || 1}
                                 onChange={(e) => handleLineItemChange(item.id, 'quantity', Number(e.target.value))}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono text-center disabled:opacity-40"
+                                className={`w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono text-center focus:bg-white focus:border-orange-500 focus:outline-hidden ${
+                                  !item.quantity || Number(item.quantity) <= 0 ? 'border-l-2 border-l-red-400' : ''
+                                }`}
                               />
                             </td>
                             <td className="py-2 px-3">
                               <input
                                 type="text"
-                                disabled={item.qtyType === 'EXTRA'}
-                                value={item.qtyType === 'EXTRA' ? '' : (item.uom || 'No.')}
+                                value={item.uom || 'No.'}
                                 onChange={(e) => handleLineItemChange(item.id, 'uom', e.target.value)}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono text-center disabled:opacity-40"
+                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono text-center"
                               />
                             </td>
                             <td className="py-2 px-3">
                               <input
                                 type="number"
+                                required
+                                min={0}
                                 value={item.unitPrice}
                                 onChange={(e) => handleLineItemChange(item.id, 'unitPrice', Number(e.target.value))}
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold text-right text-slate-900"
+                                className={`w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-mono font-bold text-right text-slate-900 focus:bg-white focus:border-orange-500 focus:outline-hidden ${
+                                  item.unitPrice === undefined || item.unitPrice === null || Number(item.unitPrice) < 0
+                                    ? 'border-l-2 border-l-red-400'
+                                    : ''
+                                }`}
                               />
                             </td>
                             <td className="py-2 px-3 text-right font-mono font-extrabold text-orange-600">
-                              {item.qtyType === 'EXTRA' ? (
-                                <span className="text-[11px] text-amber-700 font-semibold">Optional</span>
-                              ) : (
-                                `₹${(Number(item.quantity || 1) * Number(item.unitPrice || 0)).toLocaleString('en-IN')}`
-                              )}
+                              {`₹${(Number(item.quantity || 1) * Number(item.unitPrice || 0)).toLocaleString('en-IN')}`}
                             </td>
                             <td className="py-2 px-3 text-center">
                               <button
@@ -2928,93 +4036,56 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   </div>
                 </div>
 
-                {/* Section 4: Terms & Conditions */}
+                {/* Section 4: Commercial Terms & Conditions (Single Master-Driven Editable Textarea) */}
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
-                    <ShieldCheck size={14} className="text-orange-500" />
-                    <span>Commercial Terms &amp; Conditions</span>
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Delivery Lead Time (Weeks)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={quoteDeliveryWeeks}
-                        onChange={(e) => setQuoteDeliveryWeeks(Number(e.target.value))}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs"
-                      />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-2">
+                      <ShieldCheck size={14} className="text-orange-500" />
+                      <span>Commercial Terms &amp; Conditions</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuoteTermsText(
+                            String(mastersData?.masters?.companyBillingInfo?.standardTerms || '').trim()
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <RotateCcw size={12} />
+                        <span>Reset to Master</span>
+                      </button>
+                      {quoteTermsText.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => setQuoteTermsText('')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] font-bold transition-colors cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                          <span>Clear All</span>
+                        </button>
+                      )}
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Price Basis</label>
-                      <input
-                        type="text"
-                        value={quotePriceBasis}
-                        onChange={(e) => setQuotePriceBasis(e.target.value)}
-                        placeholder="Ex-Works, Bangalore"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Validity (Days)</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={quoteValidityDays}
-                        onChange={(e) => setQuoteValidityDays(Number(e.target.value))}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Warranty (Months)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={quoteWarrantyMonths}
-                        onChange={(e) => setQuoteWarrantyMonths(Number(e.target.value))}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs"
-                      />
-                    </div>
-                    <div className="col-span-1 sm:col-span-2">
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Payment Milestones</label>
-                      <input
-                        type="text"
-                        value={quotePaymentTerms}
-                        onChange={(e) => setQuotePaymentTerms(e.target.value)}
-                        placeholder="30% Advance with PO, 60% against Proforma, 10% after commissioning"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Installation &amp; Commissioning</label>
-                      <input
-                        type="text"
-                        value={quoteInstallation}
-                        onChange={(e) => setQuoteInstallation(e.target.value)}
-                        placeholder="Inclusive"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Transit Insurance</label>
-                      <input
-                        type="text"
-                        value={quoteInsurance}
-                        onChange={(e) => setQuoteInsurance(e.target.value)}
-                        placeholder="To buyer"
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
-                      />
-                    </div>
-                    <div className="col-span-1 sm:col-span-2 lg:col-span-4">
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Special Notes / Technical Clarifications</label>
-                      <textarea
-                        rows={2}
-                        value={quoteNotes}
-                        onChange={(e) => setQuoteNotes(e.target.value)}
-                        placeholder="Any additional machine technical specifications, motor brands, PLC inclusions, or customized tooling scopes..."
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
-                      />
-                    </div>
+                  </div>
+                  <textarea
+                    rows={7}
+                    value={quoteTermsText}
+                    onChange={(e) => setQuoteTermsText(e.target.value)}
+                    placeholder="Terms & Conditions (auto-loaded from CRM Master — edit or clear for this customer)..."
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 leading-relaxed focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+                  />
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Special Notes / Technical Clarifications
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={quoteNotes}
+                      onChange={(e) => setQuoteNotes(e.target.value)}
+                      placeholder="Additional technical clarifications..."
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+                    />
                   </div>
                 </div>
 
@@ -3386,30 +4457,6 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   <Copy size={13} />
                   <span>Revise (R{(previewQuote.revisionNumber ?? 0) + 1})</span>
                 </button>
-                {/* Company Info Source Toggle: Latest Master vs Original Snapshot */}
-                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setQuotePdfCompanyMode('LATEST')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quotePdfCompanyMode === 'LATEST'
-                      ? 'bg-orange-500 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    Latest Company Info
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuotePdfCompanyMode('SNAPSHOT')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${quotePdfCompanyMode === 'SNAPSHOT'
-                      ? 'bg-orange-500 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    Original Snapshot
-                  </button>
-                </div>
-
                 <button
                   type="button"
                   onClick={() => handlePrintQuotation(previewQuote)}
@@ -3524,49 +4571,45 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     </div>
                   </div>
 
-                  {/* Client & Reference Metadata Cards */}
+                  {/* Client & Kind Attn Metadata Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">Quotation To</span>
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                        Quotation To
+                      </span>
                       <div className="font-extrabold text-slate-900 text-sm">{previewQuote.companyName}</div>
-                      <div className="text-slate-700 font-medium">Attn: {previewQuote.customerName}</div>
-                      {previewQuote.contactPhone && <div className="text-slate-600 font-mono">Phone: {previewQuote.contactPhone}</div>}
-                      {previewQuote.contactEmail && <div className="text-slate-600 font-mono">Email: {previewQuote.contactEmail}</div>}
-                      {previewQuote.gstin && <div className="text-slate-600 font-mono font-semibold">GSTIN: {previewQuote.gstin}</div>}
                       {previewQuote.billingAddress && (
-                        <div className="text-slate-500 text-[11px] pt-1">
-                          <strong>Billing:</strong> {previewQuote.billingAddress}
-                        </div>
-                      )}
-                      {previewQuote.shippingAddress && previewQuote.shippingAddress !== previewQuote.billingAddress && (
-                        <div className="text-slate-500 text-[11px]">
-                          <strong>Shipping:</strong> {previewQuote.shippingAddress}
+                        <div className="text-slate-600 text-[11px] whitespace-pre-line leading-relaxed">
+                          {previewQuote.billingAddress}
                         </div>
                       )}
                     </div>
 
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">Order &amp; Delivery Baseline</span>
-                      <div className="text-slate-800">
-                        <strong>Delivery Timeline:</strong> {previewQuote.deliveryWeeks || 8} Weeks from advance
-                      </div>
-                      <div className="text-slate-800">
-                        <strong>Price Basis:</strong> {previewQuote.termsAndConditions?.priceBasis || 'Ex-Works, Bangalore'}
-                      </div>
-                      <div className="text-slate-800">
-                        <strong>Payment Terms:</strong> {previewQuote.paymentTerms || previewQuote.termsAndConditions?.paymentTerms || DEFAULT_QUOTE_TERMS.paymentTerms}
-                      </div>
-                      <div className="text-slate-800">
-                        <strong>Tax Treatment:</strong> {previewQuote.termsAndConditions?.tax || `${previewQuote.taxRatePercent || 18}% GST`}
-                      </div>
-                      <div className="text-slate-800">
-                        <strong>Prepared By:</strong> {previewQuote.createdByName || 'Sales Engineering'}
-                      </div>
-                      {previewQuote.revisionNotes && (
-                        <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-1.5 text-[11px] font-semibold mt-1">
-                          Revision Notes: {previewQuote.revisionNotes}
-                        </div>
-                      )}
+                    <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+                      <table className="w-full text-xs">
+                        <tbody className="divide-y divide-amber-200/50">
+                          <tr>
+                            <td className="py-1 pr-3 w-24 font-extrabold text-slate-900">Kind Attn</td>
+                            <td className="py-1 font-semibold text-slate-900">{previewQuote.customerName || '—'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-1 pr-3 font-extrabold text-slate-900">Mobile</td>
+                            <td className="py-1 font-mono text-slate-800">{previewQuote.contactPhone || '—'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-1 pr-3 font-extrabold text-slate-900">E-mail</td>
+                            <td className="py-1">
+                              {previewQuote.contactEmail ? (
+                                <span className="text-blue-700 underline font-medium break-all">
+                                  {previewQuote.contactEmail}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
                     </div>
                   </div>
 
@@ -3595,8 +4638,14 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                             <tr key={idx} className="hover:bg-slate-50/50">
                               <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
                               <td className="py-2.5 px-3">
-                                <div className="font-bold text-slate-900">{it.itemCode || it.modelCode}</div>
-                                <div className="text-[11px] text-slate-600 whitespace-pre-line">{it.description || it.modelName}</div>
+                                {(it.modelCode || it.itemCode) && (
+                                  <div className="font-extrabold text-[13px] text-slate-950 leading-snug">
+                                    {it.modelCode || it.itemCode}
+                                  </div>
+                                )}
+                                <div className="text-[11px] font-normal text-slate-700 whitespace-pre-line mt-0.5">
+                                  {it.description || it.modelName}
+                                </div>
                                 {it.specifications && (
                                   <div className="text-[10px] text-slate-500 italic mt-0.5">{it.specifications}</div>
                                 )}
@@ -3709,70 +4758,83 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                     </div>
                   )}
 
-                  {/* Terms & Conditions Table */}
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-100 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
-                        <tr>
-                          <th className="py-2 px-3 w-10 text-center">#</th>
-                          <th className="py-2 px-3 w-44">Clause / Term</th>
-                          <th className="py-2 px-3">Standard Terms &amp; Conditions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-[11px]">
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">1</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Price Basis</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.priceBasis || 'Ex-Works, Bangalore'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">2</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Taxes &amp; Duties</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.tax || `${previewQuote.taxRatePercent || 18}% GST Extra`}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">3</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Delivery Period</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.delivery || `${previewQuote.deliveryWeeks || 8} weeks from date of PO along with advance`}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">4</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Payment Terms</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.paymentTerms || previewQuote.paymentTerms || DEFAULT_QUOTE_TERMS.paymentTerms}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">5</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Installation &amp; Commissioning</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.installationAndCommissioning || 'Inclusive — Machine House service engineer will be deputed at site.'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">6</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Freight &amp; Forwarding</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.freight || 'To buyer / At actuals'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">7</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Packaging &amp; Crating</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.packaging || 'Inclusive'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">8</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Transit Insurance</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.insurance || 'To buyer'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">9</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Validity</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.validity || '30 Days from date of offer'}</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">10</td>
-                          <td className="py-2 px-3 font-bold text-slate-800">Warranty</td>
-                          <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.warranty || `${previewQuote.warrantyMonths || 12} Months from date of supply/commissioning`}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                  {/* Terms & Conditions Block (Prints ONLY Saved Custom Text, or Legacy Table for Old Quotes) */}
+                  {typeof previewQuote.termsAndConditions?.customText === 'string' ? (
+                    previewQuote.termsAndConditions.customText.trim() ? (
+                      <div className="border border-slate-200 rounded-xl overflow-hidden">
+                        <div className="bg-slate-100 border-b border-slate-200 px-3.5 py-2 text-[10px] font-extrabold uppercase text-slate-700">
+                          Standard Terms &amp; Conditions
+                        </div>
+                        <div className="p-3.5 text-[11px] text-slate-800 whitespace-pre-line leading-relaxed bg-white">
+                          {previewQuote.termsAndConditions.customText}
+                        </div>
+                      </div>
+                    ) : null
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-100 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
+                          <tr>
+                            <th className="py-2 px-3 w-10 text-center">#</th>
+                            <th className="py-2 px-3 w-44">Clause / Term</th>
+                            <th className="py-2 px-3">Standard Terms &amp; Conditions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-[11px]">
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">1</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Price Basis</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.priceBasis || 'Ex-Works, Bangalore'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">2</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Taxes &amp; Duties</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.tax || `${previewQuote.taxRatePercent || 18}% GST Extra`}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">3</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Delivery Period</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.delivery || `${previewQuote.deliveryWeeks || 8} weeks from date of PO along with advance`}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">4</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Payment Terms</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.paymentTerms || previewQuote.paymentTerms || DEFAULT_QUOTE_TERMS.paymentTerms}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">5</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Installation &amp; Commissioning</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.installationAndCommissioning || 'Inclusive — Machine House service engineer will be deputed at site.'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">6</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Freight &amp; Forwarding</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.freight || 'To buyer / At actuals'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">7</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Packaging &amp; Crating</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.packaging || 'Inclusive'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">8</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Transit Insurance</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.insurance || 'To buyer'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">9</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Validity</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.validity || '30 Days from date of offer'}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-400">10</td>
+                            <td className="py-2 px-3 font-bold text-slate-800">Warranty</td>
+                            <td className="py-2 px-3 text-slate-700">{previewQuote.termsAndConditions?.warranty || `${previewQuote.warrantyMonths || 12} Months from date of supply/commissioning`}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
 
                   {/* Bank Details & Authorized Signatory Grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
@@ -3901,6 +4963,47 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
           refetch();
         }}
       />
+
+      {/* 11. Fullscreen Photo Lightbox Modal */}
+      {zoomedPhoto && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setZoomedPhoto(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-5 py-3.5 flex items-center justify-between">
+              <span className="text-sm font-extrabold text-slate-900 truncate">{zoomedPhoto.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={zoomedPhoto.url}
+                  download={zoomedPhoto.name}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold"
+                >
+                  <Download size={13} />
+                  <span>Download</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setZoomedPhoto(null)}
+                  className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-slate-50 flex items-center justify-center overflow-auto">
+              <img
+                src={zoomedPhoto.url}
+                alt={zoomedPhoto.name}
+                className="max-h-[74vh] w-auto object-contain rounded-xl"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -492,16 +492,38 @@ export const getCustomerPos = async (req, res, next) => {
       })
     );
 
+    const timePolicy = await getCustomerPoAndOaTimePolicies();
+
     res.status(200).json({
       success: true,
       total,
       page: p,
+      timePolicy,
       customerPos
     });
   } catch (error) {
     next(error);
   }
 };
+
+async function getCustomerPoAndOaTimePolicies() {
+  const gov = await prisma.moduleGovernanceConfig
+    .findUnique({ where: { moduleKey: 'crm' } })
+    .catch(() => null);
+  const tp = gov?.timePolicy && typeof gov.timePolicy === 'object' ? gov.timePolicy : {};
+  const poRule = tp.customerPo && typeof tp.customerPo === 'object' ? tp.customerPo : null;
+  const oaRule = tp.orderAcceptance && typeof tp.orderAcceptance === 'object' ? tp.orderAcceptance : null;
+  return {
+    customerPo: {
+      editHours: typeof poRule?.editHours === 'number' ? poRule.editHours : 24,
+      deleteHours: typeof poRule?.deleteHours === 'number' ? poRule.deleteHours : 12
+    },
+    orderAcceptance: {
+      editHours: typeof oaRule?.editHours === 'number' ? oaRule.editHours : 24,
+      deleteHours: typeof oaRule?.deleteHours === 'number' ? oaRule.deleteHours : 12
+    }
+  };
+}
 
 /**
  * GET /api/v1/crm/customer-pos/:id
@@ -725,20 +747,25 @@ export const updateCustomerPo = async (req, res, next) => {
       });
     }
 
-    // Check Time Lock Window from Master Policy
-    const crmConfig = await prisma.crmMasterConfig.findUnique({
-      where: { configKey: 'GLOBAL_CRM_CONFIG' }
-    });
-    const prefixPolicy = crmConfig?.prefixLockPolicy || {};
-    const limitMinutes = Number(prefixPolicy.poEditDeleteTimeLimitMinutes) || 120;
-    const createdAtTime = new Date(existingPo.createdAt).getTime();
-    const isTimeExpired = Date.now() - createdAtTime > limitMinutes * 60 * 1000;
-
-    if (isTimeExpired && !isOnlyStatusUpdate) {
-      return res.status(403).json({
-        success: false,
-        message: `Just a heads up: the ${limitMinutes}-minute edit window for this Customer PO has expired. It is now locked as per company policy.`
-      });
+    // Check Time Lock Window from CRM Module Governance Time Policies
+    if (!isOnlyStatusUpdate) {
+      const timePolicies = await getCustomerPoAndOaTimePolicies();
+      const editHours = timePolicies.customerPo.editHours;
+      if (editHours === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Editing Customer POs is currently locked in CRM Master Time Policies. Update the Edit Window to Unlimited or a positive hour limit if you need to edit this PO.'
+        });
+      }
+      if (editHours > 0) {
+        const createdAtTime = new Date(existingPo.createdAt).getTime();
+        if (Date.now() - createdAtTime > editHours * 60 * 60 * 1000) {
+          return res.status(403).json({
+            success: false,
+            message: `Just a heads up: the ${editHours}-hour edit window for this Customer PO has expired as per CRM Master Time Policies.`
+          });
+        }
+      }
     }
 
     const body = req.body;
@@ -992,7 +1019,18 @@ export const updateOrderAcceptanceStatus = async (req, res, next) => {
 export const generateOrderAcceptance = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { deliveryCommitmentDate, orderAcceptanceDate, orderAcceptanceNumber, notes } = req.body;
+    const {
+      deliveryCommitmentDate,
+      orderAcceptanceDate,
+      orderAcceptanceNumber,
+      notes,
+      subject,
+      billingAddress,
+      shippingAddress,
+      termsAndConditions,
+      bankDetails,
+      signatory
+    } = req.body;
 
     const existingPo = await prisma.customerPo.findUnique({
       where: { id },
@@ -1004,6 +1042,29 @@ export const generateOrderAcceptance = async (req, res, next) => {
         success: false,
         message: 'Customer Purchase Order not found.'
       });
+    }
+
+    // Enforce Order Acceptance (OA) Edit Time Policy when editing an already-generated OA
+    if (existingPo.orderAcceptanceNumber) {
+      const timePolicies = await getCustomerPoAndOaTimePolicies();
+      const oaEditHours = timePolicies.orderAcceptance.editHours;
+      if (oaEditHours === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Editing Order Acceptances (OA) is currently locked in CRM Master Time Policies. Update the OA Edit Window in CRM Masters → Settings → Time Policies if you need to edit this OA.'
+        });
+      }
+      if (oaEditHours > 0) {
+        const oaBaseTime = new Date(
+          existingPo.orderAcceptanceDate || existingPo.updatedAt || existingPo.createdAt
+        ).getTime();
+        if (Date.now() - oaBaseTime > oaEditHours * 60 * 60 * 1000) {
+          return res.status(403).json({
+            success: false,
+            message: `Just a heads up: the ${oaEditHours}-hour edit window for this Order Acceptance (OA) has expired as per CRM Master Time Policies.`
+          });
+        }
+      }
     }
 
     let finalOaNumber = orderAcceptanceNumber?.trim().toUpperCase();
@@ -1028,6 +1089,52 @@ export const generateOrderAcceptance = async (req, res, next) => {
           ? new Date(deliveryCommitmentDate)
           : existingPo.deliveryCommitmentDate,
         notes: typeof notes === 'string' ? notes : existingPo.notes,
+        ...(typeof billingAddress === 'string' ? { billingAddress: billingAddress.trim() } : {}),
+        ...((termsAndConditions && typeof termsAndConditions === 'object') || typeof subject === 'string'
+          ? {
+              termsAndConditions:
+                termsAndConditions &&
+                typeof termsAndConditions === 'object' &&
+                Object.prototype.hasOwnProperty.call(termsAndConditions, 'customText')
+                  ? {
+                      customText: String(termsAndConditions.customText || ''),
+                      ...(typeof subject === 'string'
+                        ? { subject: subject.trim() }
+                        : typeof termsAndConditions.subject === 'string'
+                          ? { subject: termsAndConditions.subject.trim() }
+                          : {})
+                    }
+                  : {
+                      ...(typeof existingPo.termsAndConditions === 'object' && existingPo.termsAndConditions !== null
+                        ? existingPo.termsAndConditions
+                        : {}),
+                      ...(termsAndConditions && typeof termsAndConditions === 'object' ? termsAndConditions : {}),
+                      ...(typeof subject === 'string' ? { subject: subject.trim() } : {})
+                    }
+            }
+          : {}),
+        ...(bankDetails && typeof bankDetails === 'object'
+          ? {
+              bankDetails: Object.prototype.hasOwnProperty.call(bankDetails, 'customText')
+                ? { customText: String(bankDetails.customText || '') }
+                : {
+                    ...(typeof existingPo.bankDetails === 'object' && existingPo.bankDetails !== null
+                      ? existingPo.bankDetails
+                      : {}),
+                    ...bankDetails
+                  }
+            }
+          : {}),
+        ...(signatory && typeof signatory === 'object'
+          ? {
+              signatory: {
+                ...(typeof existingPo.signatory === 'object' && existingPo.signatory !== null
+                  ? existingPo.signatory
+                  : {}),
+                ...signatory
+              }
+            }
+          : {}),
         status: existingPo.convertedProjectId ? existingPo.status : 'OA_ISSUED',
         statusHistory: stampStatusHistory(
           existingPo.statusHistory,
@@ -1086,20 +1193,43 @@ export const deleteCustomerPo = async (req, res, next) => {
       });
     }
 
-    // Check Time Lock Window from Master Policy
-    const crmConfig = await prisma.crmMasterConfig.findUnique({
-      where: { configKey: 'GLOBAL_CRM_CONFIG' }
-    });
-    const prefixPolicy = crmConfig?.prefixLockPolicy || {};
-    const limitMinutes = Number(prefixPolicy.poEditDeleteTimeLimitMinutes) || 120;
-    const createdAtTime = new Date(existingPo.createdAt).getTime();
-    const isTimeExpired = Date.now() - createdAtTime > limitMinutes * 60 * 1000;
-
-    if (isTimeExpired) {
+    // Check Delete Time Lock Window from CRM Module Governance Time Policies (PO & OA)
+    const timePolicies = await getCustomerPoAndOaTimePolicies();
+    const poDeleteHours = timePolicies.customerPo.deleteHours;
+    if (poDeleteHours === 0) {
       return res.status(403).json({
         success: false,
-        message: `Just a heads up: the ${limitMinutes}-minute delete window for this Customer PO has expired. It can no longer be deleted as per company policy.`
+        message: 'Deleting Customer POs is currently locked in CRM Master Time Policies.'
       });
+    }
+    if (poDeleteHours > 0) {
+      const createdAtTime = new Date(existingPo.createdAt).getTime();
+      if (Date.now() - createdAtTime > poDeleteHours * 60 * 60 * 1000) {
+        return res.status(403).json({
+          success: false,
+          message: `Just a heads up: the ${poDeleteHours}-hour delete window for this Customer PO has expired as per CRM Master Time Policies.`
+        });
+      }
+    }
+    if (existingPo.orderAcceptanceNumber) {
+      const oaDeleteHours = timePolicies.orderAcceptance.deleteHours;
+      if (oaDeleteHours === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Deleting records with an Order Acceptance (OA) is currently locked in CRM Master Time Policies.'
+        });
+      }
+      if (oaDeleteHours > 0) {
+        const oaBaseTime = new Date(
+          existingPo.orderAcceptanceDate || existingPo.createdAt
+        ).getTime();
+        if (Date.now() - oaBaseTime > oaDeleteHours * 60 * 60 * 1000) {
+          return res.status(403).json({
+            success: false,
+            message: `Just a heads up: the ${oaDeleteHours}-hour delete window for this Order Acceptance (OA) has expired as per CRM Master Time Policies.`
+          });
+        }
+      }
     }
 
     await prisma.customerPo.delete({ where: { id } });

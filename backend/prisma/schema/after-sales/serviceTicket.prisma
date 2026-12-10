@@ -60,6 +60,7 @@ model ServiceTicket {
   targetClosureDate DateTime?
   verificationNotes String    @default("")
   capaStatus        String    @default("OPEN") // OPEN, RCA_IN_PROGRESS, ACTION_IMPLEMENTED, VERIFIED_CLOSED
+  reportDocuments   Json      @default("[]")
 
   // Universal Action Tracking
   createdById       String?   @db.Uuid

@@ -20,9 +20,16 @@ import { addToast } from '../../../store/uiSlice';
 import {
   useGetProjectByIdQuery,
   useApproveProjectMutation,
+  useApproveProjectRevisionMutation,
+  useRejectProjectRevisionMutation,
   useGetStageMastersQuery
 } from '../api/projectApi';
 import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
+import {
+  getWorkOrderPdfTemplate,
+  buildMachineD27Items,
+  buildSparesModZ220Items
+} from '../utils/workOrderPdfLayout';
 
 interface ProjectApprovalPreviewModalProps {
   projectIdOrWo: string;
@@ -119,6 +126,8 @@ export default function ProjectApprovalPreviewModal({
   const { data: stageMastersData } = useGetStageMastersQuery({ includeInactive: true });
 
   const [approveProject, { isLoading: isApproving }] = useApproveProjectMutation();
+  const [approveProjectRevision, { isLoading: isApprovingRevision }] = useApproveProjectRevisionMutation();
+  const [rejectProjectRevision, { isLoading: isRejectingRevision }] = useRejectProjectRevisionMutation();
 
   const project = useMemo(() => {
     const p = freshData?.project || initialProject;
@@ -137,6 +146,43 @@ export default function ProjectApprovalPreviewModal({
   }, [project]);
 
   const isPendingApproval = project?.status === 'CREATED';
+  const pendingRevision = project?.pendingRevision || project?.contractValue?.pendingRevision || null;
+  const approvedRevisions: any[] = useMemo(() => {
+    const list = Array.isArray(project?.revisions)
+      ? project.revisions
+      : Array.isArray(project?.contractValue?.revisions)
+      ? project.contractValue.revisions
+      : [];
+    return list;
+  }, [project]);
+
+  const revisionApprovalAuthority = useMemo(() => {
+    const revRule =
+      govData?.config?.approvalPolicy?.workOrderRevision ||
+      govData?.approvalPolicy?.workOrderRevision ||
+      null;
+    const revApproverIds: string[] = Array.isArray(revRule?.approverIds)
+      ? revRule.approverIds.filter(Boolean)
+      : [];
+    const allowAll = Boolean(revRule) && (revRule.enabled === false || revRule.mode === 'ALL_USERS');
+    if (allowAll) {
+      return { canApprove: true, reason: '' };
+    }
+    if (revApproverIds.length === 0) {
+      return {
+        canApprove: false,
+        reason:
+          'No revision approver is configured yet. Assign approvers under Project Setup → Masters → Settings → Approval Workflow → Work Order Revision Approval.'
+      };
+    }
+    const isAuthorized = Boolean(currentUserId && revApproverIds.includes(currentUserId));
+    return {
+      canApprove: isAuthorized,
+      reason: isAuthorized
+        ? ''
+        : 'Only authorized approvers configured under Work Order Revision Approval can approve or reject this revision.'
+    };
+  }, [govData, currentUserId]);
 
   // Evaluate Master Approval Authority
   const approvalAuthority = useMemo(() => {
@@ -224,6 +270,90 @@ export default function ProjectApprovalPreviewModal({
     }
   };
 
+  const handleConfirmApproveRevision = async () => {
+    if (!project || !pendingRevision) return;
+    if (!revisionApprovalAuthority.canApprove) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          title: 'Revision Approval Restricted',
+          message: revisionApprovalAuthority.reason
+        })
+      );
+      return;
+    }
+    try {
+      const res = await approveProjectRevision({
+        id: project.id || project._id || project.workOrderNumber,
+        approvalRemark: approvalRemark.trim() || undefined
+      }).unwrap();
+      dispatch(
+        addToast({
+          type: 'success',
+          title: 'Revision Approved',
+          message:
+            res.message ||
+            `All set! ${pendingRevision.revisionCode} is approved and revision alerts are now live across attached modules.`
+        })
+      );
+      setApprovalRemark('');
+      await refetch();
+      if (onApproved && res?.project) {
+        onApproved(res.project);
+      }
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          title: 'Revision Approval Failed',
+          message: err?.data?.message || 'We could not approve this revision right now. Please try again.'
+        })
+      );
+    }
+  };
+
+  const handleConfirmRejectRevision = async () => {
+    if (!project || !pendingRevision) return;
+    if (!revisionApprovalAuthority.canApprove) {
+      dispatch(
+        addToast({
+          type: 'warning',
+          title: 'Revision Action Restricted',
+          message: revisionApprovalAuthority.reason
+        })
+      );
+      return;
+    }
+    try {
+      const res = await rejectProjectRevision({
+        id: project.id || project._id || project.workOrderNumber,
+        approvalRemark: approvalRemark.trim() || undefined
+      }).unwrap();
+      dispatch(
+        addToast({
+          type: 'info',
+          title: 'Revision Rejected',
+          message:
+            res.message ||
+            `${pendingRevision.revisionCode} was rejected. Previous approved Work Order remains active.`
+        })
+      );
+      setApprovalRemark('');
+      await refetch();
+      if (onApproved && res?.project) {
+        onApproved(res.project);
+      }
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          title: 'Action Failed',
+          message: err?.data?.message || 'We could not reject this revision right now.'
+        })
+      );
+    }
+  };
+
   // Official Machine House Work Order PDF Sheet (A4 Landscape — Exact Corporate Format)
   const handleDownloadPdf = () => {
     if (!project) return;
@@ -287,51 +417,104 @@ export default function ProjectApprovalPreviewModal({
             .join('')
         : `<td class="tl-cell" style="color:#94a3b8;">—</td>`;
 
-    const poItems: any[] = Array.isArray(project.poItems) ? project.poItems : [];
-    const lineItemsHtml =
-      poItems.length > 0
-        ? poItems
-            .map((it, idx) => {
-              const partName = String(
-                it.itemName ||
-                  it.description ||
-                  it.partId ||
-                  it.modelCode ||
-                  project.machineModel ||
-                  project.projectName ||
-                  ''
-              ).trim();
-              const itemDesc = String(
-                it.specifications ||
-                  (it.itemName && it.description && it.description !== it.itemName ? it.description : '') ||
-                  (idx === 0 ? project.productDescription || '' : '')
-              ).trim();
-              return `
-              <tr>
-                <td style="text-align:center;">${idx + 1}</td>
-                <td style="text-align:center;font-weight:700;color:#0f172a;">${escapeHtml(partName)}</td>
-                <td style="text-align:center;">${escapeHtml(it.revision || it.rev || '')}</td>
-                <td style="text-align:left;white-space:pre-line;line-height:1.35;">${escapeHtml(itemDesc)}</td>
-                <td style="text-align:center;">${escapeHtml(String(it.quantity ?? 1))}</td>
-                <td style="text-align:center;">${escapeHtml(it.uom || it.unit || 'Nos.')}</td>
-              </tr>
-            `;
+    const pdfTemplate = getWorkOrderPdfTemplate(project);
+    const isMachineD27 = pdfTemplate === 'MACHINE_D27';
+
+    const itemsTableHtml = isMachineD27
+      ? (() => {
+          const d27Items = buildMachineD27Items(project);
+          const rowsHtml = d27Items
+            .map((item) => {
+              const totalRows = 1 + item.specLines.length;
+              const firstRow = `
+                <tr>
+                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(String(item.slNo))}</td>
+                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(item.partId)}</td>
+                  <td style="text-align:left;${item.specLines.length > 0 ? 'font-weight:700;' : ''}">${escapeHtml(item.headerLine)}</td>
+                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(String(item.qty))}</td>
+                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(item.unit)}</td>
+                </tr>
+              `;
+              const subRows = item.specLines
+                .map(
+                  (line) => `
+                <tr>
+                  <td style="text-align:left;line-height:1.35;">${escapeHtml(line)}</td>
+                </tr>
+              `
+                )
+                .join('');
+              return firstRow + subRows;
             })
-            .join('')
-        : `
-            <tr>
-              <td style="text-align:center;">1</td>
-              <td style="text-align:center;font-weight:700;color:#0f172a;">${escapeHtml(
-                project.machineModel || project.attachedAssemblyCode || project.projectName || ''
-              )}</td>
-              <td style="text-align:center;">${escapeHtml(project.bomRevision || '')}</td>
-              <td style="text-align:left;white-space:pre-line;line-height:1.35;">${escapeHtml(
-                project.productDescription || ''
-              )}</td>
-              <td style="text-align:center;">1</td>
-              <td style="text-align:center;">Nos.</td>
-            </tr>
+            .join('');
+
+          return `
+            <table>
+              <colgroup>
+                <col style="width:7%" />
+                <col style="width:18%" />
+                <col style="width:55%" />
+                <col style="width:10%" />
+                <col style="width:10%" />
+              </colgroup>
+              <thead class="items-head">
+                <tr>
+                  <th>Sl. No.</th>
+                  <th>Model Name</th>
+                  <th>Description / Specification</th>
+                  <th>Qty</th>
+                  <th>Unit</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rowsHtml}
+              </tbody>
+            </table>
           `;
+        })()
+      : (() => {
+          const z220Items = buildSparesModZ220Items(project);
+          const rowsHtml = z220Items
+            .map(
+              (item) => `
+              <tr>
+                <td style="text-align:center;">${escapeHtml(String(item.slNo))}</td>
+                <td style="text-align:center;">${escapeHtml(item.partId)}</td>
+                <td style="text-align:center;">${escapeHtml(item.rev)}</td>
+                <td style="text-align:center;white-space:pre-line;line-height:1.35;">${escapeHtml(item.description)}</td>
+                <td style="text-align:center;">${escapeHtml(String(item.qty))}</td>
+                <td style="text-align:center;">${escapeHtml(item.unit)}</td>
+              </tr>
+            `
+            )
+            .join('');
+
+          return `
+            <table>
+              <colgroup>
+                <col style="width:7%" />
+                <col style="width:17%" />
+                <col style="width:7%" />
+                <col style="width:47%" />
+                <col style="width:10%" />
+                <col style="width:12%" />
+              </colgroup>
+              <thead class="items-head">
+                <tr>
+                  <th>Sl. No.</th>
+                  <th>Model Name</th>
+                  <th>Rev</th>
+                  <th>Description / Specification</th>
+                  <th>Qty</th>
+                  <th>Unit</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rowsHtml}
+              </tbody>
+            </table>
+          `;
+        })();
 
     const revisions: any[] = Array.isArray(project.revisions)
       ? project.revisions
@@ -345,12 +528,14 @@ export default function ProjectApprovalPreviewModal({
             .map(
               (rev, idx) => `
               <tr>
-                <td style="text-align:center;">${idx + 1}</td>
+                <td style="text-align:center;">${rev.slNo || idx + 1}</td>
+                <td style="text-align:center;font-weight:700;">${escapeHtml(rev.revisionCode || `REV-${idx + 1}`)}</td>
                 <td>${escapeHtml(rev.description || '')}</td>
                 <td style="text-align:center;">${escapeHtml(String(rev.qty || ''))}</td>
                 <td style="text-align:center;">${escapeHtml(rev.unit || '')}</td>
                 <td style="text-align:center;">${escapeHtml(formatSheetDate(rev.date))}</td>
                 <td style="text-align:center;">${escapeHtml(rev.revisedBy || '')}</td>
+                <td style="text-align:center;font-weight:700;">${escapeHtml(rev.approvedByName || '')}</td>
               </tr>
             `
             )
@@ -358,6 +543,8 @@ export default function ProjectApprovalPreviewModal({
         : `
             <tr>
               <td style="height:22px;"></td>
+              <td></td>
+              <td></td>
               <td></td>
               <td></td>
               <td></td>
@@ -473,12 +660,12 @@ export default function ProjectApprovalPreviewModal({
         <!-- Unified Project Timeline + Line Items + Revision Record Details -->
         <div class="main-box">
           <div>
-            <!-- Project Timeline -->
+            <!-- Project Timeline (D-27 shows "Project Timeline" header; Z-220 shows clean top bar) -->
             <table>
               <thead>
                 <tr>
-                  <th colspan="${timelineColCount}" style="text-align:center;font-weight:400;padding:4px 6px;">
-                    Project Timeline
+                  <th colspan="${timelineColCount}" style="text-align:center;font-weight:400;padding:4px 6px;height:24px;">
+                    ${isMachineD27 ? 'Project Timeline' : ''}
                   </th>
                 </tr>
                 <tr>
@@ -492,54 +679,36 @@ export default function ProjectApprovalPreviewModal({
               </tbody>
             </table>
 
-            <!-- Line Items Table -->
-            <table>
-              <colgroup>
-                <col style="width:7%" />
-                <col style="width:17%" />
-                <col style="width:7%" />
-                <col style="width:47%" />
-                <col style="width:10%" />
-                <col style="width:12%" />
-              </colgroup>
-              <thead class="items-head">
-                <tr>
-                  <th>Sl. No.</th>
-                  <th>PART ID</th>
-                  <th>Rev</th>
-                  <th>DESCRIPTION</th>
-                  <th>Qty</th>
-                  <th>Unit</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${lineItemsHtml}
-              </tbody>
-            </table>
+            <!-- Line Items Table (Cost Center-Driven D-27 vs Z-220) -->
+            ${itemsTableHtml}
           </div>
 
           <div class="items-spacer"></div>
 
           <!-- Revision Record Details -->
           <div>
-            <div class="rev-title">Revision Record Details</div>
+            <div class="rev-title" style="font-weight:700;background:#f8fafc;">Revision Record Details</div>
             <table class="rev-table">
               <colgroup>
+                <col style="width:6%" />
+                <col style="width:8%" />
+                <col style="width:38%" />
                 <col style="width:7%" />
-                <col style="width:45%" />
-                <col style="width:10%" />
+                <col style="width:7%" />
                 <col style="width:10%" />
                 <col style="width:12%" />
-                <col style="width:16%" />
+                <col style="width:12%" />
               </colgroup>
               <thead>
                 <tr>
                   <th style="text-align:center;font-weight:400;">Sl. No.</th>
+                  <th style="text-align:center;font-weight:400;">Rev</th>
                   <th style="text-align:center;font-weight:400;">Description</th>
                   <th style="text-align:center;font-weight:400;">Qty</th>
                   <th style="text-align:center;font-weight:400;">Unit</th>
                   <th style="text-align:center;font-weight:400;">Date</th>
                   <th style="text-align:center;font-weight:400;">Revised by</th>
+                  <th style="text-align:center;font-weight:400;">Approved by</th>
                 </tr>
               </thead>
               <tbody>
@@ -827,6 +996,121 @@ export default function ProjectApprovalPreviewModal({
                 </div>
               )}
 
+              {/* Pending Work Order Revision Review Section */}
+              {pendingRevision && (
+                <div className="bg-amber-50/80 border-2 border-amber-300 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert size={16} className="text-amber-700 shrink-0" />
+                      <h4 className="text-xs font-extrabold text-amber-950 uppercase tracking-wide">
+                        Pending Work Order Revision — {pendingRevision.revisionCode}
+                      </h4>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-200/80 text-amber-900 text-[10px] font-extrabold">
+                      Revised by {pendingRevision.revisedBy || 'User'} • {formatDateTime(pendingRevision.date)}
+                    </span>
+                  </div>
+
+                  <div className="bg-white rounded-xl border border-amber-200 p-3 text-xs space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Revision Description
+                    </span>
+                    <p className="font-bold text-slate-900">{pendingRevision.description}</p>
+                    <p className="text-[11px] text-slate-500">
+                      Qty: <strong className="font-mono text-slate-700">{pendingRevision.qty || '1'}</strong> • Unit:{' '}
+                      <strong className="text-slate-700">{pendingRevision.unit || 'Nos.'}</strong>
+                    </p>
+                  </div>
+
+                  {Array.isArray(pendingRevision.changes) && pendingRevision.changes.length > 0 && (
+                    <div className="bg-white rounded-xl border border-amber-200 overflow-hidden">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-amber-100/60 border-b border-amber-200 text-[10px] font-extrabold text-amber-900 uppercase">
+                            <th className="py-2 px-3">Field Changed</th>
+                            <th className="py-2 px-3">Previous Value</th>
+                            <th className="py-2 px-3">Proposed New Value</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-amber-100">
+                          {pendingRevision.changes.map((ch: any, idx: number) => (
+                            <tr key={idx}>
+                              <td className="py-2 px-3 font-bold text-slate-800">{ch.label || ch.field}</td>
+                              <td className="py-2 px-3 text-slate-500 line-through">{ch.from || '—'}</td>
+                              <td className="py-2 px-3 font-bold text-emerald-700">{ch.to || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {!revisionApprovalAuthority.canApprove ? (
+                    <div className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-amber-300 text-xs text-amber-900 font-semibold">
+                      <ShieldAlert size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                      <span>{revisionApprovalAuthority.reason}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <label className="block text-[11px] font-bold uppercase tracking-wider text-amber-900">
+                        Revision Approval / Rejection Remark (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={approvalRemark}
+                        onChange={(e) => setApprovalRemark(e.target.value)}
+                        placeholder="Add revision sign-off note..."
+                        className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Approved Revision History Summary */}
+              {approvedRevisions.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+                  <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
+                      Revision Record History
+                    </h4>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-mono font-bold text-amber-800">
+                      {approvedRevisions.length} {approvedRevisions.length === 1 ? 'Revision' : 'Revisions'}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold text-slate-600 uppercase">
+                          <th className="py-2 px-3">Rev</th>
+                          <th className="py-2 px-3">Description</th>
+                          <th className="py-2 px-3">Date</th>
+                          <th className="py-2 px-3">Revised By</th>
+                          <th className="py-2 px-3">Approved By</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-slate-700">
+                        {approvedRevisions.map((rev: any, idx: number) => (
+                          <tr key={idx}>
+                            <td className="py-2 px-3 font-mono font-bold text-amber-800">
+                              {rev.revisionCode || `REV-${idx + 1}`}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-slate-900">{rev.description}</td>
+                            <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                              {formatDate(rev.date)}
+                            </td>
+                            <td className="py-2 px-3">{rev.revisedBy || '—'}</td>
+                            <td className="py-2 px-3 font-semibold text-emerald-700">
+                              {rev.approvedByName || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               {/* Approval Action Section (When Pending Approval) */}
               {isPendingApproval && (
                 <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
@@ -873,8 +1157,35 @@ export default function ProjectApprovalPreviewModal({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               <Download size={14} />
-              <span>Download PDF</span>
+              <span>Download Landscape PDF</span>
             </button>
+
+            {pendingRevision && (
+              <>
+                <button
+                  type="button"
+                  disabled={isRejectingRevision || !revisionApprovalAuthority.canApprove}
+                  onClick={handleConfirmRejectRevision}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <X size={14} />
+                  <span>{isRejectingRevision ? 'Rejecting...' : 'Reject Revision'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isApprovingRevision || !revisionApprovalAuthority.canApprove}
+                  onClick={handleConfirmApproveRevision}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>
+                    {isApprovingRevision
+                      ? 'Approving...'
+                      : `Approve ${pendingRevision.revisionCode}`}
+                  </span>
+                </button>
+              </>
+            )}
 
             {isPendingApproval && (
               <button

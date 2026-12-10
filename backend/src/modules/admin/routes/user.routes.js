@@ -28,8 +28,9 @@ router.post('/heartbeat', authenticate, heartbeat);
 router.get('/sessions/active', authenticate, getActiveSessions);
 router.post('/sessions/:id/terminate', authenticate, terminateSession);
 
+// User Directory read lookup (available to authenticated users for assignee/approver dropdowns)
+router.get('/', authenticate, getUsers);
 // User Directory management routes (require /admin/users permission)
-router.get('/', authenticate, authorizeRouteAccess('/admin/users'), getUsers);
 router.get('/:id/preview', authenticate, authorizeRouteAccess('/admin/users'), getUserPreview);
 router.post(
   '/',

@@ -26,34 +26,21 @@ export const getEngineerPerformance = async (req, res, next) => {
       orderBy: { baselineStartDate: 'desc' }
     });
 
-    // Also get all registered users with Design roles or assigned to tasks
-    const allUsers = await prisma.user.findMany({
+    // Seed active Design Team members from Design Team Master
+    const designTeamMembers = await prisma.designTeamMember.findMany({
       where: { isActive: true },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        email: true,
-        role: { select: { id: true, name: true } }
-      }
+      orderBy: { fullName: 'asc' }
     });
-
-    const designUsers = allUsers.filter(
-      (u) =>
-        u.role?.name?.toLowerCase().includes('design') ||
-        stages.some((s) => s.assignedToUserId === u.id)
-    );
 
     // Group performance metrics per engineer
     const engineerMap = new Map();
 
-    designUsers.forEach((u) => {
-      const name = `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email;
-      engineerMap.set(u.id, {
-        engineerId: u.id,
-        engineerName: name,
-        engineerEmail: u.email,
-        role: u.role?.name || 'Design Engineer',
+    designTeamMembers.forEach((m) => {
+      engineerMap.set(m.id, {
+        engineerId: m.id,
+        engineerName: m.fullName,
+        engineerEmail: m.email || '',
+        role: m.designation || 'Design Engineer',
         tasksAssigned: 0,
         tasksCompleted: 0,
         tasksPending: 0,
@@ -68,12 +55,13 @@ export const getEngineerPerformance = async (req, res, next) => {
     // Process sub-stages
     stages.forEach((stage) => {
       const uId = stage.assignedToUserId;
-      if (!uId) return;
+      const uName = String(stage.assignedToUserName || '').trim();
+      if (!uId || !uName) return;
 
       if (!engineerMap.has(uId)) {
         engineerMap.set(uId, {
           engineerId: uId,
-          engineerName: stage.assignedToUserName || stage.assignedToUserEmail || 'Engineer',
+          engineerName: uName,
           engineerEmail: stage.assignedToUserEmail || '',
           role: 'Design Engineer',
           tasksAssigned: 0,

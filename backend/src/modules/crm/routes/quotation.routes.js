@@ -18,7 +18,7 @@ router.use(authenticate, (req, res, next) => {
   if (req.user?.role?.slug === 'super-admin' || req.user?.isSuperAdmin) {
     return next();
   }
-  return authorizeRouteAccess('/crm/deals')(req, res, next);
+  return authorizeRouteAccess('/crm/leads')(req, res, next);
 });
 
 router.get('/', getQuotations);

@@ -84,6 +84,8 @@ import {
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import TablePagination from '../../../components/ui/TablePagination';
+import DesignTeamSubTab from './DesignTeamSubTab';
 
 export type DesignMasterSubTab = 'fg' | 'belongs-to' | 'categories' | 'sub-stages' | 'prefix-policy' | 'settings' | 'team';
 
@@ -138,22 +140,44 @@ export default function DesignMastersTab({
   } | null>(null);
   const [previewFgItem, setPreviewFgItem] = useState<any | null>(null);
 
-  // 1. Fetch Design & Drawing Components from fg_item_masters API
+  // 1. Fetch Design & Drawing Components from fg_item_masters API (Server-Side Pagination, Default 50/page)
   const rmItems: any[] = [];
+  const [fgSearch, setFgSearch] = useState('');
+  const [debouncedFgSearch, setDebouncedFgSearch] = useState('');
+  const [fgPage, setFgPage] = useState(1);
+  const [fgPageSize, setFgPageSize] = useState(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedFgSearch(fgSearch.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [fgSearch]);
+
+  useEffect(() => {
+    setFgPage(1);
+  }, [debouncedFgSearch, fgPageSize]);
+
   const {
     data: fgData,
     isLoading: isFgLoading,
+    isFetching: isFgFetching,
     refetch: refetchFg
-  } = useGetFgItemsQuery(undefined, { skip: currentSubTab !== 'fg' });
+  } = useGetFgItemsQuery(
+    {
+      page: fgPage,
+      limit: fgPageSize,
+      ...(debouncedFgSearch ? { search: debouncedFgSearch } : {})
+    },
+    { skip: currentSubTab !== 'fg' }
+  );
 
   const fgItems = fgData?.items || [];
+  const fgTotalCount = fgData?.total ?? fgItems.length;
   const [createFgItem, { isLoading: isCreatingFg }] = useCreateFgItemMutation();
   const [updateFgItem, { isLoading: isUpdatingFg }] = useUpdateFgItemMutation();
   const [createFgRevision, { isLoading: isCreatingFgRevision }] = useCreateFgRevisionMutation();
   const [deleteFgItem] = useDeleteFgItemMutation();
-
-  // Dedicated FG In-Line Search Bar State
-  const [fgSearch, setFgSearch] = useState('');
 
   // FG Column-Based Excel Filter States
   const [fgExcelFilters, setFgExcelFilters] = useState<{
@@ -661,6 +685,13 @@ export default function DesignMastersTab({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // Defensive frontend page cap: strictly never render more than fgPageSize (default 50) rows per page
+  const paginatedFgItems = useMemo(() => {
+    if (filteredAndSortedFgItems.length <= fgPageSize) return filteredAndSortedFgItems;
+    const start = (fgPage - 1) * fgPageSize;
+    return filteredAndSortedFgItems.slice(start, start + fgPageSize);
+  }, [filteredAndSortedFgItems, fgPage, fgPageSize]);
 
   // Component Export & Template Handlers (single source of truth via designExcelTemplates)
   const handleExportFgExcel = () => {
@@ -1891,9 +1922,9 @@ export default function DesignMastersTab({
           >
             <Boxes size={14} />
             <span>Design &amp; Drawing Components</span>
-            {currentSubTab === 'fg' && fgItems.length > 0 && (
+            {currentSubTab === 'fg' && fgTotalCount > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white text-orange-600 font-bold">
-                {fgItems.length}
+                {fgTotalCount}
               </span>
             )}
           </Link>
@@ -2096,7 +2127,20 @@ export default function DesignMastersTab({
           </div>
 
           {/* FG Items Table with Column-Based Excel Filters */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs">
+            <TablePagination
+              position="top"
+              page={fgPage}
+              pageSize={fgPageSize}
+              total={fgTotalCount}
+              onPageChange={setFgPage}
+              onPageSizeChange={(nextSize) => {
+                setFgPageSize(nextSize);
+                setFgPage(1);
+              }}
+              isFetching={isFgFetching}
+              itemLabel="components"
+            />
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
@@ -2267,14 +2311,21 @@ export default function DesignMastersTab({
                       </td>
                     </tr>
                   ) : (
-                    filteredAndSortedFgItems.map((item: any, idx: number) => {
+                    paginatedFgItems.map((item: any, idx: number) => {
                       const bomCount = Array.isArray(item.bomItems) ? item.bomItems.length : 0;
                       const isAssembly = item.classification === 'ASSEMBLY';
                       const isSubAssembly = item.classification === 'SUB_ASSEMBLY';
 
                       return (
-                        <tr key={item.id || idx} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="py-3 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
+                        <tr
+                          key={item.id || idx}
+                          onDoubleClick={() => handleOpenPreviewFg(item)}
+                          title="Double-click row to preview details, BOM & audit trail"
+                          className="hover:bg-slate-50/70 transition-colors cursor-pointer"
+                        >
+                          <td className="py-3 px-4 text-center font-mono text-slate-400">
+                            {(fgPage - 1) * fgPageSize + idx + 1}
+                          </td>
 
                           {/* Classification Badge */}
                           <td className="py-3 px-4">
@@ -2427,7 +2478,10 @@ export default function DesignMastersTab({
                           </td>
 
                           {/* Actions */}
-                          <td className="py-3 px-4 text-center">
+                          <td
+                            className="py-3 px-4 text-center"
+                            onDoubleClick={(e) => e.stopPropagation()}
+                          >
                             <div className="inline-flex items-center gap-1">
                               {/* Preview Eye */}
                               <button
@@ -2480,6 +2534,18 @@ export default function DesignMastersTab({
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              page={fgPage}
+              pageSize={fgPageSize}
+              total={fgTotalCount}
+              onPageChange={setFgPage}
+              onPageSizeChange={(nextSize) => {
+                setFgPageSize(nextSize);
+                setFgPage(1);
+              }}
+              isFetching={isFgFetching}
+              itemLabel="components"
+            />
           </div>
         </div>
       )}
@@ -2655,7 +2721,10 @@ export default function DesignMastersTab({
                           </td>
 
                           {/* Actions */}
-                          <td className="py-3 px-4 text-center">
+                          <td
+                            className="py-3 px-4 text-center"
+                            onDoubleClick={(e) => e.stopPropagation()}
+                          >
                             <div className="inline-flex items-center gap-1">
                               {/* Preview Eye */}
                               <button
@@ -2875,7 +2944,10 @@ export default function DesignMastersTab({
                           </td>
 
                           {/* Actions */}
-                          <td className="py-3 px-4 text-center">
+                          <td
+                            className="py-3 px-4 text-center"
+                            onDoubleClick={(e) => e.stopPropagation()}
+                          >
                             <div className="inline-flex items-center gap-1">
                               {/* Preview */}
                               <button
@@ -2932,190 +3004,8 @@ export default function DesignMastersTab({
         />
       )}
 
-      {/* SUB-TAB 6: DESIGN TEAM (Work Assignment Roster) */}
-      {currentSubTab === 'team' && (
-        <div className="space-y-4">
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-                <Users size={16} className="text-orange-500" />
-                <span>Design Engineering Team</span>
-              </h3>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200 text-xs">
-                <span className="text-[10px] font-bold uppercase text-orange-800 mr-1.5">In Design Team:</span>
-                <span className="font-mono font-extrabold text-orange-900">{teamMetrics.activeTeamCount}</span>
-              </div>
-              <div className="px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs">
-                <span className="text-[10px] font-bold uppercase text-slate-700 mr-1.5">Design Access Users:</span>
-                <span className="font-mono font-extrabold text-slate-900">{teamMetrics.total}</span>
-              </div>
-              <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
-                <span className="text-[10px] font-bold uppercase text-emerald-800 mr-1.5">Online Now:</span>
-                <span className="font-mono font-extrabold text-emerald-900">{teamMetrics.online}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
-                  <tr>
-                    <th className="py-3 px-4 w-12 text-center">#</th>
-                    <th className="py-3 px-4">Engineer / User</th>
-                    <th className="py-3 px-4">Role &amp; Designation</th>
-                    <th className="py-3 px-4">Department</th>
-                    <th className="py-3 px-4">Contact Email &amp; Phone</th>
-                    <th className="py-3 px-4">Plant Works</th>
-                    <th className="py-3 px-4 text-center">Online</th>
-                    <th className="py-3 px-4 text-center">Team Status</th>
-                    <th className="py-3 px-4 text-center">Work Assignment Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {isTeamLoading ? (
-                    <tr>
-                      <td colSpan={9} className="py-8 text-center text-slate-400">
-                        Loading Design Team...
-                      </td>
-                    </tr>
-                  ) : filteredTeam.length === 0 ? (
-                    <tr>
-                      <td colSpan={9} className="py-12 text-center">
-                        <div className="flex flex-col items-center justify-center text-slate-400 space-y-2">
-                          <Users size={32} className="text-slate-300" />
-                          <span className="text-xs font-semibold text-slate-600">No Design Team members found</span>
-                          <span className="text-[11px] text-slate-400">
-                            {searchTerm ? 'Try adjusting your search filter' : 'No users currently assigned to Design.'}
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredTeam.map((member: any, idx: number) => {
-                      const initials = `${(member.firstName || member.name || 'D')[0]}${(member.lastName || '')[0] || ''
-                        }`.toUpperCase();
-
-                      const isToggling = togglingUserId === member.id;
-
-                      return (
-                        <tr key={member.id || idx} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="py-3.5 px-4 text-center font-mono text-slate-400">{idx + 1}</td>
-
-                          <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-3">
-                              <div className="relative w-9 h-9 rounded-xl bg-orange-100 border border-orange-200 flex items-center justify-center font-bold text-orange-700 text-xs shrink-0">
-                                {initials}
-                                {member.isOnline && (
-                                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white ring-1 ring-emerald-300" />
-                                )}
-                              </div>
-                              <div>
-                                <div className="font-extrabold text-slate-900">{member.name}</div>
-                                <div className="text-[11px] font-mono text-slate-500">{member.email}</div>
-                              </div>
-                            </div>
-                          </td>
-
-                          <td className="py-3.5 px-4">
-                            <div className="font-bold text-slate-800">{member.roleName}</div>
-                            <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                              {member.accessBadge || 'Design Access'}
-                            </span>
-                          </td>
-
-                          <td className="py-3.5 px-4">
-                            <div className="font-medium text-slate-700">
-                              {member.departmentLabel || member.department}
-                            </div>
-                          </td>
-
-                          <td className="py-3.5 px-4">
-                            <div className="space-y-0.5">
-                              <div className="flex items-center gap-1.5 text-slate-600 font-mono text-[11px]">
-                                <Mail size={12} className="text-slate-400" />
-                                <span>{member.email}</span>
-                              </div>
-                              {member.phone && (
-                                <div className="flex items-center gap-1.5 text-slate-600 font-mono text-[11px]">
-                                  <Phone size={12} className="text-slate-400" />
-                                  <span>{member.phone}</span>
-                                </div>
-                              )}
-                            </div>
-                          </td>
-
-                          <td className="py-3.5 px-4 text-slate-600 text-[11px]">
-                            <div className="flex items-center gap-1">
-                              <MapPin size={12} className="text-slate-400 shrink-0" />
-                              <span className="truncate max-w-[160px]">{member.plantLocation}</span>
-                            </div>
-                          </td>
-
-                          <td className="py-3.5 px-4 text-center">
-                            {member.isOnline ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                <span>Online</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                                <Clock size={11} className="text-slate-400" />
-                                <span>Offline</span>
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="py-3.5 px-4 text-center">
-                            {member.isInTeam ? (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shadow-xs">
-                                <CheckCircle2 size={12} className="text-emerald-600" />
-                                <span>In Team</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
-                                <XCircle size={12} className="text-slate-400" />
-                                <span>Not in Team</span>
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="py-3.5 px-4 text-center">
-                            {member.isInTeam ? (
-                              <button
-                                type="button"
-                                disabled={isToggling}
-                                onClick={() => handleToggleMembership(member)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
-                              >
-                                <UserMinus size={13} />
-                                <span>{isToggling ? 'Updating...' : 'Remove from Team'}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isToggling}
-                                onClick={() => handleToggleMembership(member)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white transition-all shadow-xs shadow-orange-500/20 active:scale-95 disabled:opacity-50 cursor-pointer"
-                              >
-                                <UserPlus size={13} />
-                                <span>{isToggling ? 'Updating...' : 'Add to Team'}</span>
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* SUB-TAB 6: DESIGN TEAM (Standalone Design Team Master matching Production Masters) */}
+      {currentSubTab === 'team' && <DesignTeamSubTab />}
 
 
       {/* ADD / EDIT / REVISION COMPONENT MODAL */}

@@ -5,7 +5,7 @@ import { authorizeRouteAccess } from '../../../middleware/rbac.middleware.js';
 
 const router = Router();
 
-router.use(authenticate, authorizeRouteAccess('/design/eco'));
+router.use(authenticate, authorizeRouteAccess('/design'));
 
 router.get('/', getEcos);
 router.post('/', createEco);

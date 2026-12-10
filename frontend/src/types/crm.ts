@@ -135,26 +135,29 @@ export interface CustomerPoItem {
 }
 
 export interface OrderAcceptanceTerms {
-  priceBasis: string;
-  tax: string;
-  delivery: string;
-  paymentTerms: string;
-  installationAndCommissioning: string;
-  freight: string;
-  packaging: string;
-  insurance: string;
-  validity: string;
-  warranty: string;
-  modeOfPayment: string;
+  customText?: string;
+  subject?: string;
+  priceBasis?: string;
+  tax?: string;
+  delivery?: string;
+  paymentTerms?: string;
+  installationAndCommissioning?: string;
+  freight?: string;
+  packaging?: string;
+  insurance?: string;
+  validity?: string;
+  warranty?: string;
+  modeOfPayment?: string;
 }
 
 export interface OrderAcceptanceBankDetails {
-  accountName: string;
-  bankName: string;
-  branch: string;
-  accountNo: string;
-  ifscCode: string;
-  gstNo: string;
+  customText?: string;
+  accountName?: string;
+  bankName?: string;
+  branch?: string;
+  accountNo?: string;
+  ifscCode?: string;
+  gstNo?: string;
 }
 
 export interface OrderAcceptanceSignatory {

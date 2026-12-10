@@ -5,7 +5,7 @@ import { authorizeRouteAccess } from '../../../middleware/rbac.middleware.js';
 
 const router = Router();
 
-router.use(authenticate, authorizeRouteAccess('/incoming-quality/gate-entry'));
+router.use(authenticate, authorizeRouteAccess('/incoming-quality'));
 
 router.get('/', getGateEntries);
 router.post('/', createGateEntry);

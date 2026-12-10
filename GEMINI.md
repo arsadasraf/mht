@@ -21,6 +21,11 @@
 > * **Light-Surface Close Button:** Subtle light hover close button (`text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors`).
 > * **Zero Dark Mode Headers:** Strictly NO dark/black headers (`bg-slate-900` or `bg-black` are strictly prohibited) across all modals, drawers, and form cards in the application.
 > 
+> **Mandatory Compulsory / Required Field Red Asterisk & Visual Highlight Standard (Every Form Across the ERP):**
+> Across the ENTIRE application, EVERY form, modal, and drawer MUST clearly mark and highlight all compulsory (required) fields:
+> * **Red Asterisk (`*`):** Every required field label MUST include `<span className="text-red-500 font-bold ml-0.5">*</span>`. Optional fields must NOT show an asterisk.
+> * **Visual Highlight:** Empty compulsory inputs/selects MUST display a clear required highlight (`border-l-2 border-l-red-400` when empty, transitioning cleanly once filled, and crimson `border-red-400 bg-red-50/50` on validation failure) along with a compact `* Required fields` legend.
+> 
 > **Strictly Zero Default Text-Based Information & Zero Dummy Data Everywhere:**
 > Across the entire application, eliminate all default narrative explanatory prose, filler sub-headings, and subtitles under titles:
 > * **Zero Header Subtitles:** Page and modal headers contain ONLY the title and icon. Strictly NO explanatory subtext (e.g. no *"Creates the unique PRJ-XXXX / WO-XXXX master lifecycle reference spine"*).

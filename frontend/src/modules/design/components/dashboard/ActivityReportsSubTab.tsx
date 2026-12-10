@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Layers,
   Search,
@@ -16,7 +16,8 @@ import {
   Users,
   FolderGit2,
   PackageCheck,
-  Check
+  Check,
+  BarChart3
 } from 'lucide-react';
 import DesignDashboardHeader from './DesignDashboardHeader';
 import { useGetProjectsQuery } from '../../../project-setup/api/projectApi';
@@ -24,6 +25,7 @@ import { useGetDesignTeamUsersQuery } from '../../api/designApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../../components/ui/ExcelColumnFilter';
 import SearchableSelect, { SearchableSelectOption } from '../../../../components/ui/SearchableSelect';
 import WorkOrderBomBadge from '../../../../components/ui/WorkOrderBomBadge';
+import TablePagination from '../../../../components/ui/TablePagination';
 
 interface SubStageActivityItem {
   id: string;
@@ -68,8 +70,15 @@ export default function ActivityReportsSubTab() {
 
   const projects = useMemo(() => projectData?.projects || [], [projectData]);
   const teamUsers = useMemo(() => teamData?.users || [], [teamData]);
+  const [showSummary, setShowSummary] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
-  // Extract all sub-stages across all active projects
+  useEffect(() => {
+    setPage(1);
+  }, [searchTerm, statusFilter, engineerFilter, columnFilters, pageSize]);
+
+  // Extract all Design sub-stages across all active projects
   const allSubStages = useMemo<SubStageActivityItem[]>(() => {
     const list: SubStageActivityItem[] = [];
     const now = new Date();
@@ -79,7 +88,11 @@ export default function ActivityReportsSubTab() {
       milestones.forEach((m: any) => {
         const subStages = Array.isArray(m.subStages) ? m.subStages : [];
         subStages.forEach((sub: any) => {
-          const targetDateObj = sub.targetDate ? new Date(sub.targetDate) : null;
+          const deptMod = String(sub.departmentModule || m.departmentModule || 'design').toLowerCase();
+          if (deptMod !== 'design') return;
+
+          const rawTargetDate = sub.targetEndDate || sub.targetDate || null;
+          const targetDateObj = rawTargetDate ? new Date(rawTargetDate) : null;
           const status = String(sub.status || 'NOT_STARTED').toUpperCase();
           const isOverdue = Boolean(targetDateObj && targetDateObj < now && status !== 'COMPLETED');
           const daysLeft = targetDateObj
@@ -90,16 +103,27 @@ export default function ActivityReportsSubTab() {
             ? sub.remarks.map((r: any) => (typeof r === 'string' ? r : r.text)).join('; ')
             : sub.remarks || sub.notes || '';
 
+          const resolvedName =
+            String(
+              sub.assignedToUserName ||
+                sub.assignedToName ||
+                m.assignedToUserName ||
+                proj.leadDesignEngineerName ||
+                ''
+            ).trim() || 'Unassigned';
+
           list.push({
             id: sub.id || `${proj.projectId}-${sub.title}`,
-            subStageCode: sub.stageCode || sub.code || 'SUB-STG',
+            subStageCode: sub.subStageCode || sub.stageCode || sub.code || 'SUB-STG',
             title: sub.title || 'Design Activity',
             status,
-            progressPercent: Number(sub.progressPercent) || (status === 'COMPLETED' ? 100 : 0),
-            assignedToUserId: sub.assignedToUserId || null,
-            assignedToName: sub.assignedToName || 'Unassigned',
-            assignedToEmail: sub.assignedToEmail || '',
-            targetDate: sub.targetDate || null,
+            progressPercent:
+              Number(sub.completionPercent ?? sub.progressPercent) ||
+              (status === 'COMPLETED' ? 100 : 0),
+            assignedToUserId: sub.assignedToUserId || m.assignedToUserId || proj.leadDesignEngineerId || null,
+            assignedToName: resolvedName,
+            assignedToEmail: sub.assignedToUserEmail || sub.assignedToEmail || m.assignedToUserEmail || '',
+            targetDate: rawTargetDate,
             actualCompletionDate: sub.actualCompletionDate || null,
             isOverdue,
             daysLeft,
@@ -311,7 +335,8 @@ export default function ActivityReportsSubTab() {
         onProjectChange={(pid) => setSelectedProjectId(pid)}
       />
 
-      {/* Aggregate Activity KPI Metric Strip */}
+      {/* Aggregate Activity KPI Metric Strip (Hidden by Default) */}
+      {showSummary && (
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
           <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Total Sub-Stages</div>
@@ -354,6 +379,7 @@ export default function ActivityReportsSubTab() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Dedicated Toolbar (AGENTS.md Universal Table Architecture) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -379,6 +405,19 @@ export default function ActivityReportsSubTab() {
 
         {/* Center / Right Filters & Reset */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSummary((prev) => !prev)}
+            className={`px-3 py-2 rounded-xl border text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              showSummary
+                ? 'bg-orange-50 border-orange-200 text-orange-700'
+                : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600'
+            }`}
+          >
+            <BarChart3 size={13} />
+            <span>{showSummary ? 'Hide Summary' : 'Summary'}</span>
+          </button>
+
           {/* Status Filter */}
           <SearchableSelect
             label="Status"
@@ -418,7 +457,7 @@ export default function ActivityReportsSubTab() {
       </div>
 
       {/* Sub-Stages Activity Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs">
         {isLoading ? (
           <div className="py-20 text-center text-slate-400 text-xs">
             Loading design activity sub-stages...
@@ -432,6 +471,19 @@ export default function ActivityReportsSubTab() {
             </div>
           </div>
         ) : (
+          <>
+          <TablePagination
+            position="top"
+            page={page}
+            pageSize={pageSize}
+            total={filteredSubStages.length}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            itemLabel="activities"
+          />
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-[11px]">
@@ -498,14 +550,18 @@ export default function ActivityReportsSubTab() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredSubStages.map((sub, idx) => {
+                {filteredSubStages
+                  .slice((page - 1) * pageSize, page * pageSize)
+                  .map((sub, idx) => {
                   const isDone = sub.status === 'COMPLETED';
                   const inProg = sub.status === 'IN_PROGRESS';
                   const isRev = sub.status === 'REVIEW' || sub.status === 'UNDER_REVIEW';
 
                   return (
                     <tr key={sub.id || idx} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-400">#{idx + 1}</td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-slate-400">
+                        #{(page - 1) * pageSize + idx + 1}
+                      </td>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <button
@@ -620,6 +676,19 @@ export default function ActivityReportsSubTab() {
               </tbody>
             </table>
           </div>
+          <TablePagination
+            position="bottom"
+            page={page}
+            pageSize={pageSize}
+            total={filteredSubStages.length}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            itemLabel="activities"
+          />
+          </>
         )}
       </div>
 

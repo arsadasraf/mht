@@ -59,7 +59,61 @@ export const projectApi = apiSlice.injectEndpoints({
       },
       invalidatesTags: ['Project', 'Milestone']
     }),
-    updateProject: builder.mutation<{ success: boolean; message: string; project: any }, { id: string; [key: string]: any }>({
+    approveProjectRevision: builder.mutation<
+      { success: boolean; message: string; project: any },
+      { id: string; approvalRemark?: string }
+    >({
+      query: ({ id, approvalRemark }) => ({
+        url: `/project-setup/projects/${id}/approve-revision`,
+        method: 'PATCH',
+        body: approvalRemark ? { approvalRemark } : {}
+      }),
+      invalidatesTags: ['Project', 'Milestone']
+    }),
+    rejectProjectRevision: builder.mutation<
+      { success: boolean; message: string; project: any },
+      { id: string; approvalRemark?: string }
+    >({
+      query: ({ id, approvalRemark }) => ({
+        url: `/project-setup/projects/${id}/reject-revision`,
+        method: 'PATCH',
+        body: approvalRemark ? { approvalRemark } : {}
+      }),
+      invalidatesTags: ['Project', 'Milestone']
+    }),
+    acknowledgeProjectRevision: builder.mutation<
+      { success: boolean; message: string; project: any },
+      { id: string; moduleKey: string; revisionCode?: string; comment?: string }
+    >({
+      query: ({ id, moduleKey, revisionCode, comment }) => ({
+        url: `/project-setup/projects/${id}/acknowledge-revision`,
+        method: 'PATCH',
+        body: { moduleKey, revisionCode, comment }
+      }),
+      invalidatesTags: ['Project', 'Milestone']
+    }),
+    addProjectAfterSalesReport: builder.mutation<
+      { success: boolean; message: string; report: any; project: any },
+      { id: string; reportType: string; title?: string; fileName: string; key?: string; url?: string; permanentUrl?: string }
+    >({
+      query: ({ id, ...body }) => ({
+        url: `/project-setup/projects/${id}/after-sales-reports`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['Project']
+    }),
+    deleteProjectAfterSalesReport: builder.mutation<
+      { success: boolean; message: string; project: any },
+      { id: string; reportId: string }
+    >({
+      query: ({ id, reportId }) => ({
+        url: `/project-setup/projects/${id}/after-sales-reports/${reportId}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: ['Project']
+    }),
+    updateProject: builder.mutation<{ success: boolean; message: string; project: any; revisionPending?: boolean; revisionApproved?: boolean }, { id: string; [key: string]: any }>({
       query: ({ id, ...body }) => ({
         url: `/project-setup/projects/${id}`,
         method: 'PUT',
@@ -223,6 +277,11 @@ export const {
   useGetProjectByIdQuery,
   useCreateProjectMutation,
   useApproveProjectMutation,
+  useApproveProjectRevisionMutation,
+  useRejectProjectRevisionMutation,
+  useAcknowledgeProjectRevisionMutation,
+  useAddProjectAfterSalesReportMutation,
+  useDeleteProjectAfterSalesReportMutation,
   useUpdateProjectMutation,
   useDeleteProjectMutation,
   useGetMilestonesQuery,

@@ -100,7 +100,10 @@ export const crmApi = apiSlice.injectEndpoints({
     }),
 
     // Quotations & Deals
-    getQuotations: builder.query<{ success: boolean; quotations: Quotation[] }, Record<string, unknown> | void>({
+    getQuotations: builder.query<
+      { success: boolean; quotations: Quotation[]; total?: number; page?: number },
+      Record<string, unknown> | void
+    >({
       query: (params) => ({
         url: '/crm/deals',
         params: params || undefined
@@ -293,7 +296,19 @@ export const crmApi = apiSlice.injectEndpoints({
 
     generateOrderAcceptance: builder.mutation<
       { success: boolean; message: string; customerPo: CustomerPo },
-      { id: string; deliveryCommitmentDate: string; orderAcceptanceDate?: string; orderAcceptanceNumber?: string; notes?: string }
+      {
+        id: string;
+        deliveryCommitmentDate: string;
+        orderAcceptanceDate?: string;
+        orderAcceptanceNumber?: string;
+        notes?: string;
+        subject?: string;
+        billingAddress?: string;
+        shippingAddress?: string;
+        termsAndConditions?: Record<string, any>;
+        bankDetails?: Record<string, any>;
+        signatory?: Record<string, any>;
+      }
     >({
       query: ({ id, ...body }) => ({
         url: `/crm/customer-pos/${id}/generate-oa`,
@@ -472,7 +487,10 @@ export const crmApi = apiSlice.injectEndpoints({
     }),
 
     // Category Management
-    addCategory: builder.mutation<{ success: boolean; categories: any[] }, { name: string; description?: string }>({
+    addCategory: builder.mutation<
+      { success: boolean; categories: any[] },
+      { code?: string; name: string; description?: string; isActive?: boolean }
+    >({
       query: (body) => ({
         url: '/crm/masters/categories',
         method: 'POST',
@@ -481,7 +499,10 @@ export const crmApi = apiSlice.injectEndpoints({
       invalidatesTags: ['CrmMaster']
     }),
 
-    updateCategory: builder.mutation<{ success: boolean; categories: any[] }, { id: string; name?: string; description?: string }>({
+    updateCategory: builder.mutation<
+      { success: boolean; categories: any[] },
+      { id: string; code?: string; name?: string; description?: string; isActive?: boolean }
+    >({
       query: ({ id, ...body }) => ({
         url: `/crm/masters/categories/${id}`,
         method: 'PUT',

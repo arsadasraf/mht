@@ -2,6 +2,7 @@ import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { ensureCrmMasterConfig, DEFAULT_CRM_PREFIX_LOCK_POLICY } from './crmMaster.controller.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { generateLeadsExportWorkbook } from '../utils/leadExcel.service.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -547,16 +548,33 @@ export const updateLead = async (req, res, next) => {
     const body = req.body;
     const actorName = getActorName(req.user);
 
+    const sanitizeAttachments = (arr) =>
+      Array.isArray(arr)
+        ? arr
+            .filter((f) => f && f.url)
+            .map((f) => ({
+              url: String(f.url).trim(),
+              name: String(f.name || 'Attachment').trim()
+            }))
+        : [];
+
     const normalizedProducts = Array.isArray(body.products)
       ? body.products
           .map((p) => ({
+            categoryId: String(p?.categoryId || '').trim(),
+            categoryCode: String(p?.categoryCode || '').trim(),
+            categoryName: String(p?.categoryName || '').trim(),
             modelCode: String(p?.modelCode || p?.modelName || '').trim(),
             modelName: String(p?.modelName || p?.modelCode || '').trim(),
             quantity: Math.max(1, Number(p?.quantity) || 1),
             unitPrice: Math.max(0, Number(p?.unitPrice) || 0),
             currency: String(p?.currency || 'INR').trim(),
             specifications: String(p?.specifications || '').trim(),
-            customToolingNotes: String(p?.customToolingNotes || '').trim()
+            remark: String(p?.remark || '').trim(),
+            customToolingNotes: String(p?.customToolingNotes || '').trim(),
+            photos: sanitizeAttachments(p?.photos),
+            pdfs: sanitizeAttachments(p?.pdfs),
+            excels: sanitizeAttachments(p?.excels)
           }))
           .filter((p) => p.modelName || p.modelCode || p.specifications)
       : existing.products;
@@ -1100,6 +1118,65 @@ export const deleteLead = async (req, res, next) => {
       success: true,
       message: `Enquiry "${existing.leadNumber}" removed.`
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/crm/leads/export-excel
+ * Generates a Branded 3-Sheet Excel (.xlsx) workbook for the currently filtered Leads & Enquiries:
+ *   Sheet 1: Leads Summary (All Basic Fields)
+ *   Sheet 2: Requirement Details (Line-by-Line Specs, Remarks & Attachment Links)
+ *   Sheet 3: Follow-Up & Stage History
+ */
+export const exportLeadsExcel = async (req, res, next) => {
+  try {
+    const rawIds = Array.isArray(req.body?.leadIds) ? req.body.leadIds : [];
+    const validIds = rawIds
+      .map((id) => String(id || '').trim())
+      .filter((id) => UUID_REGEX.test(id));
+
+    const where = validIds.length > 0 ? { id: { in: validIds } } : {};
+
+    const [rawLeads, crmConfig] = await Promise.all([
+      prisma.lead.findMany({
+        where,
+        include: {
+          ...leadInclude,
+          quotations: {
+            select: { id: true, quoteNumber: true, revisionNumber: true, status: true },
+            orderBy: { createdAt: 'desc' }
+          }
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      ensureCrmMasterConfig(req.user)
+    ]);
+
+    // Preserve the exact table sort order if leadIds were provided
+    let orderedLeads = rawLeads;
+    if (validIds.length > 0) {
+      const orderIndex = new Map(validIds.map((id, i) => [id, i]));
+      orderedLeads = [...rawLeads].sort(
+        (a, b) => (orderIndex.get(a.id) ?? 999999) - (orderIndex.get(b.id) ?? 999999)
+      );
+    }
+
+    const companyInfo =
+      crmConfig && typeof crmConfig.companyBillingInfo === 'object' && crmConfig.companyBillingInfo !== null
+        ? crmConfig.companyBillingInfo
+        : {};
+
+    const buffer = await generateLeadsExportWorkbook({
+      leads: orderedLeads,
+      companyInfo
+    });
+
+    const dateStamp = new Date().toISOString().split('T')[0];
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="MHT_Leads_Enquiries_${dateStamp}.xlsx"`);
+    return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);
   }

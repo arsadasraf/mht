@@ -44,6 +44,7 @@ import CustomerBulkImportModal from './CustomerBulkImportModal';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import ExcelColumnFilter from '../../../components/ui/ExcelColumnFilter';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import TablePagination from '../../../components/ui/TablePagination';
 import { computeNextCustomerCode, normalizeCustomerPrefix } from '../../../utils/customerDisplay';
 
 export const INDIAN_STATES = [
@@ -56,7 +57,34 @@ export const INDIAN_STATES = [
 ];
 
 export default function CustomerMasterSubTab() {
-  const { data, isLoading, refetch } = useGetCustomersQuery();
+  // Server-Side Pagination & Debounced Global Search (Default 50 rows/page)
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [customerPage, setCustomerPage] = useState(1);
+  const [customerPageSize, setCustomerPageSize] = useState(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(globalSearch.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [globalSearch]);
+
+  useEffect(() => {
+    setCustomerPage(1);
+  }, [debouncedSearch, customerPageSize]);
+
+  const {
+    data,
+    isLoading,
+    isFetching: isFetchingCustomers,
+    refetch
+  } = useGetCustomersQuery({
+    page: customerPage,
+    limit: customerPageSize,
+    search: debouncedSearch || undefined
+  });
+  const totalCustomersCount = data?.total ?? 0;
   const { data: crmMastersData } = useGetCrmMastersQuery();
   const { data: crmGovData } = useGetModuleGovernanceQuery('crm');
   const [createCustomer, { isLoading: isCreating }] = useCreateCustomerMutation();
@@ -94,9 +122,6 @@ export default function CustomerMasterSubTab() {
     setToastType(type);
     setTimeout(() => setToastMessage(''), 4500);
   };
-
-  // Excel-Style Per-Column Filters & Global Search
-  const [globalSearch, setGlobalSearch] = useState('');
 
   // Excel Actions Dropdown & Bulk Import Modal State
   const [isExcelMenuOpen, setIsExcelMenuOpen] = useState(false);
@@ -1155,39 +1180,39 @@ export default function CustomerMasterSubTab() {
           </table>
         </div>
 
-        {/* Footer Summary Bar */}
-        <div className="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600">
-          <div className="flex items-center gap-2">
-            <span>
-              Total Directory: <strong className="text-slate-900">{customers.length}</strong>
-            </span>
-            <span>•</span>
-            <span>
-              Filtered: <strong className="text-orange-600">{filteredCustomers.length}</strong>
-            </span>
-          </div>
-
-          <div className="text-[11px] text-slate-500 font-mono">
-            Machine House Technologies • Customer Master Directory
-          </div>
-        </div>
+        {/* Server-Side Pagination Footer */}
+        <TablePagination
+          page={customerPage}
+          pageSize={customerPageSize}
+          total={totalCustomersCount}
+          onPageChange={setCustomerPage}
+          onPageSizeChange={(nextSize) => {
+            setCustomerPageSize(nextSize);
+            setCustomerPage(1);
+          }}
+          isFetching={isFetchingCustomers}
+          itemLabel="customers"
+        />
       </div>
 
       {/* ========================================================================= */}
-      {/* ADD / EDIT CUSTOMER MODAL (STANDARDIZED DESKTOP WIDTH: max-w-6xl xl:max-w-7xl) */}
+      {/* ADD / EDIT CUSTOMER MODAL (WIDE EXPANSIVE MASTER FORM)                    */}
       {/* ========================================================================= */}
       {isFormModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-6xl xl:max-w-7xl my-6 max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
-              <div className="flex items-center gap-2.5">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-[96vw] xl:max-w-[1520px] 2xl:max-w-[1680px] my-auto max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Crisp White Header with Amber Top Accent Stripe */}
+            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between gap-3 shrink-0 shadow-xs">
+              <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
                   <Building2 className="w-5 h-5" />
                 </div>
                 <h3 className="text-slate-900 text-base font-extrabold tracking-tight">
                   {editingCustomerId ? 'Edit Customer Dossier' : 'Register New Enterprise Customer'}
                 </h3>
+                <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-50 text-red-600 border border-red-200">
+                  * Required fields
+                </span>
               </div>
 
               <button
@@ -1199,795 +1224,826 @@ export default function CustomerMasterSubTab() {
               </button>
             </div>
 
-            {/* Modal Form Body - Single Continuous Form */}
-            <form onSubmit={handleSubmitForm} className="p-6 max-h-[75vh] overflow-y-auto space-y-6">
-              {/* 1. Basic Company Identification */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
-                <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
-                  <Building2 className="w-4 h-4 text-orange-500" />
-                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Company Information
-                  </h4>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Customer Code <span className="text-slate-400 font-normal">(Prefix: {masterCustomerPrefix})</span>
-                    </label>
-                    <input
-                      type="text"
-                      placeholder={nextSuggestedCustomerCode}
-                      value={formData.customerCode}
-                      onChange={(e) => {
-                        setIsCodeManuallyEdited(true);
-                        setFormData(p => ({ ...p, customerCode: e.target.value.toUpperCase() }));
-                      }}
-                      className={`w-full px-3 py-2 border rounded-xl text-xs font-mono font-semibold uppercase focus:ring-1 focus:outline-hidden ${isDuplicateCustomerCode
-                          ? 'border-red-400 bg-red-50/60 text-red-700 focus:ring-red-500'
-                          : 'bg-white border-slate-300 text-slate-900 focus:ring-orange-500'
-                        }`}
-                    />
-                    {isDuplicateCustomerCode && (
-                      <p className="mt-1 text-[11px] font-semibold text-red-600">
-                        This customer code is already in use. Please enter a unique code.
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Company Legal Name <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Company name"
-                      required
-                      value={formData.companyName}
-                      onChange={(e) => setFormData(p => ({ ...p, companyName: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Brief About Customer Business
-                    </label>
-                    <textarea
-                      rows={2}
-                      placeholder="Brief about customer business"
-                      value={formData.briefAboutCustomerBusiness}
-                      onChange={(e) => setFormData(p => ({ ...p, briefAboutCustomerBusiness: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Any Other Information
-                    </label>
-                    <textarea
-                      rows={2}
-                      placeholder="Any other information"
-                      value={formData.anyOtherInformation}
-                      onChange={(e) => setFormData(p => ({ ...p, anyOtherInformation: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 2. Complete Address Details (Billing & Shipping) */}
-              <div className="space-y-4">
-                {/* Billing Address */}
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
-                  <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
-                    <MapPin className="w-4 h-4 text-orange-500" />
-                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                      Official Billing / Registered Office Address
+            {/* Modal Form Container with Scrollable Canvas & Sticky Footer */}
+            <form onSubmit={handleSubmitForm} className="flex-1 flex flex-col min-h-0">
+              <div className="flex-1 overflow-y-auto bg-slate-50/70 p-5 sm:p-6 space-y-5">
+                {/* 1. Company Information */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                  <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+                    <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                      <Building2 className="w-4 h-4" />
+                    </div>
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      Company Information
                     </h4>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Address Line 1 (Plot, Building, Street) <span className="text-red-500">*</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Customer Code <span className="text-slate-400 font-normal">(Prefix: {masterCustomerPrefix})</span>
                       </label>
                       <input
                         type="text"
-                        placeholder="e.g. Plot No. 24, Phase 2, Peenya Industrial Area"
+                        placeholder={nextSuggestedCustomerCode}
+                        value={formData.customerCode}
+                        onChange={(e) => {
+                          setIsCodeManuallyEdited(true);
+                          setFormData(p => ({ ...p, customerCode: e.target.value.toUpperCase() }));
+                        }}
+                        className={`w-full px-3.5 py-2.5 border rounded-xl text-xs font-mono font-bold uppercase focus:outline-hidden focus:ring-2 transition-all ${
+                          isDuplicateCustomerCode
+                            ? 'border-red-400 bg-red-50/60 text-red-700 focus:border-red-500 focus:ring-red-500/20'
+                            : 'bg-white border-slate-200 text-slate-900 focus:border-orange-500 focus:ring-orange-500/15'
+                        }`}
+                      />
+                      {isDuplicateCustomerCode && (
+                        <p className="mt-1 text-[11px] font-semibold text-red-600">
+                          This customer code is already in use. Please enter a unique code.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-8">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Company Legal Name<span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Company legal name"
                         required
-                        value={formData.billingAddress.addressLine1}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          billingAddress: { ...p.billingAddress, addressLine1: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
+                        value={formData.companyName}
+                        onChange={(e) => setFormData(p => ({ ...p, companyName: e.target.value }))}
+                        className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                          !formData.companyName.trim() ? 'border-l-2 border-l-red-400' : ''
+                        }`}
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Address Line 2 (Area / Landmark)
+                    <div className="sm:col-span-6">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Brief About Customer Business
                       </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Near 4th Cross, Opp Substation"
-                        value={formData.billingAddress.addressLine2}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          billingAddress: { ...p.billingAddress, addressLine2: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
+                      <textarea
+                        rows={2}
+                        placeholder="Industry, products, or business overview"
+                        value={formData.briefAboutCustomerBusiness}
+                        onChange={(e) => setFormData(p => ({ ...p, briefAboutCustomerBusiness: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all resize-y"
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        City <span className="text-red-500">*</span>
+                    <div className="sm:col-span-6">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Any Other Information
                       </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Bengaluru"
-                        required
-                        value={formData.billingAddress.city}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          billingAddress: { ...p.billingAddress, city: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        State <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        list="indian-states-list"
-                        placeholder="e.g. Karnataka"
-                        required
-                        value={formData.billingAddress.state}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          billingAddress: { ...p.billingAddress, state: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
-                      />
-                      <datalist id="indian-states-list">
-                        {INDIAN_STATES.map(s => <option key={s} value={s} />)}
-                      </datalist>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        PIN / Postal Code <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 560058"
-                        required
-                        value={formData.billingAddress.pincode}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          billingAddress: { ...p.billingAddress, pincode: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold"
+                      <textarea
+                        rows={2}
+                        placeholder="Additional notes or references"
+                        value={formData.anyOtherInformation}
+                        onChange={(e) => setFormData(p => ({ ...p, anyOtherInformation: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all resize-y"
                       />
                     </div>
                   </div>
                 </div>
 
-                {/* Shipping Address */}
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                    <div className="flex items-center gap-2">
-                      <MapPin className="w-4 h-4 text-emerald-600" />
-                      <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                        Consignee / Plant Delivery Shipping Address
+                {/* 2. Billing & Shipping Addresses (Side-by-Side on Wide Screens) */}
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                  {/* Billing Address */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                    <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+                      <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                        <MapPin className="w-4 h-4" />
+                      </div>
+                      <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                        Billing / Registered Office Address
                       </h4>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleSyncBillingToShipping}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-colors cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy From Billing Address</span>
-                    </button>
-                  </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Address Line 1 (Plot, Building, Street)<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Plot, building, street"
+                          required
+                          value={formData.billingAddress.addressLine1}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            billingAddress: { ...p.billingAddress, addressLine1: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.billingAddress.addressLine1.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
+                        />
+                      </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Consignee Plant / Unit Name
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Plant Unit 3 / Works Receiving Stores"
-                        value={formData.shippingAddress.consigneeName}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          shippingAddress: { ...p.shippingAddress, consigneeName: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Address Line 2 (Area / Landmark)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Area or landmark"
+                          value={formData.billingAddress.addressLine2}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            billingAddress: { ...p.billingAddress, addressLine2: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
 
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Delivery Address Line 1
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Works Gate No. 2, Industrial Area"
-                        value={formData.shippingAddress.addressLine1}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          shippingAddress: { ...p.shippingAddress, addressLine1: e.target.value, sameAsBilling: false }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          City<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="City"
+                          required
+                          value={formData.billingAddress.city}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            billingAddress: { ...p.billingAddress, city: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.billingAddress.city.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Address Line 2 (Landmark / Gate)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Near Inward Stores Bay"
-                        value={formData.shippingAddress.addressLine2}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          shippingAddress: { ...p.shippingAddress, addressLine2: e.target.value, sameAsBilling: false }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          State<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          list="indian-states-list"
+                          placeholder="State"
+                          required
+                          value={formData.billingAddress.state}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            billingAddress: { ...p.billingAddress, state: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.billingAddress.state.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
+                        />
+                        <datalist id="indian-states-list">
+                          {INDIAN_STATES.map(s => <option key={s} value={s} />)}
+                        </datalist>
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Delivery City
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Vadodara"
-                        value={formData.shippingAddress.city}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          shippingAddress: { ...p.shippingAddress, city: e.target.value, sameAsBilling: false }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Delivery State
-                      </label>
-                      <input
-                        type="text"
-                        list="indian-states-list"
-                        placeholder="e.g. Gujarat"
-                        value={formData.shippingAddress.state}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          shippingAddress: { ...p.shippingAddress, state: e.target.value, sameAsBilling: false }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Delivery PIN Code
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 390014"
-                        value={formData.shippingAddress.pincode}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          shippingAddress: { ...p.shippingAddress, pincode: e.target.value, sameAsBilling: false }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold"
-                      />
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          PIN / Postal Code<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="PIN / postal code"
+                          required
+                          value={formData.billingAddress.pincode}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            billingAddress: { ...p.billingAddress, pincode: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.billingAddress.pincode.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
 
-              {/* 3. Contact Details */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-4">
-                <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
-                  <Users className="w-4 h-4 text-orange-500" />
-                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Key Contact Persons
-                  </h4>
-                </div>
+                  {/* Shipping Address */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                          <MapPin className="w-4 h-4" />
+                        </div>
+                        <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                          Consignee / Plant Shipping Address
+                        </h4>
+                      </div>
 
-                {/* Primary Contact */}
-                <div className="p-3.5 rounded-xl border border-orange-200 bg-orange-50/20 space-y-3">
-                  <span className="text-xs font-bold text-slate-800 block">
-                    Primary Key Purchase Contact <span className="text-red-500">*</span>
-                  </span>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Full Name <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Rajesh Sharma"
-                        required
-                        value={formData.primaryContact.name}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          primaryContact: { ...p.primaryContact, name: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-bold"
-                      />
+                      <button
+                        type="button"
+                        onClick={handleSyncBillingToShipping}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-colors cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy From Billing</span>
+                      </button>
                     </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Designation
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Sourcing Head / GM"
-                        value={formData.primaryContact.designation}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          primaryContact: { ...p.primaryContact, designation: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Consignee Plant / Unit Name
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Plant or unit name"
+                          value={formData.shippingAddress.consigneeName}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            shippingAddress: { ...p.shippingAddress, consigneeName: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Department
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Machine Procurement"
-                        value={formData.primaryContact.department}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          primaryContact: { ...p.primaryContact, department: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Delivery Address Line 1
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Delivery street / gate"
+                          value={formData.shippingAddress.addressLine1}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            shippingAddress: { ...p.shippingAddress, addressLine1: e.target.value, sameAsBilling: false }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Mobile Number <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="tel"
-                        placeholder="e.g. +91 98450 12345"
-                        required
-                        value={formData.primaryContact.mobile}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          primaryContact: { ...p.primaryContact, mobile: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Address Line 2 (Landmark / Gate)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Landmark / receiving bay"
+                          value={formData.shippingAddress.addressLine2}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            shippingAddress: { ...p.shippingAddress, addressLine2: e.target.value, sameAsBilling: false }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Office Direct Phone
-                      </label>
-                      <input
-                        type="tel"
-                        placeholder="e.g. +91 80 2839 0000"
-                        value={formData.primaryContact.phone}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          primaryContact: { ...p.primaryContact, phone: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Delivery City
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="City"
+                          value={formData.shippingAddress.city}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            shippingAddress: { ...p.shippingAddress, city: e.target.value, sameAsBilling: false }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Official Email Address <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="email"
-                        placeholder="e.g. rajesh.sharma@abb.com"
-                        required
-                        value={formData.primaryContact.email}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          primaryContact: { ...p.primaryContact, email: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
-                      />
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Delivery State
+                        </label>
+                        <input
+                          type="text"
+                          list="indian-states-list"
+                          placeholder="State"
+                          value={formData.shippingAddress.state}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            shippingAddress: { ...p.shippingAddress, state: e.target.value, sameAsBilling: false }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Delivery PIN Code
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="PIN code"
+                          value={formData.shippingAddress.pincode}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            shippingAddress: { ...p.shippingAddress, pincode: e.target.value, sameAsBilling: false }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
 
-                {/* Additional Contacts */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">
-                      Additional Contacts (Accounts, Quality, Receiving)
+                {/* 3. Key Contact Persons */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                  <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+                    <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                      <Users className="w-4 h-4" />
+                    </div>
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      Key Contact Persons
+                    </h4>
+                  </div>
+
+                  {/* Primary Contact */}
+                  <div className="p-4 rounded-2xl border border-orange-200/80 bg-orange-50/25 space-y-3.5">
+                    <span className="text-xs font-extrabold text-slate-900 block">
+                      Primary Purchase Contact<span className="text-red-500 font-bold ml-0.5">*</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleAddContact}
-                      className="inline-flex items-center gap-1 px-3 py-1 rounded-xl text-xs font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-colors cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Another Contact</span>
-                    </button>
-                  </div>
 
-                  {formData.additionalContacts.map((contact, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3 bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end"
-                    >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                       <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Name</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Full Name<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
                         <input
                           type="text"
-                          placeholder="Contact Name"
-                          value={contact.name}
-                          onChange={(e) => handleUpdateContact(idx, 'name', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
+                          placeholder="Contact name"
+                          required
+                          value={formData.primaryContact.name}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            primaryContact: { ...p.primaryContact, name: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.primaryContact.name.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Designation</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Designation
+                        </label>
                         <input
                           type="text"
-                          placeholder="e.g. Accounts Lead"
-                          value={contact.designation}
-                          onChange={(e) => handleUpdateContact(idx, 'designation', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
+                          placeholder="Designation"
+                          value={formData.primaryContact.designation}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            primaryContact: { ...p.primaryContact, designation: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Mobile</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Department
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Department"
+                          value={formData.primaryContact.department}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            primaryContact: { ...p.primaryContact, department: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Mobile Number<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
                         <input
                           type="tel"
-                          placeholder="+91..."
-                          value={contact.mobile}
-                          onChange={(e) => handleUpdateContact(idx, 'mobile', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold"
+                          placeholder="Mobile number"
+                          required
+                          value={formData.primaryContact.mobile}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            primaryContact: { ...p.primaryContact, mobile: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.primaryContact.mobile.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">Email</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Office Direct Phone
+                        </label>
                         <input
-                          type="email"
-                          placeholder="email@domain.com"
-                          value={contact.email}
-                          onChange={(e) => handleUpdateContact(idx, 'email', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
+                          type="tel"
+                          placeholder="Office phone"
+                          value={formData.primaryContact.phone}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            primaryContact: { ...p.primaryContact, phone: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
                         />
                       </div>
 
-                      <div className="flex items-center justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveContact(idx)}
-                          className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                          title="Remove Contact"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Official Email Address<span className="text-red-500 font-bold ml-0.5">*</span>
+                        </label>
+                        <input
+                          type="email"
+                          placeholder="Email address"
+                          required
+                          value={formData.primaryContact.email}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            primaryContact: { ...p.primaryContact, email: e.target.value }
+                          }))}
+                          className={`w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all ${
+                            !formData.primaryContact.email.trim() ? 'border-l-2 border-l-red-400' : ''
+                          }`}
+                        />
                       </div>
                     </div>
-                  ))}
+                  </div>
+
+                  {/* Additional Contacts */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        Additional Contacts (Accounts, Quality, Receiving)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleAddContact}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-orange-600 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Another Contact</span>
+                      </button>
+                    </div>
+
+                    {formData.additionalContacts.map((contact, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3.5 bg-slate-50/70 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+                      >
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">Name</label>
+                          <input
+                            type="text"
+                            placeholder="Contact name"
+                            value={contact.name}
+                            onChange={(e) => handleUpdateContact(idx, 'name', e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">Designation</label>
+                          <input
+                            type="text"
+                            placeholder="Designation"
+                            value={contact.designation}
+                            onChange={(e) => handleUpdateContact(idx, 'designation', e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">Mobile</label>
+                          <input
+                            type="tel"
+                            placeholder="Mobile"
+                            value={contact.mobile}
+                            onChange={(e) => handleUpdateContact(idx, 'mobile', e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">Email</label>
+                          <input
+                            type="email"
+                            placeholder="Email"
+                            value={contact.email}
+                            onChange={(e) => handleUpdateContact(idx, 'email', e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-1 flex items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveContact(idx)}
+                            className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                            title="Remove Contact"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 4. Statutory, GST & Bank Details */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                  <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+                    <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      Statutory, GST &amp; Bank Details
+                    </h4>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        GSTIN No. <span className="text-slate-400 font-normal">(15)</span>
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={15}
+                        placeholder="GSTIN"
+                        value={formData.gstin}
+                        onChange={(e) => handleGstinChange(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        PAN Number <span className="text-slate-400 font-normal">(10)</span>
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={10}
+                        placeholder="PAN"
+                        value={formData.pan}
+                        onChange={(e) => setFormData(p => ({ ...p, pan: e.target.value.toUpperCase() }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Corporate CIN No.
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="CIN"
+                        value={formData.cin}
+                        onChange={(e) => setFormData(p => ({ ...p, cin: e.target.value.toUpperCase() }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        TAN No.
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="TAN"
+                        value={formData.tan}
+                        onChange={(e) => setFormData(p => ({ ...p, tan: e.target.value.toUpperCase() }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        MSME / Udyam No.
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="UDYAM number"
+                        value={formData.msmeRegistrationNo}
+                        onChange={(e) => setFormData(p => ({ ...p, msmeRegistrationNo: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Bank Account Details */}
+                  <div className="pt-3 border-t border-slate-100">
+                    <span className="text-xs font-extrabold text-slate-800 block mb-3">
+                      Bank Account Reconciliation Details
+                    </span>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Beneficiary Account Name
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Account name"
+                          value={formData.bankDetails.accountName}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            bankDetails: { ...p.bankDetails, accountName: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Bank Name
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Bank name"
+                          value={formData.bankDetails.bankName}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            bankDetails: { ...p.bankDetails, bankName: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Account Number
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Account number"
+                          value={formData.bankDetails.accountNumber}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            bankDetails: { ...p.bankDetails, accountNumber: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          IFSC Code
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="IFSC code"
+                          value={formData.bankDetails.ifscCode}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            bankDetails: { ...p.bankDetails, ifscCode: e.target.value.toUpperCase() }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Branch Name
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Branch name"
+                          value={formData.bankDetails.branchName}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            bankDetails: { ...p.bankDetails, branchName: e.target.value }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          Swift / BIC Code
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="SWIFT / BIC"
+                          value={formData.bankDetails.swiftCode}
+                          onChange={(e) => setFormData(p => ({
+                            ...p,
+                            bankDetails: { ...p.bankDetails, swiftCode: e.target.value.toUpperCase() }
+                          }))}
+                          className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5. Commercial Terms & Notes */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                  <div className="flex items-center gap-2.5 pb-3 border-b border-slate-100">
+                    <div className="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                      <FileText className="w-4 h-4" />
+                    </div>
+                    <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      Commercial Terms &amp; Relationship Notes
+                    </h4>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Billing Currency
+                      </label>
+                      <SmartSelect
+                        value={formData.currency}
+                        onChange={(e) => setFormData(p => ({ ...p, currency: e.target.value as any }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-900 cursor-pointer"
+                      >
+                        <option value="INR">INR (₹ - Indian Rupee)</option>
+                        <option value="USD">USD ($ - US Dollar)</option>
+                        <option value="EUR">EUR (€ - Euro)</option>
+                        <option value="GBP">GBP (£ - British Pound)</option>
+                        <option value="JPY">JPY (¥ - Japanese Yen)</option>
+                      </SmartSelect>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Credit Period (Days)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={formData.creditPeriodDays}
+                        onChange={(e) => setFormData(p => ({ ...p, creditPeriodDays: parseInt(e.target.value, 10) || 0 }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Credit Limit (₹ Amount)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={formData.creditLimitINR}
+                        onChange={(e) => setFormData(p => ({ ...p, creditLimitINR: parseInt(e.target.value, 10) || 0 }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Standard Payment Terms
+                      </label>
+                      <textarea
+                        rows={2}
+                        placeholder="Payment milestones & terms"
+                        value={formData.paymentTerms}
+                        onChange={(e) => setFormData(p => ({ ...p, paymentTerms: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all resize-y"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Special Packaging &amp; Shipping Instructions
+                      </label>
+                      <textarea
+                        rows={2}
+                        placeholder="Packaging & dispatch instructions"
+                        value={formData.specialShippingInstructions}
+                        onChange={(e) => setFormData(p => ({ ...p, specialShippingInstructions: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all resize-y"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Internal Relationship Remarks
+                      </label>
+                      <textarea
+                        rows={2}
+                        placeholder="Internal notes"
+                        value={formData.notes}
+                        onChange={(e) => setFormData(p => ({ ...p, notes: e.target.value }))}
+                        className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 focus:ring-2 focus:ring-orange-500/15 transition-all resize-y"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* 4. GST, Statutory & Bank Details */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-4">
-                <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
-                  <ShieldCheck className="w-4 h-4 text-orange-500" />
-                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Statutory, GST & Bank Details
-                  </h4>
+              {/* Sticky Crisp White Footer Action Bar */}
+              <div className="bg-white border-t border-slate-200 px-6 py-4 flex items-center justify-between gap-3 shrink-0">
+                <div className="text-xs font-medium text-slate-500">
+                  <span className="text-red-500 font-bold">*</span> Compulsory fields highlighted in red
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      GSTIN No. <span className="text-slate-400">(15 Chars)</span>
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={15}
-                      placeholder="e.g. 29AAACM1234F1Z5"
-                      value={formData.gstin}
-                      onChange={(e) => handleGstinChange(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold uppercase focus:ring-1 focus:ring-orange-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      PAN Number <span className="text-slate-400">(10 Chars)</span>
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={10}
-                      placeholder="e.g. AAACM1234F"
-                      value={formData.pan}
-                      onChange={(e) => setFormData(p => ({ ...p, pan: e.target.value.toUpperCase() }))}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold uppercase"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Corporate CIN No.
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. L32202KA1949PLC032923"
-                      value={formData.cin}
-                      onChange={(e) => setFormData(p => ({ ...p, cin: e.target.value.toUpperCase() }))}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      TAN (Tax Deduction Acc)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. BLRR01234F"
-                      value={formData.tan}
-                      onChange={(e) => setFormData(p => ({ ...p, tan: e.target.value.toUpperCase() }))}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      MSME / Udyam Reg. No.
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. UDYAM-KR-03-0012345"
-                      value={formData.msmeRegistrationNo}
-                      onChange={(e) => setFormData(p => ({ ...p, msmeRegistrationNo: e.target.value }))}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                    />
-                  </div>
-                </div>
-
-                {/* Bank fields */}
-                <div className="pt-2 border-t border-slate-200">
-                  <span className="text-xs font-bold text-slate-800 block mb-2">
-                    Bank Account Reconciliation Details
-                  </span>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Beneficiary Account Name
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Bharat Heavy Electricals Ltd"
-                        value={formData.bankDetails.accountName}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          bankDetails: { ...p.bankDetails, accountName: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Bank Name
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. State Bank of India / HDFC Bank"
-                        value={formData.bankDetails.bankName}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          bankDetails: { ...p.bankDetails, bankName: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Account Number
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 000201019283"
-                        value={formData.bankDetails.accountNumber}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          bankDetails: { ...p.bankDetails, accountNumber: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        IFSC Code
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. SBIN0040182"
-                        value={formData.bankDetails.ifscCode}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          bankDetails: { ...p.bankDetails, ifscCode: e.target.value.toUpperCase() }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono font-bold uppercase"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Branch Name
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Peenya Industrial Branch"
-                        value={formData.bankDetails.branchName}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          bankDetails: { ...p.bankDetails, branchName: e.target.value }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Swift / BIC Code
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. SBININBB482"
-                        value={formData.bankDetails.swiftCode}
-                        onChange={(e) => setFormData(p => ({
-                          ...p,
-                          bankDetails: { ...p.bankDetails, swiftCode: e.target.value.toUpperCase() }
-                        }))}
-                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-mono uppercase"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 5. Commercial Terms & Notes */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
-                <div className="flex items-center gap-2 pb-2 border-b border-slate-200">
-                  <FileText className="w-4 h-4 text-orange-500" />
-                  <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Commercial Terms & Relationship Notes
-                  </h4>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Billing Currency
-                    </label>
-                    <SmartSelect
-                      value={formData.currency}
-                      onChange={(e) => setFormData(p => ({ ...p, currency: e.target.value as any }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold cursor-pointer"
-                    >
-                      <option value="INR">INR (₹ - Indian Rupee)</option>
-                      <option value="USD">USD ($ - US Dollar)</option>
-                      <option value="EUR">EUR (€ - Euro)</option>
-                      <option value="GBP">GBP (£ - British Pound)</option>
-                      <option value="JPY">JPY (¥ - Japanese Yen)</option>
-                    </SmartSelect>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Credit Period (Days)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={formData.creditPeriodDays}
-                      onChange={(e) => setFormData(p => ({ ...p, creditPeriodDays: parseInt(e.target.value, 10) || 0 }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Credit Limit (₹ Amount)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={formData.creditLimitINR}
-                      onChange={(e) => setFormData(p => ({ ...p, creditLimitINR: parseInt(e.target.value, 10) || 0 }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-mono font-semibold"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">
-                    Standard Payment Terms
-                  </label>
-                  <textarea
-                    rows={2}
-                    placeholder="e.g. 30% Advance with PO, 60% Against Proforma Invoice before dispatch, 10% on successful site commissioning."
-                    value={formData.paymentTerms}
-                    onChange={(e) => setFormData(p => ({ ...p, paymentTerms: e.target.value }))}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Special Packaging & Shipping Instructions
-                    </label>
-                    <textarea
-                      rows={2}
-                      placeholder="e.g. Export seaworthy wooden pallet packing with moisture barrier foil."
-                      value={formData.specialShippingInstructions}
-                      onChange={(e) => setFormData(p => ({ ...p, specialShippingInstructions: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1">
-                      Internal Relationship Remarks
-                    </label>
-                    <textarea
-                      rows={2}
-                      placeholder="e.g. Regular client since 2022, annual winding machine maintenance order."
-                      value={formData.notes}
-                      onChange={(e) => setFormData(p => ({ ...p, notes: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:ring-1 focus:ring-orange-500 focus:outline-hidden"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Modal Footer Actions */}
-              <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
-                <div className="text-xs text-slate-500">
-                  <span className="text-red-500">*</span> Required identification fields
-                </div>
-
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => setIsFormModalOpen(false)}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1995,7 +2051,7 @@ export default function CustomerMasterSubTab() {
                   <button
                     type="submit"
                     disabled={isCreating || isUpdating || isDuplicateCustomerCode}
-                    className="flex items-center justify-center gap-1.5 px-5 py-2 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex items-center justify-center gap-1.5 px-5 py-2.5 bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold rounded-xl shadow-xs shadow-orange-500/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {(isCreating || isUpdating) ? (
                       <>

@@ -53,12 +53,19 @@ import {
   useRejectBomMutation
 } from '../api/designApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import TablePagination from '../../../components/ui/TablePagination';
+import WorkOrderRevisionAlertBanner, {
+  WorkOrderRevisionBadge
+} from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function DesignProjectsTab() {
   const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [columnFilters, setColumnFilters] = useState<Record<string, string[] | null>>({});
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
 
@@ -67,7 +74,7 @@ export default function DesignProjectsTab() {
   const [selectedProjectForDrawing, setSelectedProjectForDrawing] = useState<any | null>(null);
   const [previewProject, setPreviewProject] = useState<any | null>(null);
   const [returnToPreviewProject, setReturnToPreviewProject] = useState<any | null>(null);
-  const [previewTab, setPreviewTab] = useState<'substages' | 'bom-boq' | 'machines'>('substages');
+  const [previewTab, setPreviewTab] = useState<'substages' | 'bom-boq' | 'machines' | 'tech-spec'>('substages');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const getBarWidthClass = (pct: number): string => {
@@ -390,7 +397,11 @@ export default function DesignProjectsTab() {
           isBomLocked
         };
       })
-      .sort((a, b) => a.targetTs - b.targetTs);
+      .sort(
+        (a, b) =>
+          new Date(b.rawProject?.createdAt || 0).getTime() -
+          new Date(a.rawProject?.createdAt || 0).getTime()
+      );
   }, [rawProjects, bomsMap]);
 
   // Live selected project with refreshed milestone sub-stages
@@ -805,6 +816,7 @@ export default function DesignProjectsTab() {
 
   return (
     <div className="space-y-4">
+      <WorkOrderRevisionAlertBanner moduleKey="design" projects={designProjects} />
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-200">
@@ -872,6 +884,19 @@ export default function DesignProjectsTab() {
             </div>
           </div>
         ) : (
+          <>
+          <TablePagination
+            position="top"
+            page={page}
+            pageSize={pageSize}
+            total={filteredProjects.length}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            itemLabel="work orders"
+          />
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
@@ -966,13 +991,18 @@ export default function DesignProjectsTab() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredProjects.map((p, idx) => (
+                {filteredProjects
+                  .slice((page - 1) * pageSize, page * pageSize)
+                  .map((p, idx) => (
                   <tr
                     key={p.id || idx}
-                    onClick={() => setPreviewProject(p)}
+                    onDoubleClick={() => setPreviewProject(p)}
+                    title="Double-click row to preview Work Order"
                     className="hover:bg-orange-50/40 transition-colors cursor-pointer"
                   >
-                    <td className="py-3.5 px-4 font-mono font-bold text-slate-400">#{idx + 1}</td>
+                    <td className="py-3.5 px-4 font-mono font-bold text-slate-400">
+                      #{(page - 1) * pageSize + idx + 1}
+                    </td>
                     <td className="py-3.5 px-4 font-mono font-extrabold text-orange-600">
                       <div className="flex items-center gap-2">
                         <button
@@ -981,6 +1011,7 @@ export default function DesignProjectsTab() {
                         >
                           {p.workOrderNumber || p.projectId}
                         </button>
+                        <WorkOrderRevisionBadge project={p} moduleKey="design" />
                         <WorkOrderBomBadge
                           isBomLocked={p.isBomLocked}
                           bomStatus={p.drawingApprovalStatus}
@@ -1118,6 +1149,19 @@ export default function DesignProjectsTab() {
               </tbody>
             </table>
           </div>
+          <TablePagination
+            position="bottom"
+            page={page}
+            pageSize={pageSize}
+            total={filteredProjects.length}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            itemLabel="work orders"
+          />
+          </>
         )}
       </div>
 
@@ -2053,11 +2097,36 @@ export default function DesignProjectsTab() {
                     {activePreviewProject.rawProject?.poItems?.length || 1}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('tech-spec')}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
+                    previewTab === 'tech-spec'
+                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
+                  }`}
+                >
+                  <FileText size={14} />
+                  <span>Technical Specification</span>
+                  {(activePreviewProject.rawProject?.revisions?.length || 0) > 0 && (
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                        previewTab === 'tech-spec' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {activePreviewProject.rawProject?.currentRevision || 'REV'}
+                    </span>
+                  )}
+                </button>
               </div>
             </div>
 
             {/* Scrollable Modal Body */}
             <div className="p-6 lg:p-8 space-y-6 overflow-y-auto flex-1">
+              {previewTab === 'tech-spec' && (
+                <WorkOrderTechSpecTab project={activePreviewProject} moduleKey="design" />
+              )}
               {/* TAB 1: SUB-STAGES PROGRESS */}
               {previewTab === 'substages' && (
                 <div className="space-y-4">

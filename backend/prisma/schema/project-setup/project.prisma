@@ -2,6 +2,7 @@ model Project {
   id                         String      @id @default(uuid()) @db.Uuid
   projectId                  String      @unique
   workOrderNumber            String      @unique
+  orderType                  String      @default("")
   projectName                String
   customerName               String
   machineModel               String      @default("")

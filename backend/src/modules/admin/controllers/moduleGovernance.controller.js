@@ -87,9 +87,7 @@ export const MODULE_DEFAULTS = {
       leadRecord: { editHours: 48, deleteHours: 24, label: 'Enquiry / Lead Record', category: 'Pipeline & Opportunities' }
     },
     approvalPolicy: {
-      customerQuote: { enabled: true, mode: 'SPECIFIC', approverIds: [], title: 'Customer Quotation Release', subtitle: 'Customer price proposals & commercial terms' },
-      orderAcceptance: { enabled: true, mode: 'SPECIFIC', approverIds: [], title: 'Order Acceptance (OA)', subtitle: 'Order verification & technical sign-off' },
-      specialDiscount: { enabled: true, mode: 'SPECIFIC', approverIds: [], title: 'Special Discount Override', subtitle: 'Commercial price deviations & margins' }
+      orderAcceptance: { enabled: true, mode: 'SPECIFIC', approverIds: [], title: 'Order Acceptance (OA)', subtitle: 'Order verification & technical sign-off' }
     }
   },
 
@@ -100,8 +98,16 @@ export const MODULE_DEFAULTS = {
       stagePrefix: 'STG',
       milestonePrefix: 'MS',
       subStagePrefix: 'SUB',
-      padLength: 4,
-      includeYear: true
+      padLength: 1,
+      includeYear: false,
+      orderTypePrefixes: {
+        'POWER SECTOR': 'A',
+        'AUTOMOTIVE SECTOR': 'B',
+        'ELECTRICAL SECTOR': 'C',
+        'TABLE TOP SECTOR': 'D',
+        'MODIFICATION': 'SP',
+        'SPARES': 'Z'
+      }
     },
     timePolicy: {
       projectMaster: { editHours: 48, deleteHours: 24, label: 'Project Master', category: 'Spine Lifecycle Reference' },
@@ -110,8 +116,20 @@ export const MODULE_DEFAULTS = {
       milestonePlan: { editHours: 24, deleteHours: 12, label: 'Milestone Timeline', category: 'Gantt & Target Delivery Dates' }
     },
     approvalPolicy: {
-      workOrderKickoff: { enabled: true, mode: 'SPECIFIC', approverIds: [], title: 'Work Order Kickoff Gate', subtitle: 'Mandatory verification before production release' },
-      projectFreeze: { enabled: true, mode: 'SPECIFIC', approverIds: [], title: 'Project Scope & Costing Freeze', subtitle: 'Budget, milestone & timeline freeze' },
+      workOrderKickoff: {
+        enabled: true,
+        mode: 'SPECIFIC',
+        approverIds: [],
+        title: 'Work Order Approval',
+        subtitle: 'First-time Work Order approval required before releasing to assigned department stages'
+      },
+      workOrderRevision: {
+        enabled: true,
+        mode: 'SPECIFIC',
+        approverIds: [],
+        title: 'Work Order Revision Approval',
+        subtitle: 'Approval required whenever an already-approved Work Order is revised before alerting attached modules'
+      },
       milestoneCompletion: { enabled: false, mode: 'ALL_USERS', approverIds: [], title: 'Milestone Stage Sign-Off', subtitle: 'Department handover & stage sign-off' }
     }
   },
@@ -275,6 +293,39 @@ export const getModuleGovernance = async (req, res, next) => {
       ...(record?.approvalPolicy && typeof record.approvalPolicy === 'object' ? record.approvalPolicy : {})
     };
 
+    // CRM approval workflow applies exclusively to Order Acceptance (OA)
+    if (rawModule === 'crm') {
+      const oaRule = approvalPolicy.orderAcceptance || defaults.approvalPolicy.orderAcceptance;
+      Object.keys(approvalPolicy).forEach((k) => {
+        if (k !== 'orderAcceptance') delete approvalPolicy[k];
+      });
+      approvalPolicy.orderAcceptance = {
+        ...defaults.approvalPolicy.orderAcceptance,
+        ...oaRule
+      };
+    }
+
+    // Ensure clear display labels for Project Setup Work Order & Revision Approval cards
+    if (rawModule === 'project-setup') {
+      delete approvalPolicy.projectFreeze;
+      if (approvalPolicy.workOrderKickoff) {
+        approvalPolicy.workOrderKickoff = {
+          ...defaults.approvalPolicy.workOrderKickoff,
+          ...approvalPolicy.workOrderKickoff,
+          title: 'Work Order Approval',
+          subtitle: 'First-time Work Order approval required before releasing to assigned department stages'
+        };
+      }
+      if (approvalPolicy.workOrderRevision) {
+        approvalPolicy.workOrderRevision = {
+          ...defaults.approvalPolicy.workOrderRevision,
+          ...approvalPolicy.workOrderRevision,
+          title: 'Work Order Revision Approval',
+          subtitle: 'Approval required whenever an already-approved Work Order is revised before alerting attached modules'
+        };
+      }
+    }
+
     res.status(200).json({
       success: true,
       moduleKey: rawModule,
@@ -293,13 +344,24 @@ export const updateModuleGovernance = async (req, res, next) => {
     const { prefixPolicy, timePolicy, approvalPolicy } = req.body;
     const actorName = getActorName(req.user);
 
+    let sanitizedApprovalPolicy = approvalPolicy || {};
+    if (rawModule === 'crm' && approvalPolicy && typeof approvalPolicy === 'object') {
+      sanitizedApprovalPolicy = {
+        orderAcceptance:
+          approvalPolicy.orderAcceptance || MODULE_DEFAULTS.crm.approvalPolicy.orderAcceptance
+      };
+    } else if (rawModule === 'project-setup' && approvalPolicy && typeof approvalPolicy === 'object') {
+      const { projectFreeze: _removedFreeze, ...restProjectApprovals } = approvalPolicy;
+      sanitizedApprovalPolicy = restProjectApprovals;
+    }
+
     const updated = await prisma.moduleGovernanceConfig.upsert({
       where: { moduleKey: rawModule },
       create: {
         moduleKey: rawModule,
         prefixPolicy: prefixPolicy || {},
         timePolicy: timePolicy || {},
-        approvalPolicy: approvalPolicy || {},
+        approvalPolicy: sanitizedApprovalPolicy,
         createdById: req.user?.id || null,
         createdByName: actorName,
         updatedById: req.user?.id || null,
@@ -308,7 +370,7 @@ export const updateModuleGovernance = async (req, res, next) => {
       update: {
         prefixPolicy: prefixPolicy || {},
         timePolicy: timePolicy || {},
-        approvalPolicy: approvalPolicy || {},
+        approvalPolicy: sanitizedApprovalPolicy,
         updatedById: req.user?.id || null,
         updatedByName: actorName
       }

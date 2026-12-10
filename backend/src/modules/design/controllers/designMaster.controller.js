@@ -1,5 +1,6 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
+import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -98,79 +99,319 @@ export const getDesignMasters = async (req, res, next) => {
   }
 };
 
+const COMPLETED_WORK_STATUSES = [
+  'COMPLETED',
+  'APPROVED',
+  'DONE',
+  'DISPATCHED',
+  'COMMISSIONED',
+  'CANCELLED',
+  'CLOSED'
+];
+
+const DESIGN_DEPT_LABELS = {
+  MECHANICAL_DESIGN: 'Mechanical Design',
+  ELECTRICAL_DESIGN: 'Electrical & PLC Design',
+  CAD_DETAILING: 'CAD Detailing & Drafting',
+  BOM_ENGINEERING: 'BOM & Costing Engineering',
+  SIMULATION_FEA: 'Simulation / FEA',
+  DESIGN_SUPERVISION: 'Design Supervision'
+};
+
+const getDesignMemberWorkload = async (memberId, fullName) => {
+  const cleanName = String(fullName || '').trim();
+  const idMatch = memberId ? [{ assignedToUserId: memberId }] : [];
+  const nameMatch = cleanName
+    ? [{ assignedToUserName: { equals: cleanName, mode: 'insensitive' } }]
+    : [];
+  const orClause = [...idMatch, ...nameMatch];
+
+  const projOrClause = [
+    ...(memberId ? [{ leadDesignEngineerId: memberId }] : []),
+    ...(cleanName ? [{ leadDesignEngineerName: { equals: cleanName, mode: 'insensitive' } }] : [])
+  ];
+
+  const [msTotal, msPending, subTotal, subPending, prjTotal, prjPending] = await Promise.all([
+    orClause.length > 0 ? prisma.milestone.count({ where: { OR: orClause } }) : 0,
+    orClause.length > 0
+      ? prisma.milestone.count({
+          where: {
+            OR: orClause,
+            status: { notIn: COMPLETED_WORK_STATUSES }
+          }
+        })
+      : 0,
+    orClause.length > 0 ? prisma.projectSubStage.count({ where: { OR: orClause } }) : 0,
+    orClause.length > 0
+      ? prisma.projectSubStage.count({
+          where: {
+            OR: orClause,
+            status: { notIn: COMPLETED_WORK_STATUSES }
+          }
+        })
+      : 0,
+    projOrClause.length > 0 ? prisma.project.count({ where: { OR: projOrClause } }) : 0,
+    projOrClause.length > 0
+      ? prisma.project.count({
+          where: {
+            OR: projOrClause,
+            status: { notIn: COMPLETED_WORK_STATUSES }
+          }
+        })
+      : 0
+  ]);
+
+  const totalAssignedJobs = msTotal + subTotal + prjTotal;
+  const pendingJobsCount = msPending + subPending + prjPending;
+  return { totalAssignedJobs, pendingJobsCount };
+};
+
+const formatDesignTeamMember = (m, workload = { totalAssignedJobs: 0, pendingJobsCount: 0 }) => ({
+  ...m,
+  _id: m.id,
+  name: m.fullName,
+  roleName: m.designation,
+  departmentLabel: DESIGN_DEPT_LABELS[m.department] || m.department,
+  isInTeam: Boolean(m.isActive),
+  totalAssignedJobs: workload.totalAssignedJobs,
+  pendingJobsCount: workload.pendingJobsCount,
+  canDelete: workload.totalAssignedJobs === 0,
+  canDeactivate: workload.pendingJobsCount === 0
+});
+
 export const getDesignTeamUsers = async (req, res, next) => {
   try {
-    const config = await ensureDefaultDesignMasters(req.user);
-    const policy = {
-      ...DEFAULT_DESIGN_PREFIX_POLICY,
-      ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
-    };
-    const activeTeamIds = Array.isArray(policy.activeTeamUserIds)
-      ? policy.activeTeamUserIds.map(String)
-      : [];
-
-    const allUsers = await prisma.user.findMany({
-      where: { isActive: true },
-      include: { role: true },
-      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }]
+    const rawMembers = await prisma.designTeamMember.findMany({
+      orderBy: { createdAt: 'desc' }
     });
 
-    // Filter users who have Design module access or belong to Design Engineering
-    const designUsers = allUsers.filter((u) => {
-      if (u.isSuperAdmin) return true;
-      if (u.department === 'DESIGN_ENGINEERING') return true;
+    const members = await Promise.all(
+      rawMembers.map(async (m) => {
+        const workload = await getDesignMemberWorkload(m.id, m.fullName);
+        return formatDesignTeamMember(m, workload);
+      })
+    );
 
-      const roleSlug = u.role?.slug || '';
-      if (roleSlug === 'super-admin' || roleSlug === 'design-engineer') return true;
+    const activeMembers = members.filter((m) => m.isActive);
 
-      const roleRoutes = Array.isArray(u.role?.allowedRoutes) ? u.role.allowedRoutes : [];
-      const userRoutes = Array.isArray(u.allowedRoutes) ? u.allowedRoutes : [];
-      const combined = [...roleRoutes, ...userRoutes];
+    res.status(200).json({
+      success: true,
+      count: members.length,
+      activeTeamCount: activeMembers.length,
+      members,
+      users: members,
+      activeTeamMembers: activeMembers
+    });
+  } catch (error) {
+    next(error);
+  }
+};
 
-      if (combined.includes('*')) return true;
-      return combined.some((r) => r === '/design' || r.startsWith('/design/'));
+export const createDesignTeamMember = async (req, res, next) => {
+  try {
+    const {
+      memberCode,
+      fullName,
+      designation,
+      department = '',
+      skillSpecialty = '',
+      phone = '',
+      email = '',
+      isActive = true,
+      notes = ''
+    } = req.body;
+
+    if (!String(fullName || '').trim() || !String(designation || '').trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter both Full Name and Designation for the Design Team member.'
+      });
+    }
+
+    let finalCode = String(memberCode || '').trim().toUpperCase();
+    if (finalCode) {
+      const existingDup = await prisma.designTeamMember.findUnique({
+        where: { memberCode: finalCode }
+      });
+      if (existingDup) {
+        return res.status(409).json({
+          success: false,
+          message: `Member code "${finalCode}" is already in use. Please choose a different code.`
+        });
+      }
+    } else {
+      finalCode = await generateUniqueSequenceCode({
+        model: 'designTeamMember',
+        field: 'memberCode',
+        prefix: 'DES-TM-',
+        startSeq: 101,
+        padLength: 3
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const created = await prisma.designTeamMember.create({
+      data: {
+        memberCode: finalCode,
+        fullName: String(fullName).trim(),
+        designation: String(designation).trim(),
+        department: String(department || '').trim(),
+        skillSpecialty: String(skillSpecialty || '').trim(),
+        phone: String(phone || '').trim(),
+        email: String(email || '').trim(),
+        isActive: isActive !== false,
+        notes: String(notes || '').trim(),
+        createdById: req.user?.id || null,
+        createdByName: actorName,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
     });
 
-    const formatted = designUsers.map((u) => {
-      const roleName = u.role?.name || (u.isSuperAdmin ? 'Super Admin' : 'Design Engineer');
-      const isLead =
-        u.role?.slug === 'design-engineer' ||
-        u.role?.slug === 'super-admin' ||
-        u.department === 'DESIGN_ENGINEERING';
-      const isInTeam = activeTeamIds.includes(String(u.id));
+    await logAuditEvent({
+      req,
+      action: 'DESIGN_TEAM_MEMBER_CREATED',
+      module: 'design',
+      entityId: created.id,
+      entityType: 'DesignTeamMember',
+      afterData: { memberCode: created.memberCode, fullName: created.fullName }
+    });
 
-      return {
-        id: u.id,
-        _id: u.id,
-        name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email,
-        firstName: u.firstName,
-        lastName: u.lastName,
-        email: u.email,
-        phone: u.contactPhone || '+91 98454 44962',
-        department: u.department,
-        departmentLabel: u.department === 'DESIGN_ENGINEERING' ? 'Design & Engineering' : u.department,
-        roleName,
-        roleSlug: u.role?.slug || '',
-        plantLocation: u.plantLocation || 'Main Works - Unit 1 (Bengaluru)',
-        isOnline: Boolean(u.isOnline),
-        lastActiveAt: u.lastActiveAt || u.updatedAt,
-        isSuperAdmin: Boolean(u.isSuperAdmin),
-        designation: isLead ? 'Lead Design Engineer' : roleName,
-        accessBadge: u.isSuperAdmin
-          ? 'Super Admin (Unrestricted)'
-          : isLead
-          ? 'Lead Design & CAD Distribution'
-          : 'Design Module Operator',
-        isInTeam
-      };
+    res.status(201).json({
+      success: true,
+      message: `All set! ${created.fullName} (${created.memberCode}) added to the Design Team.`,
+      member: formatDesignTeamMember(created)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateDesignTeamMember = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.designTeamMember.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Design Team member not found.'
+      });
+    }
+
+    const {
+      memberCode,
+      fullName,
+      designation,
+      department,
+      skillSpecialty,
+      phone,
+      email,
+      isActive,
+      notes
+    } = req.body;
+
+    const cleanCode =
+      memberCode !== undefined ? String(memberCode).trim().toUpperCase() : existing.memberCode;
+    if (!cleanCode) {
+      return res.status(400).json({
+        success: false,
+        message: 'Member code cannot be empty.'
+      });
+    }
+    if (cleanCode !== existing.memberCode) {
+      const dup = await prisma.designTeamMember.findFirst({
+        where: { memberCode: cleanCode, id: { not: id } }
+      });
+      if (dup) {
+        return res.status(409).json({
+          success: false,
+          message: `Member code "${cleanCode}" is already used by another team member.`
+        });
+      }
+    }
+
+    const nextIsActive = isActive !== undefined ? Boolean(isActive) : existing.isActive;
+    const workload = await getDesignMemberWorkload(existing.id, existing.fullName);
+
+    // Block deactivation if member still has pending work
+    if (existing.isActive && !nextIsActive && workload.pendingJobsCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Just a heads up: ${existing.fullName} still has ${workload.pendingJobsCount} pending design job(s). Complete or reassign pending work before deactivating.`
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const updated = await prisma.designTeamMember.update({
+      where: { id },
+      data: {
+        memberCode: cleanCode,
+        fullName: fullName !== undefined ? String(fullName).trim() : existing.fullName,
+        designation: designation !== undefined ? String(designation).trim() : existing.designation,
+        department: department !== undefined ? String(department).trim() : existing.department,
+        skillSpecialty: skillSpecialty !== undefined ? String(skillSpecialty).trim() : existing.skillSpecialty,
+        phone: phone !== undefined ? String(phone).trim() : existing.phone,
+        email: email !== undefined ? String(email).trim() : existing.email,
+        isActive: nextIsActive,
+        notes: notes !== undefined ? String(notes).trim() : existing.notes,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'DESIGN_TEAM_MEMBER_UPDATED',
+      module: 'design',
+      entityId: updated.id,
+      entityType: 'DesignTeamMember',
+      beforeData: { isActive: existing.isActive, fullName: existing.fullName },
+      afterData: { isActive: updated.isActive, fullName: updated.fullName }
     });
 
     res.status(200).json({
       success: true,
-      count: formatted.length,
-      activeTeamCount: formatted.filter((u) => u.isInTeam).length,
-      users: formatted,
-      activeTeamMembers: formatted.filter((u) => u.isInTeam)
+      message: `Great! ${updated.fullName} updated successfully.`,
+      member: formatDesignTeamMember(updated, workload)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteDesignTeamMember = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.designTeamMember.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Design Team member not found.'
+      });
+    }
+
+    const workload = await getDesignMemberWorkload(existing.id, existing.fullName);
+    if (workload.totalAssignedJobs > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Just a heads up: ${existing.fullName} has ${workload.totalAssignedJobs} assigned job(s) in work history and cannot be deleted. You can deactivate them once all pending work is completed.`
+      });
+    }
+
+    await prisma.designTeamMember.delete({ where: { id } });
+
+    await logAuditEvent({
+      req,
+      action: 'DESIGN_TEAM_MEMBER_DELETED',
+      module: 'design',
+      entityId: id,
+      entityType: 'DesignTeamMember',
+      beforeData: { memberCode: existing.memberCode, fullName: existing.fullName }
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Removed ${existing.fullName} (${existing.memberCode}) from the Design Team.`
     });
   } catch (error) {
     next(error);
@@ -179,77 +420,13 @@ export const getDesignTeamUsers = async (req, res, next) => {
 
 export const updateDesignTeamMembership = async (req, res, next) => {
   try {
-    const { userId, isInTeam, activeTeamUserIds } = req.body;
-    const config = await ensureDefaultDesignMasters(req.user);
-    const actorName = getActorName(req.user);
-
-    const currentPolicy = {
-      ...DEFAULT_DESIGN_PREFIX_POLICY,
-      ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
-    };
-
-    let nextActiveIds = Array.isArray(currentPolicy.activeTeamUserIds)
-      ? [...currentPolicy.activeTeamUserIds.map(String)]
-      : [];
-
-    let targetUserName = '';
-
-    if (Array.isArray(activeTeamUserIds)) {
-      nextActiveIds = Array.from(new Set(activeTeamUserIds.map(String).filter(Boolean)));
-    } else if (userId) {
-      const targetUser = await prisma.user.findUnique({
-        where: { id: String(userId) },
-        select: { firstName: true, lastName: true, email: true }
-      });
-      targetUserName = targetUser
-        ? `${targetUser.firstName || ''} ${targetUser.lastName || ''}`.trim() || targetUser.email
-        : 'User';
-
-      if (isInTeam) {
-        if (!nextActiveIds.includes(String(userId))) {
-          nextActiveIds.push(String(userId));
-        }
-      } else {
-        nextActiveIds = nextActiveIds.filter((id) => id !== String(userId));
-      }
-    } else {
-      return res.status(400).json({
-        success: false,
-        message: 'userId and isInTeam (or activeTeamUserIds) are required.'
-      });
+    const { userId, isInTeam } = req.body;
+    if (!userId) {
+      return res.status(400).json({ success: false, message: 'Member ID is required.' });
     }
-
-    const updatedConfig = await prisma.designMasterConfig.update({
-      where: { id: config.id },
-      data: {
-        prefixLockPolicy: {
-          ...currentPolicy,
-          activeTeamUserIds: nextActiveIds
-        },
-        updatedById: req.user?.id || null,
-        updatedByName: actorName
-      }
-    });
-
-    await logAuditEvent({
-      req,
-      action: 'DESIGN_TEAM_MEMBERSHIP_UPDATED',
-      module: 'design',
-      entityId: config.id,
-      entityType: 'DesignMasterConfig',
-      notes: targetUserName
-        ? `${targetUserName} was ${isInTeam ? 'added to' : 'removed from'} the Design Team by ${actorName}.`
-        : `Design team membership updated by ${actorName}. Active count: ${nextActiveIds.length}`
-    });
-
-    res.status(200).json({
-      success: true,
-      message: targetUserName
-        ? `All set! ${targetUserName} has been ${isInTeam ? 'added to' : 'removed from'} the Design Team.`
-        : 'All set! Design Team roster updated successfully.',
-      activeTeamCount: nextActiveIds.length,
-      prefixLockPolicy: updatedConfig.prefixLockPolicy
-    });
+    req.params = { id: String(userId) };
+    req.body = { isActive: Boolean(isInTeam) };
+    return updateDesignTeamMember(req, res, next);
   } catch (error) {
     next(error);
   }

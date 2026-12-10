@@ -408,7 +408,8 @@ export const createServiceTicket = async (req, res, next) => {
       capaOwnerName = '',
       targetClosureDate,
       verificationNotes = '',
-      capaStatus = 'OPEN'
+      capaStatus = 'OPEN',
+      reportDocuments = []
     } = req.body;
 
     const cleanProjectId = String(projectId || '').trim().toUpperCase();
@@ -495,6 +496,7 @@ export const createServiceTicket = async (req, res, next) => {
         targetClosureDate: targetClosureDate ? new Date(targetClosureDate) : null,
         verificationNotes: String(verificationNotes || '').trim(),
         capaStatus: normalizedCapaStatus,
+        reportDocuments: Array.isArray(reportDocuments) ? reportDocuments : [],
         resolvedAt: normalizedCapaStatus === 'VERIFIED_CLOSED' ? new Date() : null,
         createdById: req.user?.id || null,
         createdByName: actorName,
@@ -552,7 +554,8 @@ export const updateTicketStatus = async (req, res, next) => {
       preventiveAction,
       capaOwnerName,
       targetClosureDate,
-      verificationNotes
+      verificationNotes,
+      reportDocuments
     } = req.body;
 
     const nextCapaStatus = capaStatus ? String(capaStatus).toUpperCase() : existing.capaStatus;
@@ -589,6 +592,7 @@ export const updateTicketStatus = async (req, res, next) => {
           ? { targetClosureDate: targetClosureDate ? new Date(targetClosureDate) : null }
           : {}),
         ...(verificationNotes !== undefined ? { verificationNotes: String(verificationNotes).trim() } : {}),
+        ...(Array.isArray(reportDocuments) ? { reportDocuments } : {}),
         ...(nextTicketStatus === 'RESOLVED_CLOSED' || nextCapaStatus === 'VERIFIED_CLOSED'
           ? { resolvedAt: existing.resolvedAt || new Date() }
           : { resolvedAt: null }),

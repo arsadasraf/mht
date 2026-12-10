@@ -131,9 +131,42 @@ export const designApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['Eco']
     }),
-    getDesignTeamUsers: builder.query<{ success: boolean; count: number; activeTeamCount: number; users: any[]; activeTeamMembers: any[] }, void>({
-      query: () => '/design/masters/team-users',
-      providesTags: ['User']
+    getDesignTeamUsers: builder.query<
+      {
+        success: boolean;
+        count: number;
+        activeTeamCount: number;
+        members?: any[];
+        users: any[];
+        activeTeamMembers: any[];
+      },
+      void
+    >({
+      query: () => '/design/masters/team',
+      providesTags: ['User', 'DesignMaster']
+    }),
+    createDesignTeamMember: builder.mutation<any, Record<string, any>>({
+      query: (body) => ({
+        url: '/design/masters/team',
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['User', 'DesignMaster']
+    }),
+    updateDesignTeamMember: builder.mutation<any, { id: string; body: Record<string, any> }>({
+      query: ({ id, body }) => ({
+        url: `/design/masters/team/${id}`,
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: ['User', 'DesignMaster']
+    }),
+    deleteDesignTeamMember: builder.mutation<any, string>({
+      query: (id) => ({
+        url: `/design/masters/team/${id}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: ['User', 'DesignMaster']
     }),
     updateDesignTeamMembership: builder.mutation<any, { userId?: string; isInTeam?: boolean; activeTeamUserIds?: string[] }>({
       query: (body) => ({
@@ -173,7 +206,10 @@ export const designApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['DesignMaster']
     }),
-    getFgItems: builder.query<{ success: boolean; count: number; items: any[] }, { search?: string; classification?: string; category?: string; isActive?: boolean } | void>({
+    getFgItems: builder.query<
+      { success: boolean; count: number; total?: number; page?: number; pages?: number; items: any[] },
+      { search?: string; classification?: string; category?: string; isActive?: boolean; page?: number; limit?: number } | void
+    >({
       query: (params) => ({
         url: '/design/masters/fg',
         params: params || {}
@@ -288,6 +324,9 @@ export const {
   useCreateEcoMutation,
   useApproveEcoMutation,
   useGetDesignTeamUsersQuery,
+  useCreateDesignTeamMemberMutation,
+  useUpdateDesignTeamMemberMutation,
+  useDeleteDesignTeamMemberMutation,
   useUpdateDesignTeamMembershipMutation,
   useGetDesignCategoriesQuery,
   useCreateDesignCategoryMutation,

@@ -5,7 +5,7 @@ import { authorizeRouteAccess } from '../../../middleware/rbac.middleware.js';
 
 const router = Router();
 
-router.use(authenticate, authorizeRouteAccess('/design/drawings'));
+router.use(authenticate, authorizeRouteAccess('/design'));
 
 router.get('/', getDrawings);
 router.get('/:id/view', getDrawingViewUrl);

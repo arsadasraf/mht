@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   IndianRupee,
   X,
@@ -23,9 +23,11 @@ import {
 } from '../api/purchaseApi';
 import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import { useGetFgItemsQuery } from '../../design/api/designApi';
+import { useGetInventoryQuery } from '../../store/api/storeApi';
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import { smartMatch } from '../../../utils/smartSearch';
 
 export interface PoLineItem {
   id: string;
@@ -75,6 +77,8 @@ export interface OutwardPurchaseOrderModalProps {
 }
 
 const COMMON_UOMS = ['Nos', 'KG', 'Mtr', 'Set', 'Pcs', 'Box', 'Roll', 'Ltr', 'Pkts'];
+const EMPTY_INITIAL_ITEMS: NonNullable<OutwardPurchaseOrderModalProps['initialItems']> = [];
+const EMPTY_EXISTING_POS: any[] = [];
 
 export default function OutwardPurchaseOrderModal({
   isOpen,
@@ -89,8 +93,8 @@ export default function OutwardPurchaseOrderModal({
   initialGstPercent,
   initialPaymentTerms,
   initialNotes,
-  initialItems = [],
-  existingPos = [],
+  initialItems = EMPTY_INITIAL_ITEMS,
+  existingPos = EMPTY_EXISTING_POS,
   onPoCreated
 }: OutwardPurchaseOrderModalProps) {
   const dispatch = useAppDispatch();
@@ -99,6 +103,9 @@ export default function OutwardPurchaseOrderModal({
   // Queries
   const { data: vendorData } = useGetVendorsQuery({});
   const { data: projectsData } = useGetProjectsQuery({});
+  const { data: drawingInvData } = useGetInventoryQuery({ category: 'DRAWING' });
+  const { data: rmBoInvData } = useGetInventoryQuery({ category: 'RM_BO' });
+  const { data: fgInvData } = useGetInventoryQuery({ category: 'FG' });
   const { data: boData } = useGetFgItemsQuery({});
 
   const [createPurchaseOrder, { isLoading: isCreating }] = useCreatePurchaseOrderMutation();
@@ -107,7 +114,12 @@ export default function OutwardPurchaseOrderModal({
 
   const vendors = useMemo(() => vendorData?.vendors || [], [vendorData]);
   const projects = useMemo(() => projectsData?.projects || [], [projectsData]);
-  const rmItems: any[] = [];
+  const storeItems = useMemo(() => {
+    const drawingList = drawingInvData?.items || drawingInvData?.inventory || [];
+    const rmBoList = rmBoInvData?.items || rmBoInvData?.inventory || [];
+    const fgList = fgInvData?.items || fgInvData?.inventory || [];
+    return [...drawingList, ...rmBoList, ...fgList];
+  }, [drawingInvData, rmBoInvData, fgInvData]);
   const boItems = useMemo(() => boData?.items || [], [boData]);
 
   // Master Prefix Policy
@@ -117,12 +129,14 @@ export default function OutwardPurchaseOrderModal({
   const [poType, setPoType] = useState<'RM' | 'BO' | 'CONSUMABLE'>('BO');
   const [poNumber, setPoNumber] = useState('');
   const [poDate, setPoDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [deliveryDate, setDeliveryDate] = useState('');
   const [selectedVendorId, setSelectedVendorId] = useState(initialVendorId);
   const [selectedProjectId, setSelectedProjectId] = useState(initialProjectId);
 
   // Line Items State
   const [lineItems, setLineItems] = useState<PoLineItem[]>([]);
   const [itemSearchFilter, setItemSearchFilter] = useState('');
+  const [customRowIds, setCustomRowIds] = useState<Record<string, boolean>>({});
 
   // Logistics & Terms
   const [freightTransportMode, setFreightTransportMode] = useState('Road Freight');
@@ -154,6 +168,7 @@ export default function OutwardPurchaseOrderModal({
         editingPo.totalAmount?.poDate ||
           (editingPo.createdAt ? new Date(editingPo.createdAt).toISOString().split('T')[0] : '')
       );
+      setDeliveryDate(editingPo.deliveryDate || editingPo.totalAmount?.deliveryDate || '');
       setSelectedVendorId(
         editingPo.vendorId?.id || editingPo.vendorId?._id || editingPo.vendorId || ''
       );
@@ -227,11 +242,19 @@ export default function OutwardPurchaseOrderModal({
     const maxSeq = matchingSeqs.length > 0 ? Math.max(...matchingSeqs) : 0;
     const nextCandidate = `${prefixString}${String(maxSeq + 1).padStart(4, '0')}`;
     setPoNumber(nextCandidate);
+    setDeliveryDate('');
   }, [isOpen, poPrefix, existingPos, editingPo]);
 
-  // Pre-seed Form when opened from attached BOM or Inward Quotation
+  const wasOpenForSeedRef = useRef(false);
+
+  // Pre-seed Form ONLY when modal transitions from closed -> open (prevents wiping typed lineItems on re-renders)
   useEffect(() => {
-    if (!isOpen || editingPo) return;
+    if (!isOpen) {
+      wasOpenForSeedRef.current = false;
+      return;
+    }
+    if (editingPo || wasOpenForSeedRef.current) return;
+    wasOpenForSeedRef.current = true;
 
     if (initialProjectId) setSelectedProjectId(initialProjectId);
     if (initialVendorId) {
@@ -426,53 +449,139 @@ export default function OutwardPurchaseOrderModal({
     );
   };
 
-  // Quick Autocomplete from RM & BO Masters
+  // Quick Autocomplete from Store Inventory (Primary) + Design FG/Item Master (Deduplicated)
   const availableMasterItems = useMemo(() => {
-    const rms = rmItems.map((r: any) => ({
-      code: r.itemCode,
-      name: r.name,
-      revision: r.revision || r.revisionNumber || '',
-      description: r.grade ? `${r.grade} • ${r.sizeOrThickness || ''}` : r.description || '',
-      uom: r.uom || 'KG',
-      hsn: r.hsnSac || '72083800',
-      rate: Number(r.standardRate || 0),
-      type: 'RM'
-    }));
-    const bos = boItems.map((b: any) => ({
-      code: b.itemCode,
-      name: b.name,
-      revision: b.revisionNumber || b.revision || '',
-      description: b.make ? `Make: ${b.make} • Model: ${b.modelNumber || ''}` : b.description || '',
-      uom: b.uom || 'Nos',
-      hsn: b.hsnSac || '84799090',
-      rate: Number(b.standardCost || b.agreedRate || 0),
-      type: 'BO'
-    }));
-    return [...bos, ...rms];
-  }, [rmItems, boItems]);
+    const seen = new Set<string>();
+    const results: Array<{
+      key: string;
+      code: string;
+      name: string;
+      revision: string;
+      description: string;
+      uom: string;
+      hsn: string;
+      rate: number;
+      stockQty: number | null;
+      type: string;
+    }> = [];
 
-  const handleSelectMasterItem = (id: string, itemCode: string) => {
-    const found = availableMasterItems.find((m) => m.code === itemCode);
+    // 1. Store Inventory Items (Primary source)
+    storeItems.forEach((s: any, idx: number) => {
+      const code = String(s.itemCode || s.itemName || `INV-${idx + 1}`).trim();
+      const name = String(s.itemName || s.itemCode || `Item ${idx + 1}`).trim();
+      const revision = String(s.revision || '').trim();
+      const dedupKey = `${code.toUpperCase()}__${revision.toUpperCase()}`;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
+
+      const stockVal = Number(s.buckets?.accepted ?? s.acceptedQty ?? 0);
+      const loc = String(s.locationName || s.binLocation || '').trim();
+      results.push({
+        key: String(s.id || s._id || `inv-${dedupKey}-${idx}`),
+        code,
+        name,
+        revision,
+        description: loc ? `Store: ${loc}` : String(s.category || '').trim(),
+        uom: String(s.baseUom || s.uom || 'Nos').trim(),
+        hsn: String(s.hsnCode || s.hsnSac || '84799090').trim(),
+        rate: Number(s.unitRate || s.standardRate || s.pricePerUnit || 0),
+        stockQty: stockVal,
+        type: 'STORE'
+      });
+    });
+
+    // 2. Design FG / Master Items (Fallback / additional catalog items)
+    boItems.forEach((b: any, idx: number) => {
+      const code = String(b.itemCode || b.name || `ITEM-${idx + 1}`).trim();
+      const name = String(b.name || b.itemCode || `Item ${idx + 1}`).trim();
+      const revision = String(b.revision || b.revisionNumber || '').trim();
+      const dedupKey = `${code.toUpperCase()}__${revision.toUpperCase()}`;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
+
+      const descParts = [
+        b.make ? `Make: ${b.make}` : '',
+        b.modelNumber ? `Model: ${b.modelNumber}` : '',
+        b.description || ''
+      ].filter(Boolean);
+      results.push({
+        key: String(b.id || b._id || `fg-${dedupKey}-${idx}`),
+        code,
+        name,
+        revision,
+        description: descParts.join(' • '),
+        uom: String(b.uom || 'Nos').trim(),
+        hsn: String(b.hsnCode || b.hsnSac || '84799090').trim(),
+        rate: Number(b.standardCost || b.agreedRate || b.standardRate || 0),
+        stockQty: null,
+        type: String(b.classification || b.categoryName || 'MASTER').trim()
+      });
+    });
+
+    return results;
+  }, [storeItems, boItems]);
+
+  const storeSelectOptions = useMemo(() => {
+    return availableMasterItems.map((m) => ({
+      value: m.key,
+      label: `${m.name}${m.revision ? ` (${m.revision})` : ''}${m.stockQty !== null ? ` — Stock: ${m.stockQty} ${m.uom}` : ''}`,
+      group: m.type === 'STORE' ? 'Store Inventory' : 'Master Catalog'
+    }));
+  }, [availableMasterItems]);
+
+  const handleSelectStoreItemForRow = (rowId: string, selectedKey: string) => {
+    if (selectedKey === '__CUSTOM__') {
+      setCustomRowIds((prev) => ({ ...prev, [rowId]: true }));
+      return;
+    }
+    const found = availableMasterItems.find((m) => m.key === selectedKey);
     if (!found) return;
-
+    setCustomRowIds((prev) => ({ ...prev, [rowId]: false }));
     setLineItems((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        const qty = item.quantity || 1;
-        const rate = found.rate || item.rate || 0;
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        const qty = row.quantity || 1;
+        const rate = found.rate || row.rate || 0;
         return {
-          ...item,
+          ...row,
           itemCode: found.code,
           itemName: found.name,
-          revision: found.revision || item.revision || '',
-          description: found.description || item.description,
-          uom: found.uom || item.uom,
-          hsnCode: found.hsn || item.hsnCode,
-          rate: rate,
+          revision: found.revision || '',
+          description: found.description || '',
+          hsnCode: found.hsn || row.hsnCode || '84799090',
+          uom: found.uom || row.uom || 'Nos',
+          rate,
           amount: Math.round(qty * rate * 100) / 100
         };
       })
     );
+  };
+
+  const handleQuickAddByKey = (selectedKey: string) => {
+    if (!selectedKey) return;
+    const found = availableMasterItems.find((m) => m.key === selectedKey);
+    if (!found) return;
+
+    const newRow: PoLineItem = {
+      id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      itemCode: found.code,
+      itemName: found.name,
+      revision: found.revision || '',
+      description: found.description || '',
+      hsnCode: found.hsn || '84799090',
+      count: 0,
+      uom: found.uom || 'Nos',
+      quantity: 1,
+      rate: found.rate || 0,
+      amount: found.rate || 0
+    };
+
+    setLineItems((prev) => {
+      if (prev.length === 1 && !prev[0].itemName.trim() && !prev[0].itemCode.trim()) {
+        return [newRow];
+      }
+      return [...prev, newRow];
+    });
   };
 
   // Filtered rows for in-table search
@@ -516,6 +625,7 @@ export default function OutwardPurchaseOrderModal({
         poNumber: poNumber.trim().toUpperCase(),
         poType,
         poDate,
+        deliveryDate,
         projectId: selectedProjectId || 'GENERAL-STOCK',
         vendorId: selectedVendorId,
         vendorCode: selectedVendor?.vendorCode || '',
@@ -619,13 +729,19 @@ export default function OutwardPurchaseOrderModal({
         </div>
 
         {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 pb-44">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6 pb-48">
           {/* Section 1: Order Particulars & Header Details */}
-          <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-4.5 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5">
+            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900 pb-2.5 border-b border-slate-200/80">
+              <FileText size={14} className="text-orange-500" />
+              <span>Order Particulars</span>
+            </div>
+
+            {/* Row 1: PO Number, PO Date, Delivery Date */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {/* Outward PO Number */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                   Outward PO Number <span className="text-red-500">*</span>
                 </label>
                 <div className="relative">
@@ -634,14 +750,14 @@ export default function OutwardPurchaseOrderModal({
                     value={poNumber}
                     onChange={(e) => setPoNumber(e.target.value.toUpperCase())}
                     placeholder="e.g. PO-2026-0001"
-                    className={`w-full px-3 py-2 text-xs font-mono font-bold rounded-xl border transition-all ${
+                    className={`w-full px-3.5 py-2.5 text-xs font-mono font-bold rounded-xl border transition-all ${
                       isDuplicatePoNumber
                         ? 'border-red-400 bg-red-50/60 text-red-950 focus:border-red-500'
                         : 'border-slate-200 bg-white text-slate-900 focus:border-orange-500'
                     }`}
                   />
                   {isDuplicatePoNumber && (
-                    <div className="flex items-center gap-1 text-[11px] font-medium text-red-600 mt-1">
+                    <div className="flex items-center gap-1 text-[11px] font-medium text-red-600 mt-1.5">
                       <AlertCircle size={12} />
                       <span>PO Number already in use</span>
                     </div>
@@ -651,26 +767,43 @@ export default function OutwardPurchaseOrderModal({
 
               {/* PO Date */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                   PO Date <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="date"
                   value={poDate}
                   onChange={(e) => setPoDate(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
+                  className="w-full px-3.5 py-2.5 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
                 />
               </div>
 
+              {/* Delivery Date */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Delivery Date
+                </label>
+                <input
+                  type="date"
+                  value={deliveryDate}
+                  onChange={(e) => setDeliveryDate(e.target.value)}
+                  min={poDate || undefined}
+                  className="w-full px-3.5 py-2.5 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
+                />
+              </div>
+            </div>
+
+            {/* Row 2: Vendor / Supplier & Linked Work Order */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Vendor / Supplier */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                   Vendor / Supplier <span className="text-red-500">*</span>
                 </label>
                 <SmartSelect
                   value={selectedVendorId}
                   onChange={(e) => setSelectedVendorId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
+                  className="w-full px-3.5 py-2.5 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
                 >
                   <option value="">Select Vendor / Supplier...</option>
                   {vendors.map((v: any) => (
@@ -681,7 +814,7 @@ export default function OutwardPurchaseOrderModal({
                   ))}
                 </SmartSelect>
                 {selectedVendor && (
-                  <div className="text-[11px] text-slate-500 font-medium mt-1 truncate">
+                  <div className="text-[11px] text-slate-500 font-medium mt-1.5 truncate">
                     GSTIN: {selectedVendor.gstin || 'Unregistered'} • {selectedVendor.city || selectedVendor.paymentTerm || 'Standard'}
                   </div>
                 )}
@@ -689,13 +822,13 @@ export default function OutwardPurchaseOrderModal({
 
               {/* Linked Work Order / Project */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                   Linked Work Order (Optional)
                 </label>
                 <SmartSelect
                   value={selectedProjectId}
                   onChange={(e) => setSelectedProjectId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
+                  className="w-full px-3.5 py-2.5 text-xs font-mono font-bold rounded-xl border border-slate-200 bg-white text-slate-900 focus:border-orange-500"
                 >
                   <option value="">None (General Store / Inventory Stock)</option>
                   {projects.map((p: any) => (
@@ -709,28 +842,53 @@ export default function OutwardPurchaseOrderModal({
           </div>
 
           {/* Section 2: Line Items Table */}
-          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-            {/* Line Items Header */}
-            <div className="bg-slate-50/80 px-4.5 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xs">
+            {/* Line Items Header + Clean Search & Select Item Bar */}
+            <div className="bg-slate-50/80 px-5 py-4 border-b border-slate-200 rounded-t-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 shrink-0">
+                <Package size={15} className="text-orange-500" />
                 <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
                   Line Items
                 </span>
-                <span className="w-5 h-5 rounded-full bg-orange-100 text-orange-700 font-bold text-[11px] flex items-center justify-center">
+                <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 font-bold text-[11px]">
                   {lineItems.length}
                 </span>
               </div>
 
-              {/* Search in table */}
-              <div className="relative w-full sm:w-64">
-                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Find row, name, desc, HSN..."
-                  value={itemSearchFilter}
-                  onChange={(e) => setItemSearchFilter(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
-                />
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 lg:justify-end">
+                {/* Portal-Based Store Inventory Searchable Dropdown (Never Clipped) */}
+                <div className="w-full sm:w-80 lg:w-96">
+                  <SmartSelect
+                    value=""
+                    onChange={(e) => handleQuickAddByKey(e.target.value)}
+                    placeholder={`Quick Add from Store Inventory (${availableMasterItems.length})...`}
+                    searchPlaceholder="Search Store Inventory by name, code, rev..."
+                    className="w-full px-3.5 py-2 text-xs font-semibold rounded-xl border border-orange-200 bg-white text-slate-800 focus:border-orange-500"
+                    options={storeSelectOptions}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAddItemRow}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-all shrink-0 cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Add Custom Row</span>
+                </button>
+
+                {lineItems.length > 2 && (
+                  <div className="relative w-full sm:w-48">
+                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Filter rows..."
+                      value={itemSearchFilter}
+                      onChange={(e) => setItemSearchFilter(e.target.value)}
+                      className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -739,89 +897,127 @@ export default function OutwardPurchaseOrderModal({
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-100/70 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
                   <tr>
-                    <th className="py-2.5 px-3 w-10 text-center">#</th>
-                    <th className="py-2.5 px-3 min-w-[260px]">Item Name &amp; Revision *</th>
-                    <th className="py-2.5 px-3 min-w-[220px]">Description</th>
-                    <th className="py-2.5 px-3 w-32">HSN / SAC</th>
-                    <th className="py-2.5 px-3 w-28">UOM *</th>
-                    <th className="py-2.5 px-3 w-32">Quantity *</th>
-                    <th className="py-2.5 px-3 w-36">Rate (₹) *</th>
-                    <th className="py-2.5 px-3 w-20 text-center">GST %</th>
-                    <th className="py-2.5 px-3 w-36 text-right">Amount (₹)</th>
-                    <th className="py-2.5 px-3 w-12 text-center">Actions</th>
+                    <th className="py-3 px-3 w-10 text-center">#</th>
+                    <th className="py-3 px-3 min-w-[280px]">Item Name <span className="text-red-500 font-bold">*</span></th>
+                    <th className="py-3 px-3 w-28">Rev</th>
+                    <th className="py-3 px-3 w-32">HSN / SAC</th>
+                    <th className="py-3 px-3 w-28">UOM <span className="text-red-500 font-bold">*</span></th>
+                    <th className="py-3 px-3 w-28">Quantity <span className="text-red-500 font-bold">*</span></th>
+                    <th className="py-3 px-3 w-32">Rate (₹) <span className="text-red-500 font-bold">*</span></th>
+                    <th className="py-3 px-3 w-20 text-center">GST %</th>
+                    <th className="py-3 px-3 w-36 text-right">Amount (₹)</th>
+                    <th className="py-3 px-3 w-12 text-center">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-800">
                   {visibleLineItems.map((item, idx) => (
                     <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-2.5 px-3 text-center font-mono font-medium text-slate-400">
+                      <td className="py-3 px-3 text-center font-mono font-medium text-slate-400">
                         {idx + 1}
                       </td>
 
-                      {/* Item Name & Revision */}
-                      <td className="py-2.5 px-3 space-y-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            placeholder="Item Name"
-                            value={item.itemName}
-                            onChange={(e) => {
-                              handleUpdateItem(item.id, 'itemName', e.target.value);
-                              handleUpdateItem(item.id, 'itemCode', e.target.value);
-                            }}
-                            className="flex-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 focus:outline-hidden focus:border-orange-500"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Rev"
-                            value={item.revision || ''}
-                            onChange={(e) => handleUpdateItem(item.id, 'revision', e.target.value)}
-                            className="w-20 shrink-0 px-2 py-1 text-[11px] font-mono font-bold text-amber-800 bg-amber-50/60 rounded-lg border border-amber-200 focus:outline-hidden focus:border-orange-500"
-                          />
-                        </div>
-                        {availableMasterItems.length > 0 && (
-                          <SmartSelect
-                            value={item.itemCode}
-                            onChange={(e) => handleSelectMasterItem(item.id, e.target.value)}
-                            className="w-full px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200/80 bg-slate-50/80 focus:border-orange-500"
-                          >
-                            <option value="">Pick from Master (Optional)...</option>
-                            {availableMasterItems.map((m) => (
-                              <option key={m.code} value={m.code}>
-                                [{m.type}] {m.name}{m.revision ? ` (${m.revision})` : ''}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        )}
+                      {/* Item Name — Searchable Store Inventory Dropdown (Portal, Never Clipped) + Custom Toggle */}
+                      <td className="py-3 px-3">
+                        {(() => {
+                          const matchedStore = availableMasterItems.find(
+                            (m) =>
+                              (item.itemCode &&
+                                m.code.toUpperCase() === item.itemCode.toUpperCase() &&
+                                (!item.revision || m.revision.toUpperCase() === item.revision.toUpperCase())) ||
+                              (item.itemName && m.name.toLowerCase() === item.itemName.toLowerCase())
+                          );
+                          const isCustomMode =
+                            Boolean(customRowIds[item.id]) || (Boolean(item.itemName.trim()) && !matchedStore);
+
+                          if (isCustomMode) {
+                            return (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  placeholder="Type custom item name..."
+                                  value={item.itemName}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setLineItems((prev) =>
+                                      prev.map((row) =>
+                                        row.id === item.id
+                                          ? {
+                                              ...row,
+                                              itemName: val,
+                                              itemCode: !row.itemCode || row.itemCode === row.itemName ? val : row.itemCode
+                                            }
+                                          : row
+                                      )
+                                    );
+                                  }}
+                                  className={`flex-1 px-3 py-2 text-xs font-semibold rounded-xl border bg-white focus:outline-hidden focus:border-orange-500 ${
+                                    !item.itemName.trim() ? 'border-slate-200 border-l-2 border-l-red-400' : 'border-slate-200'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCustomRowIds((prev) => ({ ...prev, [item.id]: false }));
+                                    setLineItems((prev) =>
+                                      prev.map((row) =>
+                                        row.id === item.id ? { ...row, itemName: '', itemCode: '' } : row
+                                      )
+                                    );
+                                  }}
+                                  title="Switch to Store Inventory dropdown"
+                                  className="px-2 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-orange-50 hover:border-orange-200 text-[10px] font-bold text-slate-600 hover:text-orange-700 shrink-0 cursor-pointer"
+                                >
+                                  List
+                                </button>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <SmartSelect
+                              value={matchedStore?.key || ''}
+                              onChange={(e) => handleSelectStoreItemForRow(item.id, e.target.value)}
+                              placeholder="Select from Store Inventory..."
+                              searchPlaceholder="Search Store Inventory by name, code, rev..."
+                              className={`w-full px-3 py-2 text-xs font-semibold rounded-xl border bg-white focus:border-orange-500 ${
+                                !item.itemName.trim() ? 'border-slate-200 border-l-2 border-l-red-400' : 'border-slate-200'
+                              }`}
+                              options={[
+                                ...storeSelectOptions,
+                                { value: '__CUSTOM__', label: '+ Type Custom Item Name...', group: 'Custom' }
+                              ]}
+                            />
+                          );
+                        })()}
                       </td>
 
-                      {/* Description */}
-                      <td className="py-2.5 px-3">
+                      {/* Revision */}
+                      <td className="py-3 px-3">
                         <input
                           type="text"
-                          placeholder="Description / Specification..."
-                          value={item.description}
-                          onChange={(e) => handleUpdateItem(item.id, 'description', e.target.value)}
-                          className="w-full px-2.5 py-1.5 text-xs text-slate-700 rounded-lg border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
+                          placeholder="Rev"
+                          value={item.revision || ''}
+                          onChange={(e) => handleUpdateItem(item.id, 'revision', e.target.value)}
+                          className="w-full px-2.5 py-2 text-xs font-mono font-bold text-amber-800 bg-amber-50/60 rounded-xl border border-amber-200 focus:outline-hidden focus:border-orange-500"
                         />
                       </td>
 
                       {/* HSN / SAC */}
-                      <td className="py-2.5 px-3">
+                      <td className="py-3 px-3">
                         <input
                           type="text"
                           value={item.hsnCode}
                           onChange={(e) => handleUpdateItem(item.id, 'hsnCode', e.target.value)}
-                          className="w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-200 focus:outline-hidden focus:border-orange-500"
+                          className="w-full px-2.5 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
                         />
                       </td>
 
                       {/* UOM */}
-                      <td className="py-2.5 px-3">
+                      <td className="py-3 px-3">
                         <SmartSelect
                           value={item.uom}
                           onChange={(e) => handleUpdateItem(item.id, 'uom', e.target.value)}
-                          className="w-full px-2 py-1 text-xs font-semibold rounded-lg border border-slate-200 bg-white focus:border-orange-500"
+                          className="w-full px-2.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                         >
                           {COMMON_UOMS.map((u) => (
                             <option key={u} value={u}>
@@ -832,47 +1028,47 @@ export default function OutwardPurchaseOrderModal({
                       </td>
 
                       {/* Quantity */}
-                      <td className="py-2.5 px-3">
+                      <td className="py-3 px-3">
                         <input
                           type="number"
                           min={0}
                           step="any"
                           value={item.quantity}
                           onChange={(e) => handleUpdateItem(item.id, 'quantity', Number(e.target.value) || 0)}
-                          className="w-full px-2 py-1 text-xs font-mono font-semibold rounded-lg border border-slate-200 focus:outline-hidden focus:border-orange-500"
+                          className="w-full px-2.5 py-2 text-xs font-mono font-semibold rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
                         />
                       </td>
 
                       {/* Rate (₹) */}
-                      <td className="py-2.5 px-3">
+                      <td className="py-3 px-3">
                         <input
                           type="number"
                           min={0}
                           step="any"
                           value={item.rate}
                           onChange={(e) => handleUpdateItem(item.id, 'rate', Number(e.target.value) || 0)}
-                          className="w-full px-2 py-1 text-xs font-mono font-semibold text-slate-900 rounded-lg border border-slate-200 focus:outline-hidden focus:border-orange-500"
+                          className="w-full px-2.5 py-2 text-xs font-mono font-semibold text-slate-900 rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
                         />
                       </td>
 
                       {/* GST Tax Rate */}
-                      <td className="py-2.5 px-3 text-center">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs">
+                      <td className="py-3 px-3 text-center">
+                        <span className="inline-flex items-center px-2 py-1 rounded-lg font-mono text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                           {gstRate}%
                         </span>
                       </td>
 
                       {/* Amount (₹) */}
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
+                      <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                         {formatINR(item.amount)}
                       </td>
 
                       {/* Action */}
-                      <td className="py-2.5 px-3 text-center">
+                      <td className="py-3 px-3 text-center">
                         <button
                           type="button"
                           onClick={() => handleRemoveItemRow(item.id)}
-                          className="text-slate-400 hover:text-red-600 p-1 rounded-lg hover:bg-red-50 transition-colors"
+                          className="text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
                         >
                           <Trash2 size={14} />
                         </button>
@@ -884,14 +1080,14 @@ export default function OutwardPurchaseOrderModal({
             </div>
 
             {/* Bottom Add Row Bar */}
-            <div className="p-3 bg-slate-50/60 border-t border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-3.5 bg-slate-50/70 border-t border-slate-200 rounded-b-2xl flex items-center justify-between">
               <button
                 type="button"
                 onClick={handleAddItemRow}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-all"
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-all cursor-pointer"
               >
                 <Plus size={14} />
-                <span>Add Item</span>
+                <span>Add Custom Item</span>
               </button>
 
               <div className="text-xs text-slate-500 font-semibold">
@@ -904,18 +1100,18 @@ export default function OutwardPurchaseOrderModal({
           </div>
 
           {/* Section 3: Dual Column - Logistics / Packaging & Taxes / Grand Total */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Left Card: LOGISTICS, PACKAGING & NOTES */}
-            <div className="bg-slate-50/60 border border-slate-200 rounded-2xl p-4.5 space-y-3.5">
-              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900 pb-1 border-b border-slate-200/80">
+            <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900 pb-2.5 border-b border-slate-200/80">
                 <Truck size={14} className="text-orange-500" />
                 <span>Logistics, Packaging &amp; Notes</span>
               </div>
 
               {/* Freight Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                     Freight / Transport Mode
                   </label>
                   <input
@@ -923,11 +1119,11 @@ export default function OutwardPurchaseOrderModal({
                     value={freightTransportMode}
                     onChange={(e) => setFreightTransportMode(e.target.value)}
                     placeholder="e.g. Road Freight"
-                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                    className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-[11px] font-bold text-slate-700">
                       Freight Charges (₹)
                     </label>
@@ -947,15 +1143,15 @@ export default function OutwardPurchaseOrderModal({
                     step="any"
                     value={freightCharges}
                     onChange={(e) => setFreightCharges(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs font-mono font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                    className="w-full px-3.5 py-2 text-xs font-mono font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                   />
                 </div>
               </div>
 
               {/* Packaging Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                     Packaging Type
                   </label>
                   <input
@@ -963,11 +1159,11 @@ export default function OutwardPurchaseOrderModal({
                     value={packagingType}
                     onChange={(e) => setPackagingType(e.target.value)}
                     placeholder="e.g. Standard Packaging"
-                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                    className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                   />
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-[11px] font-bold text-slate-700">
                       Packaging Charges (₹)
                     </label>
@@ -987,14 +1183,14 @@ export default function OutwardPurchaseOrderModal({
                     step="any"
                     value={packagingCharges}
                     onChange={(e) => setPackagingCharges(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs font-mono font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                    className="w-full px-3.5 py-2 text-xs font-mono font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                   />
                 </div>
               </div>
 
-              {/* Payment & Delivery Plant */}
+              {/* Payment Terms */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                   Payment Terms
                 </label>
                 <input
@@ -1002,13 +1198,13 @@ export default function OutwardPurchaseOrderModal({
                   value={paymentTerms}
                   onChange={(e) => setPaymentTerms(e.target.value)}
                   placeholder="e.g. 30 Days Net"
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                  className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                 />
               </div>
 
               {/* Remarks */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                   Terms &amp; Conditions / Remarks
                 </label>
                 <textarea
@@ -1016,28 +1212,28 @@ export default function OutwardPurchaseOrderModal({
                   value={remarks}
                   onChange={(e) => setRemarks(e.target.value)}
                   placeholder="Payment terms, delivery schedule, test certificates required..."
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
+                  className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:border-orange-500"
                 />
               </div>
             </div>
 
             {/* Right Card: CONSOLIDATED GST & GRAND TOTAL */}
-            <div className="bg-slate-50/60 border border-slate-200 rounded-2xl p-4.5 space-y-3.5 flex flex-col justify-between">
+            <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 flex flex-col justify-between">
               <div>
-                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900 pb-1 border-b border-slate-200/80">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900 pb-2.5 border-b border-slate-200/80">
                   <IndianRupee size={14} className="text-orange-500" />
                   <span>Consolidated GST &amp; Grand Total</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                       GST Tax Type
                     </label>
                     <SmartSelect
                       value={taxType}
                       onChange={(e) => setTaxType(e.target.value as any)}
-                      className="w-full px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                      className="w-full px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                     >
                       <option value="INTRA_STATE">Intra-State (CGST + SGST)</option>
                       <option value="INTER_STATE">Inter-State (IGST)</option>
@@ -1045,13 +1241,13 @@ export default function OutwardPurchaseOrderModal({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
                       GST Tax Rate (%)
                     </label>
                     <SmartSelect
                       value={gstRate}
                       onChange={(e) => setGstRate(Number(e.target.value) || 0)}
-                      className="w-full px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
+                      className="w-full px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white focus:border-orange-500"
                     >
                       <option value={18}>18% GST (Standard)</option>
                       <option value={12}>12% GST</option>

@@ -147,23 +147,44 @@ export const formatProject = (p, poDoc = null, bomDoc = null, rateLookupMap = nu
     ? computeBomSummaryHelper(bomItems, attachedDrawings, bomDoc.summary)
     : null;
 
+  const revisionsArr = Array.isArray(p.contractValue?.revisions) ? p.contractValue.revisions : [];
+  const pendingRevision = p.contractValue?.pendingRevision || null;
+  const approvedRevisions = revisionsArr.filter((r) => !r.status || r.status === 'APPROVED');
+  const latestApprovedRevision =
+    approvedRevisions.length > 0 ? approvedRevisions[approvedRevisions.length - 1] : null;
+  const currentRevision =
+    approvedRevisions.length > 0
+      ? latestApprovedRevision.revisionCode || `REV-${approvedRevisions.length}`
+      : 'REV-0';
+
   return {
     ...p,
     _id: p.id,
     projectId: p.workOrderNumber || p.projectId,
     workOrderNumber: p.workOrderNumber || p.projectId,
+    orderType: p.orderType || '',
     productDescription: p.productDescription || '',
     customerCode: poDoc?.customer?.customerCode || p.contractValue?.customerCode || '',
     deliveryCommitmentDate: p.deliveryCommitmentDate || null,
     costCenter: p.contractValue?.costCenter || 'Modification',
     techSpec: p.contractValue?.techSpec || 'NA',
+    techSpecPdf: p.contractValue?.techSpecPdf || null,
+    techSpecPdfHistory: Array.isArray(p.contractValue?.techSpecPdfHistory)
+      ? p.contractValue.techSpecPdfHistory
+      : [],
+    afterSalesReports: Array.isArray(p.contractValue?.afterSalesReports)
+      ? p.contractValue.afterSalesReports
+      : [],
     poReceiptDate: poDoc?.poDate || p.contractValue?.poReceiptDate || null,
     poItems: Array.isArray(poDoc?.items) && poDoc.items.length > 0
       ? poDoc.items
       : Array.isArray(p.contractValue?.poItems)
       ? p.contractValue.poItems
       : [],
-    revisions: Array.isArray(p.contractValue?.revisions) ? p.contractValue.revisions : [],
+    revisions: revisionsArr,
+    currentRevision,
+    pendingRevision,
+    latestApprovedRevision,
     approvedById: p.approvedById || p.contractValue?.approvedById || null,
     approvedByName: p.approvedByName || p.contractValue?.approvedByName || '',
     approvedAt: p.approvedAt || p.contractValue?.approvedAt || null,
@@ -194,19 +215,48 @@ export const formatProject = (p, poDoc = null, bomDoc = null, rateLookupMap = nu
   };
 };
 
-export const generateNextWorkOrderNumber = async (policy = {}) => {
+const DEFAULT_ORDER_TYPE_PREFIXES = {
+  'POWER SECTOR': 'A',
+  'AUTOMOTIVE SECTOR': 'B',
+  'ELECTRICAL SECTOR': 'C',
+  'TABLE TOP SECTOR': 'D',
+  'MODIFICATION': 'SP',
+  'SPARES': 'Z'
+};
+
+export const generateNextWorkOrderNumber = async (policy = {}, orderType = '') => {
   const currentYear = new Date().getFullYear();
-  const woPrefix = String(policy.workOrderPrefix || 'WO')
+  const cleanOrderType = String(orderType || '').trim().toUpperCase();
+  const govRecord = await prisma.moduleGovernanceConfig
+    .findUnique({ where: { moduleKey: 'project-setup' } })
+    .catch(() => null);
+  const govPrefixPolicy =
+    govRecord && typeof govRecord.prefixPolicy === 'object' && govRecord.prefixPolicy !== null
+      ? govRecord.prefixPolicy
+      : {};
+  const mergedOrderTypePrefixes = {
+    ...DEFAULT_ORDER_TYPE_PREFIXES,
+    ...(typeof govPrefixPolicy.orderTypePrefixes === 'object' && govPrefixPolicy.orderTypePrefixes !== null
+      ? govPrefixPolicy.orderTypePrefixes
+      : {})
+  };
+  const resolvedBasePrefix =
+    (cleanOrderType && mergedOrderTypePrefixes[cleanOrderType]) ||
+    govPrefixPolicy.workOrderPrefix ||
+    policy.workOrderPrefix ||
+    'WO';
+  const woPrefix = String(resolvedBasePrefix)
     .trim()
     .replace(/-+$/, '')
     .toUpperCase() || 'WO';
-  const startSeq = Number(policy.workOrderStartSeq || policy.projectStartSeq) || 1001;
 
   const existingProjects = await prisma.project.findMany({
     select: { workOrderNumber: true, projectId: true }
   });
 
-  let maxSeq = startSeq - 1;
+  // Pure <PREFIX>-<AUTO_INCREMENT> format starting from 1 (no year, no zero-padding)
+  const targetLead = `${woPrefix}-`;
+  let maxSeq = 0;
   const usedNumbers = new Set();
 
   for (const prj of existingProjects) {
@@ -215,20 +265,22 @@ export const generateNextWorkOrderNumber = async (policy = {}) => {
     if (wo) usedNumbers.add(wo);
     if (pid) usedNumbers.add(pid);
 
-    const match = wo.match(/(\d+)$/);
-    if (match) {
-      const num = parseInt(match[1], 10);
-      if (!isNaN(num) && num >= startSeq && num < 1000000 && num > maxSeq) {
-        maxSeq = num;
+    if (wo.startsWith(targetLead)) {
+      const rest = wo.slice(targetLead.length);
+      if (/^\d+$/.test(rest)) {
+        const suffix = parseInt(rest, 10);
+        if (!isNaN(suffix) && suffix > maxSeq) {
+          maxSeq = suffix;
+        }
       }
     }
   }
 
-  let nextSeq = Math.max(maxSeq + 1, startSeq + existingProjects.length);
-  let candidate = `${woPrefix}-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
+  let nextSeq = Math.max(1, maxSeq + 1);
+  let candidate = `${targetLead}${nextSeq}`;
   while (usedNumbers.has(candidate)) {
     nextSeq++;
-    candidate = `${woPrefix}-${currentYear}-${String(nextSeq).padStart(4, '0')}`;
+    candidate = `${targetLead}${nextSeq}`;
   }
   return candidate;
 };
@@ -589,8 +641,9 @@ export const createProject = async (req, res, next) => {
       ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
     };
 
+    const rawOrderType = String(req.body.orderType || '').trim().toUpperCase();
     const rawWoInput = (req.body.workOrderNumber || req.body.projectId || '').trim().toUpperCase();
-    const workOrderNumber = rawWoInput || (await generateNextWorkOrderNumber(policy));
+    const workOrderNumber = rawWoInput || (await generateNextWorkOrderNumber(policy, rawOrderType));
     const projectId = workOrderNumber;
 
     const duplicateWo = await prisma.project.findFirst({
@@ -619,6 +672,7 @@ export const createProject = async (req, res, next) => {
       plantLocation,
       costCenter,
       techSpec,
+      techSpecPdf,
       stages
     } = req.body;
 
@@ -761,6 +815,7 @@ export const createProject = async (req, res, next) => {
       data: {
         projectId,
         workOrderNumber,
+        orderType: rawOrderType,
         projectName: projectName || `${resolvedCustomerName} — ${resolvedMachineModel}`,
         customerName: resolvedCustomerName,
         machineModel: resolvedMachineModel,
@@ -775,6 +830,8 @@ export const createProject = async (req, res, next) => {
           baseAmountINR: calculatedBaseAmount,
           costCenter: costCenter !== undefined ? String(costCenter).trim() : 'Modification',
           techSpec: techSpec !== undefined ? String(techSpec).trim() : 'NA',
+          techSpecPdf: techSpecPdf && typeof techSpecPdf === 'object' ? techSpecPdf : null,
+          techSpecPdfHistory: [],
           poReceiptDate: resolvedPoReceiptDate,
           poItems: resolvedPoItems,
           revisions: [],
@@ -1098,19 +1155,370 @@ export const updateProjectStage = async (req, res, next) => {
   }
 };
 
+const formatDateOnlyStr = (val) => {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val);
+  return d.toISOString().split('T')[0];
+};
+
+const buildProjectRevisionChanges = (existing, existingMilestones = [], body = {}) => {
+  const changes = [];
+  const pushIfChanged = (field, label, oldVal, newVal) => {
+    const a = String(oldVal ?? '').trim();
+    const b = String(newVal ?? '').trim();
+    if (a !== b) {
+      changes.push({ field, label, from: a || '—', to: b || '—' });
+    }
+  };
+
+  if (body.workOrderNumber !== undefined) {
+    pushIfChanged('workOrderNumber', 'Work Order No.', existing.workOrderNumber, String(body.workOrderNumber).trim().toUpperCase());
+  }
+  if (body.orderType !== undefined) {
+    pushIfChanged('orderType', 'Order Type', existing.orderType, String(body.orderType).trim().toUpperCase());
+  }
+  if (body.costCenter !== undefined) {
+    pushIfChanged('costCenter', 'Cost Center', existing.contractValue?.costCenter || '', String(body.costCenter).trim().toUpperCase());
+  }
+  if (body.techSpec !== undefined) {
+    pushIfChanged('techSpec', 'Tech Spec', existing.contractValue?.techSpec || 'NA', String(body.techSpec).trim() || 'NA');
+  }
+  if (body.techSpecPdf !== undefined) {
+    const oldPdf = existing.contractValue?.techSpecPdf || null;
+    const newPdf = body.techSpecPdf && typeof body.techSpecPdf === 'object' ? body.techSpecPdf : null;
+    const oldKey = String(oldPdf?.key || oldPdf?.url || oldPdf?.fileName || '').trim();
+    const newKey = String(newPdf?.key || newPdf?.url || newPdf?.fileName || '').trim();
+    if (oldKey !== newKey) {
+      changes.push({
+        field: 'techSpecPdf',
+        label: 'Technical Specification Sheet (PDF)',
+        from: oldPdf?.fileName || (oldKey ? 'Attached PDF' : 'None'),
+        to: newPdf?.fileName || (newKey ? 'Attached PDF' : 'Removed'),
+        oldUrl: oldPdf?.permanentUrl || oldPdf?.url || '',
+        newUrl: newPdf?.permanentUrl || newPdf?.url || ''
+      });
+    }
+  }
+  if (body.customerName !== undefined) {
+    pushIfChanged('customerName', 'Customer Name', existing.customerName, String(body.customerName).trim());
+  }
+  if (body.machineModel !== undefined) {
+    pushIfChanged('machineModel', 'Machine / Product Model', existing.machineModel, String(body.machineModel).trim());
+  }
+  if (body.productDescription !== undefined) {
+    pushIfChanged('productDescription', 'Product Description', existing.productDescription || '', String(body.productDescription).trim());
+  }
+  if (body.deliveryCommitmentDate !== undefined) {
+    pushIfChanged(
+      'deliveryCommitmentDate',
+      'Delivery Commitment Date',
+      formatDateOnlyStr(existing.deliveryCommitmentDate),
+      formatDateOnlyStr(body.deliveryCommitmentDate)
+    );
+  }
+  if (body.targetDispatchDate !== undefined) {
+    pushIfChanged(
+      'targetDispatchDate',
+      'Target Dispatch Date',
+      formatDateOnlyStr(existing.targetDispatchDate),
+      formatDateOnlyStr(body.targetDispatchDate)
+    );
+  }
+  if (body.contractValue && body.contractValue.amount !== undefined) {
+    pushIfChanged(
+      'contractValue',
+      'Contract Value',
+      Number(existing.contractValue?.amount || 0),
+      Number(body.contractValue.amount || 0)
+    );
+  }
+  if (Array.isArray(body.stages)) {
+    const oldStageSummary = existingMilestones
+      .map((m) => `${m.stageCode}:${formatDateOnlyStr(m.projectedDate || m.baselineDate)}`)
+      .join(', ');
+    const newStageSummary = body.stages
+      .map((s) => `${String(s.stageCode || s.stage || '').toUpperCase()}:${formatDateOnlyStr(s.targetDate)}`)
+      .join(', ');
+    if (oldStageSummary !== newStageSummary) {
+      changes.push({
+        field: 'stages',
+        label: 'Department Stages & Target Dates',
+        from: oldStageSummary || 'None',
+        to: newStageSummary || 'None'
+      });
+    }
+  }
+  return changes;
+};
+
+const applyProjectUpdatePayload = async ({
+  existing,
+  body,
+  user,
+  actorName,
+  actorRole,
+  contractValueOverrides = {}
+}) => {
+  const {
+    workOrderNumber: rawNewWo,
+    orderType: rawOrderTypeUpdate,
+    projectName,
+    customerName,
+    machineModel,
+    productDescription,
+    deliveryCommitmentDate,
+    targetDispatchDate,
+    plantLocation,
+    costCenter,
+    techSpec,
+    techSpecPdf,
+    contractValue,
+    status,
+    notes,
+    stages
+  } = body;
+
+  const nextWorkOrderNumber =
+    rawNewWo !== undefined && String(rawNewWo).trim()
+      ? String(rawNewWo).trim().toUpperCase()
+      : existing.workOrderNumber;
+
+  let resolvedContractValue = {
+    ...(typeof existing.contractValue === 'object' && existing.contractValue !== null ? existing.contractValue : {})
+  };
+  if (contractValue && typeof contractValue === 'object') {
+    resolvedContractValue = {
+      ...resolvedContractValue,
+      currency: contractValue.currency || existing.contractValue?.currency || 'INR',
+      amount: Number(contractValue.amount ?? existing.contractValue?.amount ?? 0),
+      exchangeRate: Number(contractValue.exchangeRate ?? existing.contractValue?.exchangeRate ?? 1),
+      baseAmountINR: Math.round(Number(contractValue.amount || 0) * Number(contractValue.exchangeRate || 1) * 100) / 100
+    };
+  }
+  if (costCenter !== undefined) {
+    resolvedContractValue.costCenter = String(costCenter).trim().toUpperCase() || 'MODIFICATION';
+  }
+  if (techSpec !== undefined) {
+    resolvedContractValue.techSpec = String(techSpec).trim() || 'NA';
+  }
+  if (techSpecPdf !== undefined) {
+    resolvedContractValue.techSpecPdf = techSpecPdf && typeof techSpecPdf === 'object' ? techSpecPdf : null;
+  }
+  resolvedContractValue = {
+    ...resolvedContractValue,
+    ...contractValueOverrides
+  };
+
+  const oldProjectId = existing.projectId;
+  const oldWoNumber = existing.workOrderNumber;
+
+  const updated = await prisma.project.update({
+    where: { id: existing.id },
+    data: {
+      workOrderNumber: nextWorkOrderNumber,
+      projectId: nextWorkOrderNumber,
+      orderType:
+        rawOrderTypeUpdate !== undefined
+          ? String(rawOrderTypeUpdate || '').trim().toUpperCase()
+          : existing.orderType,
+      projectName: projectName !== undefined ? String(projectName).trim() : existing.projectName,
+      customerName: customerName !== undefined ? String(customerName).trim() : existing.customerName,
+      machineModel: machineModel !== undefined ? String(machineModel).trim() : existing.machineModel,
+      productDescription: productDescription !== undefined ? String(productDescription).trim() : existing.productDescription,
+      deliveryCommitmentDate: deliveryCommitmentDate !== undefined ? (deliveryCommitmentDate ? new Date(deliveryCommitmentDate) : null) : existing.deliveryCommitmentDate,
+      targetDispatchDate: targetDispatchDate !== undefined ? (targetDispatchDate ? new Date(targetDispatchDate) : existing.targetDispatchDate) : existing.targetDispatchDate,
+      plantLocation: plantLocation !== undefined ? String(plantLocation).trim() : existing.plantLocation,
+      contractValue: resolvedContractValue,
+      status: status !== undefined ? String(status).trim() : existing.status,
+      notes: notes !== undefined ? String(notes).trim() : existing.notes,
+      updatedById: user?.id || null,
+      updatedByName: actorName
+    }
+  });
+
+  if (nextWorkOrderNumber !== oldProjectId || nextWorkOrderNumber !== oldWoNumber) {
+    const oldRefs = Array.from(new Set([oldProjectId, oldWoNumber].filter(Boolean)));
+    await prisma.milestone.updateMany({
+      where: { OR: [{ projectRefId: existing.id }, { projectId: { in: oldRefs } }] },
+      data: { projectId: nextWorkOrderNumber }
+    }).catch(() => {});
+    await prisma.departmentSubStage.updateMany({
+      where: { projectId: { in: oldRefs } },
+      data: { projectId: nextWorkOrderNumber }
+    }).catch(() => {});
+    await prisma.customerPo.updateMany({
+      where: {
+        OR: [
+          ...(existing.customerPoId ? [{ id: existing.customerPoId }] : []),
+          { convertedProjectId: { in: oldRefs } }
+        ]
+      },
+      data: { convertedProjectId: nextWorkOrderNumber }
+    }).catch(() => {});
+    await prisma.lead.updateMany({
+      where: { convertedProjectId: { in: oldRefs } },
+      data: { convertedProjectId: nextWorkOrderNumber }
+    }).catch(() => {});
+  }
+
+  if (Array.isArray(stages)) {
+    const currentMilestones = await prisma.milestone.findMany({
+      where: { projectRefId: existing.id }
+    });
+    const incomingCodes = new Set(
+      stages.map((s) => (s.stageCode || s.stage || '').toUpperCase()).filter(Boolean)
+    );
+
+    for (const cm of currentMilestones) {
+      if (!incomingCodes.has(cm.stageCode.toUpperCase())) {
+        await prisma.milestone.delete({ where: { id: cm.id } });
+      }
+    }
+
+    for (let idx = 0; idx < stages.length; idx++) {
+      const s = stages[idx];
+      const stageCode = (s.stageCode || s.stage || '').toUpperCase();
+      if (!stageCode) continue;
+
+      const targetDate = s.targetDate ? new Date(s.targetDate) : new Date();
+      const existingMilestone = currentMilestones.find(
+        (cm) => cm.stageCode.toUpperCase() === stageCode
+      );
+
+      if (existingMilestone) {
+        await prisma.milestone.update({
+          where: { id: existingMilestone.id },
+          data: {
+            title: s.title || s.stageName || existingMilestone.title,
+            order: idx + 1,
+            leadRole: s.leadRole || existingMilestone.leadRole,
+            weightPercent: Number(s.weightPercent ?? existingMilestone.weightPercent),
+            notes: s.notes !== undefined ? String(s.notes).trim() : existingMilestone.notes,
+            baselineDate: s.targetDate ? new Date(s.targetDate) : existingMilestone.baselineDate,
+            projectedDate: s.targetDate ? new Date(s.targetDate) : existingMilestone.projectedDate,
+            status: s.status !== undefined ? String(s.status).trim() : existingMilestone.status,
+            updatedById: user?.id || null,
+            updatedByName: actorName
+          }
+        });
+      } else {
+        const stageMaster = await prisma.stageMaster.findFirst({ where: { stageCode } });
+        const deptModule = s.departmentModule || stageMaster?.departmentModule || 'project-setup';
+        await prisma.milestone.create({
+          data: {
+            projectRefId: existing.id,
+            projectId: updated.workOrderNumber,
+            title: s.title || s.stageName || stageMaster?.title || stageCode,
+            stage: stageCode,
+            stageCode,
+            departmentModule: deptModule,
+            order: idx + 1,
+            leadRole: s.leadRole || stageMaster?.leadRole || 'Project Manager',
+            weightPercent: Number(s.weightPercent ?? stageMaster?.weightPercent ?? 10),
+            completionPercent: 0,
+            baselineDate: targetDate,
+            projectedDate: targetDate,
+            status: s.status || 'NOT_STARTED',
+            notes: s.notes || '',
+            remarks: [
+              {
+                text: s.notes ? `Stage added: ${s.notes}` : 'Stage added to Project.',
+                authorName: actorName,
+                authorRole: actorRole,
+                authorId: user?.id || null,
+                createdAt: new Date().toISOString()
+              }
+            ],
+            createdById: user?.id || null,
+            createdByName: actorName,
+            updatedById: user?.id || null,
+            updatedByName: actorName
+          }
+        });
+      }
+    }
+  }
+
+  if (status === undefined && existing.status !== 'CREATED') {
+    const latestMilestones = await prisma.milestone.findMany({
+      where: { projectRefId: existing.id }
+    });
+    let syncedStatus = existing.status;
+    if (latestMilestones.length === 0) {
+      syncedStatus = 'APPROVED';
+    } else {
+      const doneCount = latestMilestones.filter((m) => m.status === 'COMPLETED').length;
+      const activeCount = latestMilestones.filter(
+        (m) => m.status === 'IN_PROGRESS' || m.status === 'COMPLETED' || (m.completionPercent || 0) > 0
+      ).length;
+      if (doneCount === latestMilestones.length) {
+        syncedStatus = 'COMPLETED';
+      } else if (activeCount > 0) {
+        syncedStatus = 'IN_PROGRESS';
+      } else {
+        syncedStatus = 'ASSIGNED_TO_DEPARTMENT';
+      }
+    }
+    if (syncedStatus !== updated.status) {
+      await prisma.project.update({
+        where: { id: existing.id },
+        data: { status: syncedStatus }
+      });
+    }
+  }
+
+  return updated;
+};
+
+const fetchFormattedProjectById = async (projectId) => {
+  const fullProject = await prisma.project.findUnique({
+    where: { id: projectId },
+    include: {
+      milestones: {
+        orderBy: { order: 'asc' },
+        include: { subStages: { orderBy: { order: 'asc' } } }
+      }
+    }
+  });
+  if (!fullProject) return null;
+
+  let poDoc = null;
+  if (fullProject.customerPoId && UUID_REGEX.test(String(fullProject.customerPoId))) {
+    poDoc = await prisma.customerPo.findUnique({
+      where: { id: String(fullProject.customerPoId) },
+      include: { items: { orderBy: { slNo: 'asc' } }, customer: { select: { customerCode: true } } }
+    }).catch(() => null);
+  }
+  const bomDoc = await prisma.bom.findFirst({
+    where: {
+      OR: [
+        { projectId: { equals: String(fullProject.projectId || '').trim(), mode: 'insensitive' } },
+        { projectId: { equals: String(fullProject.workOrderNumber || '').trim(), mode: 'insensitive' } }
+      ]
+    }
+  }).catch(() => null);
+
+  return formatProject(fullProject, poDoc, bomDoc);
+};
+
 export const updateProject = async (req, res, next) => {
   try {
     const { id } = req.params;
     const isUuid = UUID_REGEX.test(id);
     const upperId = String(id).trim().toUpperCase();
     const existing = await prisma.project.findFirst({
-      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] }
+      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] },
+      include: { milestones: { orderBy: { order: 'asc' } } }
     });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Work Order not found.' });
     }
 
-    const config = await ensureProjectSetupConfig(req.user);
+    const [config, govRecord] = await Promise.all([
+      ensureProjectSetupConfig(req.user),
+      prisma.moduleGovernanceConfig.findUnique({ where: { moduleKey: 'project-setup' } }).catch(() => null)
+    ]);
     const policy = {
       ...DEFAULT_PROJECT_SETUP_POLICY,
       ...(typeof config.prefixLockPolicy === 'object' ? config.prefixLockPolicy : {})
@@ -1125,26 +1533,9 @@ export const updateProject = async (req, res, next) => {
 
     const actorName = getActorName(req.user);
     const actorRole = req.user?.role?.name || 'Project Manager';
-    const {
-      workOrderNumber: rawNewWo,
-      projectName,
-      customerName,
-      machineModel,
-      productDescription,
-      deliveryCommitmentDate,
-      targetDispatchDate,
-      plantLocation,
-      costCenter,
-      techSpec,
-      contractValue,
-      status,
-      notes,
-      stages
-    } = req.body;
-
     const nextWorkOrderNumber =
-      rawNewWo !== undefined && String(rawNewWo).trim()
-        ? String(rawNewWo).trim().toUpperCase()
+      req.body.workOrderNumber !== undefined && String(req.body.workOrderNumber).trim()
+        ? String(req.body.workOrderNumber).trim().toUpperCase()
         : existing.workOrderNumber;
 
     if (nextWorkOrderNumber !== existing.workOrderNumber || nextWorkOrderNumber !== existing.projectId) {
@@ -1162,182 +1553,179 @@ export const updateProject = async (req, res, next) => {
       }
     }
 
-    let resolvedContractValue = {
-      ...(typeof existing.contractValue === 'object' ? existing.contractValue : {})
-    };
-    if (contractValue && typeof contractValue === 'object') {
-      resolvedContractValue = {
-        ...resolvedContractValue,
-        currency: contractValue.currency || existing.contractValue?.currency || 'INR',
-        amount: Number(contractValue.amount ?? existing.contractValue?.amount ?? 0),
-        exchangeRate: Number(contractValue.exchangeRate ?? existing.contractValue?.exchangeRate ?? 1),
-        baseAmountINR: Math.round(Number(contractValue.amount || 0) * Number(contractValue.exchangeRate || 1) * 100) / 100
-      };
-    }
-    if (costCenter !== undefined) {
-      resolvedContractValue.costCenter = String(costCenter).trim() || 'Modification';
-    }
-    if (techSpec !== undefined) {
-      resolvedContractValue.techSpec = String(techSpec).trim() || 'NA';
-    }
-
-    const oldProjectId = existing.projectId;
-    const oldWoNumber = existing.workOrderNumber;
-
-    const updated = await prisma.project.update({
-      where: { id: existing.id },
-      data: {
-        workOrderNumber: nextWorkOrderNumber,
-        projectId: nextWorkOrderNumber,
-        projectName: projectName !== undefined ? String(projectName).trim() : existing.projectName,
-        customerName: customerName !== undefined ? String(customerName).trim() : existing.customerName,
-        machineModel: machineModel !== undefined ? String(machineModel).trim() : existing.machineModel,
-        productDescription: productDescription !== undefined ? String(productDescription).trim() : existing.productDescription,
-        deliveryCommitmentDate: deliveryCommitmentDate !== undefined ? (deliveryCommitmentDate ? new Date(deliveryCommitmentDate) : null) : existing.deliveryCommitmentDate,
-        targetDispatchDate: targetDispatchDate !== undefined ? (targetDispatchDate ? new Date(targetDispatchDate) : existing.targetDispatchDate) : existing.targetDispatchDate,
-        plantLocation: plantLocation !== undefined ? String(plantLocation).trim() : existing.plantLocation,
-        contractValue: resolvedContractValue,
-        status: status !== undefined ? String(status).trim() : existing.status,
-        notes: notes !== undefined ? String(notes).trim() : existing.notes,
-        updatedById: req.user?.id || null,
-        updatedByName: actorName
-      }
-    });
-
-    // Propagate Work Order Number change to child records if edited
-    if (nextWorkOrderNumber !== oldProjectId || nextWorkOrderNumber !== oldWoNumber) {
-      const oldRefs = Array.from(new Set([oldProjectId, oldWoNumber].filter(Boolean)));
-      await prisma.milestone.updateMany({
-        where: { OR: [{ projectRefId: existing.id }, { projectId: { in: oldRefs } }] },
-        data: { projectId: nextWorkOrderNumber }
-      }).catch(() => {});
-      await prisma.departmentSubStage.updateMany({
-        where: { projectId: { in: oldRefs } },
-        data: { projectId: nextWorkOrderNumber }
-      }).catch(() => {});
-      await prisma.customerPo.updateMany({
-        where: {
-          OR: [
-            ...(existing.customerPoId ? [{ id: existing.customerPoId }] : []),
-            { convertedProjectId: { in: oldRefs } }
-          ]
-        },
-        data: { convertedProjectId: nextWorkOrderNumber }
-      }).catch(() => {});
-      await prisma.lead.updateMany({
-        where: { convertedProjectId: { in: oldRefs } },
-        data: { convertedProjectId: nextWorkOrderNumber }
-      }).catch(() => {});
-    }
-
-    if (Array.isArray(stages)) {
-      const currentMilestones = await prisma.milestone.findMany({
-        where: { projectRefId: existing.id }
-      });
-      const incomingCodes = new Set(
-        stages.map((s) => (s.stageCode || s.stage || '').toUpperCase()).filter(Boolean)
-      );
-
-      // Remove stages deleted by the user in edit mode
-      for (const cm of currentMilestones) {
-        if (!incomingCodes.has(cm.stageCode.toUpperCase())) {
-          await prisma.milestone.delete({ where: { id: cm.id } });
-        }
-      }
-
-      // Update existing stages or create newly added stages
-      for (let idx = 0; idx < stages.length; idx++) {
-        const s = stages[idx];
-        const stageCode = (s.stageCode || s.stage || '').toUpperCase();
-        if (!stageCode) continue;
-
-        const targetDate = s.targetDate ? new Date(s.targetDate) : new Date();
-        const existingMilestone = currentMilestones.find(
-          (cm) => cm.stageCode.toUpperCase() === stageCode
-        );
-
-        if (existingMilestone) {
-          await prisma.milestone.update({
-            where: { id: existingMilestone.id },
-            data: {
-              title: s.title || s.stageName || existingMilestone.title,
-              order: idx + 1,
-              leadRole: s.leadRole || existingMilestone.leadRole,
-              weightPercent: Number(s.weightPercent ?? existingMilestone.weightPercent),
-              notes: s.notes !== undefined ? String(s.notes).trim() : existingMilestone.notes,
-              baselineDate: s.targetDate ? new Date(s.targetDate) : existingMilestone.baselineDate,
-              projectedDate: s.targetDate ? new Date(s.targetDate) : existingMilestone.projectedDate,
-              status: s.status !== undefined ? String(s.status).trim() : existingMilestone.status,
-              updatedById: req.user?.id || null,
-              updatedByName: actorName
-            }
-          });
-        } else {
-          const stageMaster = await prisma.stageMaster.findFirst({ where: { stageCode } });
-          const deptModule = s.departmentModule || stageMaster?.departmentModule || 'project-setup';
-          await prisma.milestone.create({
-            data: {
-              projectRefId: existing.id,
-              projectId: updated.workOrderNumber,
-              title: s.title || s.stageName || stageMaster?.title || stageCode,
-              stage: stageCode,
-              stageCode,
-              departmentModule: deptModule,
-              order: idx + 1,
-              leadRole: s.leadRole || stageMaster?.leadRole || 'Project Manager',
-              weightPercent: Number(s.weightPercent ?? stageMaster?.weightPercent ?? 10),
-              completionPercent: 0,
-              baselineDate: targetDate,
-              projectedDate: targetDate,
-              status: s.status || 'NOT_STARTED',
-              notes: s.notes || '',
-              remarks: [
-                {
-                  text: s.notes ? `Stage added: ${s.notes}` : 'Stage added to Project.',
-                  authorName: actorName,
-                  authorRole: actorRole,
-                  authorId: req.user?.id || null,
-                  createdAt: new Date().toISOString()
-                }
-              ],
-              createdById: req.user?.id || null,
-              createdByName: actorName,
-              updatedById: req.user?.id || null,
-              updatedByName: actorName
-            }
-          });
-        }
-      }
-    }
-
-    // If project is already approved (not in CREATED pending-approval state), sync status with stages
-    if (status === undefined && existing.status !== 'CREATED') {
-      const latestMilestones = await prisma.milestone.findMany({
-        where: { projectRefId: existing.id }
-      });
-      let syncedStatus = existing.status;
-      if (latestMilestones.length === 0) {
-        syncedStatus = 'APPROVED';
-      } else {
-        const doneCount = latestMilestones.filter((m) => m.status === 'COMPLETED').length;
-        const activeCount = latestMilestones.filter(
-          (m) => m.status === 'IN_PROGRESS' || m.status === 'COMPLETED' || (m.completionPercent || 0) > 0
-        ).length;
-        if (doneCount === latestMilestones.length) {
-          syncedStatus = 'COMPLETED';
-        } else if (activeCount > 0) {
-          syncedStatus = 'IN_PROGRESS';
-        } else {
-          syncedStatus = 'ASSIGNED_TO_DEPARTMENT';
-        }
-      }
-      if (syncedStatus !== updated.status) {
-        await prisma.project.update({
-          where: { id: existing.id },
-          data: { status: syncedStatus }
+    // If Work Order has already passed first approval, block direct Edit and require formal Revision submission
+    const isAlreadyApproved = existing.status !== 'CREATED';
+    if (isAlreadyApproved) {
+      if (req.body.isRevisionSubmission !== true) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'This Work Order is already approved and cannot be edited directly. Please use the Revise Work Order button to raise a formal revision.'
         });
       }
+      const revisionReason = String(req.body.revisionReason || '').trim();
+      if (!revisionReason) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter a Revision Description explaining what changed in this approved Work Order.'
+        });
+      }
+
+      const existingCv = typeof existing.contractValue === 'object' && existing.contractValue !== null
+        ? existing.contractValue
+        : {};
+      const existingRevisions = Array.isArray(existingCv.revisions) ? existingCv.revisions : [];
+      const nextRevNum = existingRevisions.length + 1;
+      const revisionCode = `REV-${nextRevNum}`;
+      const changes = buildProjectRevisionChanges(existing, existing.milestones || [], req.body);
+      const revisionRule = govRecord?.approvalPolicy?.workOrderRevision || { enabled: true };
+      const requiresRevisionApproval = revisionRule.enabled !== false;
+      const nowIso = new Date().toISOString();
+
+      const revisionQty = String(req.body.revisionQty || '1').trim() || '1';
+      const revisionUnit = String(req.body.revisionUnit || 'Nos.').trim() || 'Nos.';
+
+      if (requiresRevisionApproval) {
+        const pendingRevision = {
+          slNo: nextRevNum,
+          revisionCode,
+          description: revisionReason,
+          qty: revisionQty,
+          unit: revisionUnit,
+          date: nowIso,
+          revisedById: req.user?.id || null,
+          revisedBy: actorName,
+          status: 'PENDING_APPROVAL',
+          changes,
+          proposedPayload: {
+            workOrderNumber: req.body.workOrderNumber,
+            orderType: req.body.orderType,
+            projectName: req.body.projectName,
+            customerName: req.body.customerName,
+            machineModel: req.body.machineModel,
+            productDescription: req.body.productDescription,
+            deliveryCommitmentDate: req.body.deliveryCommitmentDate,
+            targetDispatchDate: req.body.targetDispatchDate,
+            plantLocation: req.body.plantLocation,
+            costCenter: req.body.costCenter,
+            techSpec: req.body.techSpec,
+            techSpecPdf: req.body.techSpecPdf,
+            contractValue: req.body.contractValue,
+            notes: req.body.notes,
+            stages: req.body.stages
+          }
+        };
+
+        await prisma.project.update({
+          where: { id: existing.id },
+          data: {
+            contractValue: {
+              ...existingCv,
+              pendingRevision
+            },
+            updatedById: req.user?.id || null,
+            updatedByName: actorName
+          }
+        });
+
+        await logAuditEvent({
+          req,
+          action: 'PROJECT_REVISION_SUBMITTED',
+          module: 'project-setup',
+          entityId: existing.id,
+          entityType: 'Project',
+          notes: `Work Order ${existing.workOrderNumber} ${revisionCode} submitted for Revision Approval by ${actorName}: ${revisionReason}`
+        });
+
+        const formatted = await fetchFormattedProjectById(existing.id);
+        return res.status(200).json({
+          success: true,
+          revisionPending: true,
+          message: `All set! ${revisionCode} for ${existing.workOrderNumber} has been submitted for Work Order Revision Approval.`,
+          project: formatted
+        });
+      }
+
+      const approvedRevisionEntry = {
+        slNo: nextRevNum,
+        revisionCode,
+        description: revisionReason,
+        qty: revisionQty,
+        unit: revisionUnit,
+        date: nowIso,
+        revisedById: req.user?.id || null,
+        revisedBy: actorName,
+        status: 'APPROVED',
+        changes,
+        approvedById: req.user?.id || null,
+        approvedByName: actorName,
+        approvedAt: nowIso,
+        approvalRemark: 'Auto-approved (Revision Approval disabled in Master Settings)',
+        acknowledgedModules: []
+      };
+
+      const existingPdfHistory = Array.isArray(existingCv.techSpecPdfHistory)
+        ? [...existingCv.techSpecPdfHistory]
+        : [];
+      const prevPdf = existingCv.techSpecPdf || null;
+      const nextPdf =
+        req.body.techSpecPdf !== undefined
+          ? req.body.techSpecPdf && typeof req.body.techSpecPdf === 'object'
+            ? req.body.techSpecPdf
+            : null
+          : prevPdf;
+      const prevPdfKey = String(prevPdf?.key || prevPdf?.url || prevPdf?.fileName || '').trim();
+      const nextPdfKey = String(nextPdf?.key || nextPdf?.url || nextPdf?.fileName || '').trim();
+      if (prevPdf && prevPdfKey !== nextPdfKey) {
+        const prevRevCode = existingRevisions.length > 0
+          ? existingRevisions[existingRevisions.length - 1].revisionCode || `REV-${existingRevisions.length}`
+          : 'REV-0';
+        existingPdfHistory.push({
+          ...prevPdf,
+          revisionCode: prevRevCode,
+          archivedAt: nowIso,
+          supersededBy: revisionCode
+        });
+      }
+
+      const updated = await applyProjectUpdatePayload({
+        existing,
+        body: req.body,
+        user: req.user,
+        actorName,
+        actorRole,
+        contractValueOverrides: {
+          revisions: [...existingRevisions, approvedRevisionEntry],
+          techSpecPdfHistory: existingPdfHistory,
+          pendingRevision: null
+        }
+      });
+
+      await logAuditEvent({
+        req,
+        action: 'PROJECT_REVISION_APPROVED',
+        module: 'project-setup',
+        entityId: updated.id,
+        entityType: 'Project',
+        notes: `Work Order ${updated.workOrderNumber} revised to ${revisionCode} (direct release) by ${actorName}: ${revisionReason}`
+      });
+
+      const formatted = await fetchFormattedProjectById(updated.id);
+      return res.status(200).json({
+        success: true,
+        revisionApproved: true,
+        message: `All set! Work Order ${updated.workOrderNumber} revised to ${revisionCode} and alerts sent to attached stages.`,
+        project: formatted
+      });
     }
+
+    const updated = await applyProjectUpdatePayload({
+      existing,
+      body: req.body,
+      user: req.user,
+      actorName,
+      actorRole
+    });
 
     await logAuditEvent({
       req,
@@ -1348,29 +1736,427 @@ export const updateProject = async (req, res, next) => {
       notes: `Work Order ${updated.workOrderNumber} updated.`
     });
 
-    const fullProject = await prisma.project.findUnique({
-      where: { id: updated.id },
-      include: {
-        milestones: {
-          orderBy: { order: 'asc' },
-          include: { subStages: { orderBy: { order: 'asc' } } }
+    const formatted = await fetchFormattedProjectById(updated.id);
+    return res.status(200).json({
+      success: true,
+      message: `All set! Work Order ${updated.workOrderNumber} updated successfully.`,
+      project: formatted
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const approveProjectRevision = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const isUuid = UUID_REGEX.test(id);
+    const upperId = String(id).trim().toUpperCase();
+    const existing = await prisma.project.findFirst({
+      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] },
+      include: { milestones: { orderBy: { order: 'asc' } } }
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Work Order not found.' });
+    }
+
+    const existingCv = typeof existing.contractValue === 'object' && existing.contractValue !== null
+      ? existing.contractValue
+      : {};
+    const pendingRevision = existingCv.pendingRevision;
+    if (!pendingRevision) {
+      return res.status(400).json({
+        success: false,
+        message: 'There is no pending revision waiting for approval on this Work Order.'
+      });
+    }
+
+    const govRecord = await prisma.moduleGovernanceConfig
+      .findUnique({ where: { moduleKey: 'project-setup' } })
+      .catch(() => null);
+    const revRule = govRecord?.approvalPolicy?.workOrderRevision || null;
+    const revApproverIds = Array.isArray(revRule?.approverIds) ? revRule.approverIds.filter(Boolean) : [];
+    const allowAll = revRule && (revRule.enabled === false || revRule.mode === 'ALL_USERS');
+
+    if (!allowAll) {
+      if (revApproverIds.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'No revision approver is configured yet. Please assign approvers under Project Setup > Masters > Settings > Approval Workflow > Work Order Revision Approval.'
+        });
+      }
+      if (!revApproverIds.includes(req.user?.id)) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'Just a heads up: only authorized approvers configured under Work Order Revision Approval can approve this revision.'
+        });
+      }
+    }
+
+    const actorName = getActorName(req.user);
+    const actorRole = req.user?.role?.name || 'Project Approver';
+    const approvalRemark =
+      typeof req.body?.approvalRemark === 'string' ? req.body.approvalRemark.trim() : '';
+    const nowIso = new Date().toISOString();
+    const existingRevisions = Array.isArray(existingCv.revisions) ? existingCv.revisions : [];
+
+    const approvedRevisionEntry = {
+      slNo: pendingRevision.slNo || existingRevisions.length + 1,
+      revisionCode: pendingRevision.revisionCode || `REV-${existingRevisions.length + 1}`,
+      description: pendingRevision.description || 'Work Order revised',
+      qty: pendingRevision.qty || '1',
+      unit: pendingRevision.unit || 'Nos.',
+      date: pendingRevision.date || nowIso,
+      revisedById: pendingRevision.revisedById || null,
+      revisedBy: pendingRevision.revisedBy || actorName,
+      status: 'APPROVED',
+      changes: Array.isArray(pendingRevision.changes) ? pendingRevision.changes : [],
+      approvedById: req.user?.id || null,
+      approvedByName: actorName,
+      approvedAt: nowIso,
+      approvalRemark,
+      acknowledgedModules: []
+    };
+
+    const existingPdfHistory = Array.isArray(existingCv.techSpecPdfHistory)
+      ? [...existingCv.techSpecPdfHistory]
+      : [];
+    const prevPdf = existingCv.techSpecPdf || null;
+    const proposedPdf =
+      pendingRevision.proposedPayload?.techSpecPdf !== undefined
+        ? pendingRevision.proposedPayload.techSpecPdf &&
+          typeof pendingRevision.proposedPayload.techSpecPdf === 'object'
+          ? pendingRevision.proposedPayload.techSpecPdf
+          : null
+        : prevPdf;
+    const prevPdfKey = String(prevPdf?.key || prevPdf?.url || prevPdf?.fileName || '').trim();
+    const proposedPdfKey = String(proposedPdf?.key || proposedPdf?.url || proposedPdf?.fileName || '').trim();
+    if (prevPdf && prevPdfKey !== proposedPdfKey) {
+      const prevRevCode = existingRevisions.length > 0
+        ? existingRevisions[existingRevisions.length - 1].revisionCode || `REV-${existingRevisions.length}`
+        : 'REV-0';
+      existingPdfHistory.push({
+        ...prevPdf,
+        revisionCode: prevRevCode,
+        archivedAt: nowIso,
+        supersededBy: approvedRevisionEntry.revisionCode
+      });
+    }
+
+    const updated = await applyProjectUpdatePayload({
+      existing,
+      body: pendingRevision.proposedPayload || {},
+      user: req.user,
+      actorName,
+      actorRole,
+      contractValueOverrides: {
+        revisions: [...existingRevisions, approvedRevisionEntry],
+        techSpecPdfHistory: existingPdfHistory,
+        pendingRevision: null
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'PROJECT_REVISION_APPROVED',
+      module: 'project-setup',
+      entityId: updated.id,
+      entityType: 'Project',
+      notes: `Work Order ${updated.workOrderNumber} ${approvedRevisionEntry.revisionCode} approved by ${actorName}.`
+    });
+
+    const formatted = await fetchFormattedProjectById(updated.id);
+    return res.status(200).json({
+      success: true,
+      message: `All set! ${approvedRevisionEntry.revisionCode} for ${updated.workOrderNumber} is approved and revision alerts are now live across attached modules.`,
+      project: formatted
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectProjectRevision = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const isUuid = UUID_REGEX.test(id);
+    const upperId = String(id).trim().toUpperCase();
+    const existing = await prisma.project.findFirst({
+      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] }
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Work Order not found.' });
+    }
+
+    const existingCv = typeof existing.contractValue === 'object' && existing.contractValue !== null
+      ? existing.contractValue
+      : {};
+    const pendingRevision = existingCv.pendingRevision;
+    if (!pendingRevision) {
+      return res.status(400).json({
+        success: false,
+        message: 'There is no pending revision to reject on this Work Order.'
+      });
+    }
+
+    const govRecord = await prisma.moduleGovernanceConfig
+      .findUnique({ where: { moduleKey: 'project-setup' } })
+      .catch(() => null);
+    const revRule = govRecord?.approvalPolicy?.workOrderRevision || null;
+    const revApproverIds = Array.isArray(revRule?.approverIds) ? revRule.approverIds.filter(Boolean) : [];
+    const allowAll = revRule && (revRule.enabled === false || revRule.mode === 'ALL_USERS');
+
+    if (!allowAll) {
+      if (revApproverIds.length === 0 || !revApproverIds.includes(req.user?.id)) {
+        return res.status(403).json({
+          success: false,
+          message:
+            'Just a heads up: only authorized approvers configured under Work Order Revision Approval can reject this revision.'
+        });
+      }
+    }
+
+    const actorName = getActorName(req.user);
+    const rejectionRemark =
+      typeof req.body?.approvalRemark === 'string' ? req.body.approvalRemark.trim() : '';
+
+    await prisma.project.update({
+      where: { id: existing.id },
+      data: {
+        contractValue: {
+          ...existingCv,
+          pendingRevision: null,
+          lastRejectedRevision: {
+            revisionCode: pendingRevision.revisionCode,
+            description: pendingRevision.description,
+            rejectedByName: actorName,
+            rejectedAt: new Date().toISOString(),
+            remark: rejectionRemark
+          }
+        },
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'PROJECT_REVISION_REJECTED',
+      module: 'project-setup',
+      entityId: existing.id,
+      entityType: 'Project',
+      notes: `Work Order ${existing.workOrderNumber} ${pendingRevision.revisionCode} rejected by ${actorName}.`
+    });
+
+    const formatted = await fetchFormattedProjectById(existing.id);
+    return res.status(200).json({
+      success: true,
+      message: `${pendingRevision.revisionCode} for ${existing.workOrderNumber} was rejected and the previous approved Work Order remains active.`,
+      project: formatted
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const acknowledgeProjectRevision = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const moduleKey = String(req.body?.moduleKey || '').trim().toLowerCase();
+    const targetRevCode = String(req.body?.revisionCode || '').trim().toUpperCase();
+    const ackComment = String(req.body?.comment || '').trim();
+    if (!moduleKey) {
+      return res.status(400).json({ success: false, message: 'Module key is required to acknowledge revision.' });
+    }
+
+    const isUuid = UUID_REGEX.test(id);
+    const upperId = String(id).trim().toUpperCase();
+    const existing = await prisma.project.findFirst({
+      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] }
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Work Order not found.' });
+    }
+
+    const existingCv = typeof existing.contractValue === 'object' && existing.contractValue !== null
+      ? existing.contractValue
+      : {};
+    const revisions = Array.isArray(existingCv.revisions) ? [...existingCv.revisions] : [];
+    if (revisions.length === 0) {
+      return res.status(400).json({ success: false, message: 'No revisions found on this Work Order.' });
+    }
+
+    const actorName = getActorName(req.user);
+    const nowIso = new Date().toISOString();
+
+    let targetIndex = -1;
+    if (targetRevCode) {
+      targetIndex = revisions.findIndex(
+        (r) => String(r.revisionCode || '').toUpperCase() === targetRevCode
+      );
+    }
+    if (targetIndex === -1) {
+      for (let i = revisions.length - 1; i >= 0; i--) {
+        if (!revisions[i].status || revisions[i].status === 'APPROVED') {
+          targetIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (targetIndex >= 0) {
+      const targetRev = { ...revisions[targetIndex] };
+      const acks = Array.isArray(targetRev.acknowledgedModules) ? [...targetRev.acknowledgedModules] : [];
+      if (!acks.some((a) => String(a.moduleKey || '').toLowerCase() === moduleKey)) {
+        acks.push({
+          moduleKey,
+          acknowledgedById: req.user?.id || null,
+          acknowledgedByName: actorName,
+          acknowledgedAt: nowIso,
+          comment: ackComment
+        });
+      }
+      targetRev.acknowledgedModules = acks;
+      revisions[targetIndex] = targetRev;
+    }
+
+    await prisma.project.update({
+      where: { id: existing.id },
+      data: {
+        contractValue: {
+          ...existingCv,
+          revisions
         }
       }
     });
 
-    const bomDoc = await prisma.bom.findFirst({
-      where: {
-        OR: [
-          { projectId: { equals: String(fullProject?.projectId || '').trim(), mode: 'insensitive' } },
-          { projectId: { equals: String(fullProject?.workOrderNumber || '').trim(), mode: 'insensitive' } }
-        ]
-      }
-    }).catch(() => null);
-
-    res.status(200).json({
+    const formatted = await fetchFormattedProjectById(existing.id);
+    return res.status(200).json({
       success: true,
-      message: `All set! Work Order ${updated.workOrderNumber} updated successfully.`,
-      project: formatProject(fullProject, null, bomDoc)
+      message: 'Revision alert acknowledged.',
+      project: formatted
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const addProjectAfterSalesReport = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const isUuid = UUID_REGEX.test(id);
+    const upperId = String(id).trim().toUpperCase();
+    const existing = await prisma.project.findFirst({
+      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] }
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Work Order not found.' });
+    }
+
+    const { reportType = 'COMMISSIONING_REPORT', title = '', fileName, key, url, permanentUrl } = req.body;
+    if (!fileName || (!url && !permanentUrl)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please upload a PDF file before saving.'
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const existingCv =
+      typeof existing.contractValue === 'object' && existing.contractValue !== null
+        ? existing.contractValue
+        : {};
+    const currentReports = Array.isArray(existingCv.afterSalesReports)
+      ? [...existingCv.afterSalesReports]
+      : [];
+
+    const newReport = {
+      id: `asr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      reportType: String(reportType || 'COMMISSIONING_REPORT').toUpperCase(),
+      title: String(title || '').trim(),
+      fileName: String(fileName).trim(),
+      key: String(key || '').trim(),
+      url: String(url || '').trim(),
+      permanentUrl: String(permanentUrl || url || '').trim(),
+      uploadedAt: new Date().toISOString(),
+      uploadedById: req.user?.id || null,
+      uploadedByName: actorName
+    };
+
+    await prisma.project.update({
+      where: { id: existing.id },
+      data: {
+        contractValue: {
+          ...existingCv,
+          afterSalesReports: [newReport, ...currentReports]
+        },
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'AFTER_SALES_REPORT_ATTACHED',
+      module: 'after-sales',
+      entityId: existing.id,
+      entityType: 'Project',
+      notes: `${newReport.reportType} PDF "${newReport.fileName}" attached to Work Order ${existing.workOrderNumber}.`
+    });
+
+    const formatted = await fetchFormattedProjectById(existing.id);
+    return res.status(200).json({
+      success: true,
+      message: `All set! "${newReport.fileName}" attached to ${existing.workOrderNumber}.`,
+      report: newReport,
+      project: formatted
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteProjectAfterSalesReport = async (req, res, next) => {
+  try {
+    const { id, reportId } = req.params;
+    const isUuid = UUID_REGEX.test(id);
+    const upperId = String(id).trim().toUpperCase();
+    const existing = await prisma.project.findFirst({
+      where: isUuid ? { id } : { OR: [{ workOrderNumber: upperId }, { projectId: upperId }] }
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Work Order not found.' });
+    }
+
+    const actorName = getActorName(req.user);
+    const existingCv =
+      typeof existing.contractValue === 'object' && existing.contractValue !== null
+        ? existing.contractValue
+        : {};
+    const currentReports = Array.isArray(existingCv.afterSalesReports)
+      ? existingCv.afterSalesReports
+      : [];
+    const nextReports = currentReports.filter((r) => String(r.id) !== String(reportId));
+
+    await prisma.project.update({
+      where: { id: existing.id },
+      data: {
+        contractValue: {
+          ...existingCv,
+          afterSalesReports: nextReports
+        },
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    const formatted = await fetchFormattedProjectById(existing.id);
+    return res.status(200).json({
+      success: true,
+      message: 'Report removed.',
+      project: formatted
     });
   } catch (error) {
     next(error);

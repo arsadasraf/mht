@@ -14,7 +14,7 @@ import { authorizeRouteAccess } from '../../../middleware/rbac.middleware.js';
 
 const router = Router();
 
-router.use(authenticate, authorizeRouteAccess('/design/bom'));
+router.use(authenticate, authorizeRouteAccess('/design'));
 
 router.get('/', getBoms);
 router.get('/project/:projectId', getBomByProject);

@@ -38,21 +38,76 @@ export function getUserAllowedRoutes(user: User | null | undefined): string[] {
   return Array.from(new Set([...roleRoutes, ...userRoutes]));
 }
 
+const MODULE_ALIAS_MAP: Record<string, string> = {
+  '/quality': '/incoming-quality',
+  '/incoming-quality': '/incoming-quality',
+  '/production': '/production-trial',
+  '/production-trial': '/production-trial'
+};
+
+function normalizeRoutePath(routePath: string): string {
+  const clean = String(routePath || '').split('?')[0].replace(/\/+$/, '') || '/';
+  const parts = clean.split('/').filter(Boolean);
+  if (parts.length > 0) {
+    const modPrefix = `/${parts[0]}`;
+    if (MODULE_ALIAS_MAP[modPrefix]) {
+      parts[0] = MODULE_ALIAS_MAP[modPrefix].slice(1);
+    }
+  }
+  return parts.length > 0 ? `/${parts.join('/')}` : '/';
+}
+
+function getTabRoot(normalizedPath: string): string {
+  const parts = normalizedPath.split('/').filter(Boolean);
+  if (parts.length >= 2) return `/${parts[0]}/${parts[1]}`;
+  return parts.length === 1 ? `/${parts[0]}` : '/';
+}
+
+function getModuleRoot(normalizedPath: string): string {
+  const parts = normalizedPath.split('/').filter(Boolean);
+  return parts.length > 0 ? `/${parts[0]}` : '/';
+}
+
 /**
- * Checks if a specific URL route path is permitted for the user
+ * Checks if a specific URL route path is permitted for the user.
+ * - Normalizes module aliases (/quality <-> /incoming-quality, /production <-> /production-trial).
+ * - Automatically allows all sibling sub-tabs under any assigned /<module>/<tab> root.
+ * - Allows module root paths (/<module>) whenever the user has at least one tab in that module.
  */
 export function isRouteAllowed(routePath: string, user: User | null | undefined): boolean {
   if (!user) return false;
   if (hasRootAccess(user)) return true;
 
   const allowedRoutes = getUserAllowedRoutes(user);
-  if (allowedRoutes.includes('*')) return true;
+  if (allowedRoutes.includes('*') || allowedRoutes.includes('/*')) return true;
 
-  const cleanPath = routePath.split('?')[0].replace(/\/+$/, '') || '/';
+  const normPath = normalizeRoutePath(routePath);
+  const pathModule = getModuleRoot(normPath);
+  const pathTab = getTabRoot(normPath);
 
   return allowedRoutes.some((allowed) => {
-    const cleanAllowed = allowed.replace(/\/+$/, '') || '/';
-    return cleanPath === cleanAllowed || cleanPath.startsWith(`${cleanAllowed}/`);
+    if (allowed === '*' || allowed === '/*') return true;
+    const cleanRaw = allowed.endsWith('/*') ? allowed.slice(0, -2) : allowed;
+    const normAllowed = normalizeRoutePath(cleanRaw);
+    const allowedModule = getModuleRoot(normAllowed);
+    const allowedTab = getTabRoot(normAllowed);
+
+    // Exact match or child sub-route
+    if (normPath === normAllowed || normPath.startsWith(`${normAllowed}/`)) {
+      return true;
+    }
+
+    // Sibling sub-tab under the same assigned tab (e.g. /purchase/bills/grn-queue <-> /purchase/bills/register)
+    if (pathTab !== pathModule && allowedTab === pathTab) {
+      return true;
+    }
+
+    // Module root path (e.g. /purchase or /crm) allowed when user has any tab in that module
+    if (normPath === pathModule && allowedModule === pathModule) {
+      return true;
+    }
+
+    return false;
   });
 }
 

@@ -16,9 +16,11 @@ import {
   Image as ImageIcon,
   Users,
   Sliders,
-  Clock
+  Clock,
+  Tag
 } from 'lucide-react';
 import CustomerMasterSubTab from './CustomerMasterSubTab';
+import CategoriesMasterSubTab from './CategoriesMasterSubTab';
 import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import {
   useGetCrmMastersQuery,
@@ -30,7 +32,7 @@ export default function CrmMastersTab({
   initialSubTab,
   settingsSubTab = 'prefix'
 }: {
-  initialSubTab?: 'customers' | 'companyInfo' | 'prefixPolicy' | 'settings';
+  initialSubTab?: 'customers' | 'categories' | 'companyInfo' | 'prefixPolicy' | 'settings';
   settingsSubTab?: GovernanceSubTab;
 } = {}) {
   const pathname = usePathname();
@@ -47,17 +49,19 @@ export default function CrmMastersTab({
       ? 'time-policy'
       : 'prefix');
 
-  const resolvedSubTab: 'customers' | 'companyInfo' | 'settings' =
+  const resolvedSubTab: 'customers' | 'categories' | 'companyInfo' | 'settings' =
     initialSubTab === 'settings' || initialSubTab === 'prefixPolicy' || isSettingsRoute
       ? 'settings'
       : initialSubTab === 'companyInfo' || pathname?.endsWith('/company-info')
       ? 'companyInfo'
+      : initialSubTab === 'categories' || pathname?.endsWith('/categories')
+      ? 'categories'
       : 'customers';
 
   const activeSubTab = resolvedSubTab;
 
   const { data, isLoading, refetch } = useGetCrmMastersQuery(undefined, {
-    skip: activeSubTab === 'customers'
+    skip: activeSubTab === 'customers' || activeSubTab === 'categories'
   });
   const [updateCrmMasters, { isLoading: isSaving }] = useUpdateCrmMastersMutation();
   const [triggerGetUploadUrl] = useLazyGetS3PresignedUploadQuery();
@@ -312,7 +316,7 @@ export default function CrmMastersTab({
     }
   };
 
-  if (isLoading && activeSubTab !== 'customers') {
+  if (isLoading && activeSubTab !== 'customers' && activeSubTab !== 'categories') {
     return (
       <div className="p-12 text-center bg-white rounded-2xl border border-slate-200">
         <Loader2 className="w-8 h-8 animate-spin text-orange-500 mx-auto mb-2" />
@@ -354,6 +358,18 @@ export default function CrmMastersTab({
         </Link>
 
         <Link
+          href="/crm/masters/categories"
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+            activeSubTab === 'categories'
+              ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100/80 text-slate-600 hover:text-slate-900 hover:bg-slate-200/80'
+          }`}
+        >
+          <Tag className={`w-4 h-4 ${activeSubTab === 'categories' ? 'text-white' : 'text-slate-500'}`} />
+          <span>Categories</span>
+        </Link>
+
+        <Link
           href="/crm/masters/settings/prefix"
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
             activeSubTab === 'settings'
@@ -389,6 +405,7 @@ export default function CrmMastersTab({
       {/* SUB-TAB 1: CUSTOMER MASTER                                                */}
       {/* ========================================================================= */}
       {activeSubTab === 'customers' && <CustomerMasterSubTab />}
+      {activeSubTab === 'categories' && <CategoriesMasterSubTab />}
 
       {/* ========================================================================= */}
       {/* SUB-TAB 2: SETTINGS & GOVERNANCE                                          */}

@@ -72,11 +72,9 @@ import {
   CUSTOMER_PO_LIFECYCLE_STAGES
 } from '../types';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
-import {
-  resolveCompanyPdfInfo,
-  PdfCompanyInfoMode
-} from '../utils/resolveCompanyPdfInfo';
+import { resolveCompanyPdfInfo } from '../utils/resolveCompanyPdfInfo';
 import SmartSelect from '../../../components/ui/SmartSelect';
+import TablePagination from '../../../components/ui/TablePagination';
 import CustomerPoFinanceTab from './CustomerPoFinanceTab';
 
 const formatINR = (amt: any) => {
@@ -194,16 +192,51 @@ export default function CustomerPoTab() {
     setTimeout(() => setToastMessage(''), 4500);
   };
 
-  // Dedicated Generate OA Modal State (declared before lazy queries so skip flags can reference it)
+  // Dedicated Generate / Edit OA Studio Modal State (declared before lazy queries so skip flags can reference it)
   const [generateOaTargetPo, setGenerateOaTargetPo] = useState<CustomerPo | null>(null);
   const [genOaCommitDate, setGenOaCommitDate] = useState('');
   const [genOaDate, setGenOaDate] = useState(new Date().toISOString().split('T')[0]);
   const [genOaNumber, setGenOaNumber] = useState('');
   const [genOaNotes, setGenOaNotes] = useState('');
+  const [genOaSubject, setGenOaSubject] = useState('');
+  const [genOaBillingAddress, setGenOaBillingAddress] = useState('');
+  const [genOaTermsText, setGenOaTermsText] = useState('');
+  const [genOaBankText, setGenOaBankText] = useState('');
+  const [genOaTermsTouched, setGenOaTermsTouched] = useState(false);
+  const [genOaBankTouched, setGenOaBankTouched] = useState(false);
+  const [genOaSignatory, setGenOaSignatory] = useState<OrderAcceptanceSignatory>({ ...DEFAULT_OA_SIGNATORY });
+  const [genOaViewMode, setGenOaViewMode] = useState<'split' | 'edit' | 'preview'>('split');
+  const [genOaEditorTab, setGenOaEditorTab] = useState<'details' | 'terms' | 'bank'>('terms');
   const [genOaError, setGenOaError] = useState('');
 
+  // Server-Side Pagination & Debounced Search State (Default 50 rows/page)
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [poPage, setPoPage] = useState(1);
+  const [poPageSize, setPoPageSize] = useState(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    setPoPage(1);
+  }, [debouncedSearch, poPageSize]);
+
   // Smart Lazy Queries & Mutations (only fetch Customer Master & CRM Masters when a modal actually needs them)
-  const { data, isLoading, refetch } = useGetCustomerPosQuery({});
+  const {
+    data,
+    isLoading,
+    isFetching: isFetchingPos,
+    refetch
+  } = useGetCustomerPosQuery({
+    page: poPage,
+    limit: poPageSize,
+    search: debouncedSearch || undefined
+  });
+  const totalPosCount = data?.total ?? 0;
 
   const { data: customerData } = useGetCustomersQuery(undefined, {
     skip: !isFormModalOpen
@@ -225,18 +258,71 @@ export default function CustomerPoTab() {
   const machineCatalog: MachineCatalogProduct[] = mastersData?.masters?.machines || [];
   const companyBilling = mastersData?.masters?.companyBillingInfo;
 
-  // Toggle between Live CRM > Masters > Company Info (default) and saved historical snapshot on OA PDF
-  const [oaPdfCompanyMode, setOaPdfCompanyMode] = useState<PdfCompanyInfoMode>('LATEST');
   const resolvedOaCompany = useMemo(
     () =>
       resolveCompanyPdfInfo({
-        mode: oaPdfCompanyMode,
+        mode: 'LATEST',
         master: companyBilling,
         bankDetails: selectedPoForOa?.bankDetails,
         signatory: selectedPoForOa?.signatory
       }),
-    [oaPdfCompanyMode, companyBilling, selectedPoForOa]
+    [companyBilling, selectedPoForOa]
   );
+
+  const getOaFinancialBreakdown = (po: CustomerPo) => {
+    const subtotal = Number(po.subtotalAmount?.baseAmountINR ?? po.subtotalAmount?.amount ?? 0);
+    const taxAmount = Number(po.totalTaxAmount?.baseAmountINR ?? po.totalTaxAmount?.amount ?? 0);
+    const grandTotal = Number(po.totalAmount?.baseAmountINR ?? po.totalAmount?.amount ?? po.totalAmountINR ?? 0);
+
+    let taxRatePct: number | null = null;
+    const firstItemRate = (po.items || []).find((it) => typeof it.taxRate === 'number' && it.taxRate > 0)?.taxRate;
+    if (typeof firstItemRate === 'number') {
+      taxRatePct = firstItemRate;
+    } else if (subtotal > 0 && taxAmount > 0) {
+      taxRatePct = Math.round((taxAmount / subtotal) * 1000) / 10;
+    } else if (taxAmount === 0) {
+      taxRatePct = 0;
+    }
+
+    return { subtotal, taxAmount, grandTotal, taxRatePct };
+  };
+
+  const formatMasterBankDetailsText = (
+    billing?: CompanyBillingInfo | null,
+    fallbackBank?: OrderAcceptanceBankDetails | null
+  ): string => {
+    const lines: string[] = [];
+    const accountName = billing?.companyName || fallbackBank?.accountName || '';
+    const bankName = billing?.bankName || fallbackBank?.bankName || '';
+    const branch = billing?.bankBranch || fallbackBank?.branch || '';
+    const accountNo = billing?.accountNumber || fallbackBank?.accountNo || '';
+    const ifscCode = billing?.ifscCode || fallbackBank?.ifscCode || '';
+    const swiftCode = billing?.swiftCode || '';
+    const gstNo = billing?.gstin || fallbackBank?.gstNo || '';
+    const pan = billing?.pan || '';
+    if (accountName) lines.push(`Account Name: ${accountName}`);
+    if (bankName) lines.push(`Bank Name: ${bankName}`);
+    if (branch) lines.push(`Branch: ${branch}`);
+    if (accountNo) lines.push(`Account No.: ${accountNo}`);
+    if (ifscCode) lines.push(`IFSC Code: ${ifscCode}`);
+    if (swiftCode) lines.push(`SWIFT Code: ${swiftCode}`);
+    if (gstNo) lines.push(`GST No.: ${gstNo}`);
+    if (pan) lines.push(`PAN No.: ${pan}`);
+    return lines.join('\n');
+  };
+
+  // Auto-populate OA Terms & Bank Details from CRM Masters when Masters finish loading on a fresh open
+  useEffect(() => {
+    if (!generateOaTargetPo || !companyBilling) return;
+    if (!genOaTermsTouched && typeof generateOaTargetPo.termsAndConditions?.customText !== 'string' && !genOaTermsText.trim()) {
+      const masterTerms = String(companyBilling.standardTerms || '').trim();
+      if (masterTerms) setGenOaTermsText(masterTerms);
+    }
+    if (!genOaBankTouched && typeof generateOaTargetPo.bankDetails?.customText !== 'string' && !genOaBankText.trim()) {
+      const masterBank = formatMasterBankDetailsText(companyBilling, generateOaTargetPo.bankDetails);
+      if (masterBank) setGenOaBankText(masterBank);
+    }
+  }, [generateOaTargetPo, companyBilling, genOaTermsTouched, genOaBankTouched, genOaTermsText, genOaBankText]);
 
   const [createCustomerPo, { isLoading: isCreatingPo }] = useCreateCustomerPoMutation();
   const [updateCustomerPo, { isLoading: isUpdatingPo }] = useUpdateCustomerPoMutation();
@@ -257,43 +343,111 @@ export default function CustomerPoTab() {
     return () => clearInterval(timer);
   }, []);
 
-  // Time Lock Calculation Helper for Customer POs
-  const getPoTimeLockInfo = (po: CustomerPo) => {
-    const limitMinutes = Number(mastersData?.masters?.prefixLockPolicy?.poEditDeleteTimeLimitMinutes) || 120;
-    const limitMs = limitMinutes * 60 * 1000;
-    const createdTime = new Date(po.createdAt || po.poDate || 0).getTime();
-    const elapsedMs = Math.max(0, currentTime - createdTime);
-    const remainingMs = Math.max(0, limitMs - elapsedMs);
-    const isStageLocked =
-      po.status === 'WORK_ORDER_CREATED' ||
-      po.status === 'PROJECT_CONVERTED' ||
-      po.status === 'IN_PROGRESS' ||
-      po.status === 'DISPATCHED' ||
-      po.status === 'COMMISSIONED' ||
-      Boolean(po.convertedProjectId);
-    const isLocked = remainingMs <= 0 || isStageLocked;
+  const poTimePolicy = (data as any)?.timePolicy?.customerPo || { editHours: 24, deleteHours: 12 };
+  const oaTimePolicy = (data as any)?.timePolicy?.orderAcceptance || { editHours: 24, deleteHours: 12 };
 
-    const remainingSec = Math.floor(remainingMs / 1000);
-    const hours = Math.floor(remainingSec / 3600);
-    const mins = Math.floor((remainingSec % 3600) / 60);
-    const secs = remainingSec % 60;
+  const formatCountdownMs = (ms: number) => {
+    const totalMins = Math.max(0, Math.floor(ms / 60000));
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    if (hrs > 0) return `${hrs}h ${mins}m`;
+    return `${mins}m`;
+  };
 
-    let countdownLabel = '';
-    if (hours > 0) {
-      countdownLabel = `${hours}h ${mins}m ${secs}s`;
-    } else if (mins > 0) {
-      countdownLabel = `${mins}m ${secs}s`;
-    } else {
-      countdownLabel = `${secs}s`;
+  const evaluateTimeWindow = (hours: number, baseDate: string | undefined, actionLabel: string) => {
+    if (hours === -1) {
+      return { allowed: true, isUnlimited: true, countdown: 'Unlimited', reason: actionLabel };
     }
-
+    if (hours === 0) {
+      return {
+        allowed: false,
+        isUnlimited: false,
+        countdown: 'Locked',
+        reason: `${actionLabel} is locked in CRM Master Time Policies`
+      };
+    }
+    const baseMs = new Date(baseDate || 0).getTime();
+    const limitMs = hours * 60 * 60 * 1000;
+    const remainingMs = Math.max(0, limitMs - Math.max(0, currentTime - baseMs));
+    if (remainingMs <= 0) {
+      return {
+        allowed: false,
+        isUnlimited: false,
+        countdown: 'Expired',
+        reason: `${actionLabel} window expired (${hours}h limit in CRM Master Time Policies)`
+      };
+    }
     return {
-      limitMinutes,
-      remainingMs,
-      isLocked,
-      isStageLocked,
-      countdownLabel
+      allowed: true,
+      isUnlimited: false,
+      countdown: formatCountdownMs(remainingMs),
+      reason: `${actionLabel} (${formatCountdownMs(remainingMs)} left of ${hours}h window)`
     };
+  };
+
+  const isPoStageLocked = (po: CustomerPo) =>
+    po.status === 'WORK_ORDER_CREATED' ||
+    po.status === 'PROJECT_CONVERTED' ||
+    po.status === 'IN_PROGRESS' ||
+    po.status === 'DISPATCHED' ||
+    po.status === 'COMMISSIONED' ||
+    Boolean(po.convertedProjectId);
+
+  const getPoEditPermission = (po: CustomerPo) => {
+    if (isPoStageLocked(po)) {
+      return {
+        allowed: false,
+        isUnlimited: false,
+        isStageLocked: true,
+        countdown: 'Locked',
+        reason: 'PO is converted to project and permanently locked'
+      };
+    }
+    return {
+      ...evaluateTimeWindow(Number(poTimePolicy.editHours), po.createdAt || po.poDate, 'Edit PO'),
+      isStageLocked: false
+    };
+  };
+
+  const getPoDeletePermission = (po: CustomerPo) => {
+    if (isPoStageLocked(po)) {
+      return {
+        allowed: false,
+        isUnlimited: false,
+        isStageLocked: true,
+        countdown: 'Locked',
+        reason: 'Converted Project POs cannot be deleted'
+      };
+    }
+    const poPerm = evaluateTimeWindow(Number(poTimePolicy.deleteHours), po.createdAt || po.poDate, 'Delete PO');
+    if (!po.orderAcceptanceNumber) {
+      return { ...poPerm, isStageLocked: false };
+    }
+    const oaPerm = evaluateTimeWindow(
+      Number(oaTimePolicy.deleteHours),
+      po.orderAcceptanceDate || po.createdAt || po.poDate,
+      'Delete OA'
+    );
+    if (!poPerm.allowed) return { ...poPerm, isStageLocked: false };
+    if (!oaPerm.allowed) return { ...oaPerm, isStageLocked: false };
+    if (!oaPerm.isUnlimited) return { ...oaPerm, isStageLocked: false };
+    return { ...poPerm, isStageLocked: false };
+  };
+
+  const getOaEditPermission = (po: CustomerPo) => {
+    if (!po.orderAcceptanceNumber) {
+      return {
+        allowed: true,
+        isUnlimited: true,
+        countdown: 'New',
+        reason: 'Open OA Form to create Order Acceptance'
+      };
+    }
+    return evaluateTimeWindow(
+      Number(oaTimePolicy.editHours),
+      po.orderAcceptanceDate || po.updatedAt || po.createdAt,
+      'Edit OA'
+    );
   };
 
   // ----------------------------------------------------
@@ -573,24 +727,75 @@ export default function CustomerPoTab() {
     return `${prefix}-${date4Digits}-${po4Digits}`;
   };
 
-  // Open Dedicated Generate OA Modal
+  // Auto-sync live CRM Masters -> Company Info into OA Signatory as soon as mastersData loads
+  useEffect(() => {
+    if (!generateOaTargetPo) return;
+    const billingInfo = mastersData?.masters?.companyBillingInfo;
+    if (!billingInfo) return;
+
+    setGenOaSignatory({
+      forCompany: billingInfo.companyName || '',
+      signatoryName: billingInfo.authorizedSignatory || '',
+      signatoryPhone: billingInfo.signatoryPhone || billingInfo.phone || '',
+      companyAddress: billingInfo.worksAddress || '',
+      companyPhone: billingInfo.phone || '',
+      companyEmail: billingInfo.email || '',
+      companyWebsite: billingInfo.website || ''
+    });
+  }, [generateOaTargetPo, mastersData]);
+
+  // Open Dedicated Generate / Edit OA Studio Modal
   const handleOpenGenerateOa = (po: CustomerPo) => {
+    const billingInfo = mastersData?.masters?.companyBillingInfo;
     setGenerateOaTargetPo(po);
     setGenOaCommitDate(
       po.deliveryCommitmentDate ? new Date(po.deliveryCommitmentDate).toISOString().split('T')[0] : ''
     );
-    setGenOaDate(new Date().toISOString().split('T')[0]);
+    setGenOaDate(
+      po.orderAcceptanceDate
+        ? new Date(po.orderAcceptanceDate).toISOString().split('T')[0]
+        : new Date().toISOString().split('T')[0]
+    );
     setGenOaNumber(po.orderAcceptanceNumber || computeAutoOaNumber(po));
     setGenOaNotes(po.notes || '');
+    setGenOaSubject(
+      (po.termsAndConditions as any)?.subject ||
+        `Order Acceptance against your Purchase Order No. ${po.poNumber}`
+    );
+    setGenOaBillingAddress(po.billingAddress || '');
+    setGenOaTermsTouched(false);
+    setGenOaBankTouched(false);
+    if (typeof po.termsAndConditions?.customText === 'string') {
+      setGenOaTermsText(po.termsAndConditions.customText);
+    } else {
+      setGenOaTermsText(String(billingInfo?.standardTerms || '').trim());
+    }
+    if (typeof po.bankDetails?.customText === 'string') {
+      setGenOaBankText(po.bankDetails.customText);
+    } else {
+      setGenOaBankText(formatMasterBankDetailsText(billingInfo, po.bankDetails));
+    }
+    setGenOaSignatory({
+      forCompany: billingInfo?.companyName || po.signatory?.forCompany || '',
+      signatoryName: billingInfo?.authorizedSignatory || po.signatory?.signatoryName || '',
+      signatoryPhone: billingInfo?.signatoryPhone || billingInfo?.phone || po.signatory?.signatoryPhone || '',
+      companyAddress: billingInfo?.worksAddress || po.signatory?.companyAddress || '',
+      companyPhone: billingInfo?.phone || po.signatory?.companyPhone || '',
+      companyEmail: billingInfo?.email || po.signatory?.companyEmail || '',
+      companyWebsite: billingInfo?.website || po.signatory?.companyWebsite || ''
+    });
+    setGenOaViewMode('split');
+    setGenOaEditorTab('terms');
     setGenOaError('');
   };
 
-  // Save or Update Order Acceptance from dedicated OA Form
+  // Save or Update Order Acceptance from dedicated OA Studio
   const handleConfirmGenerateOa = async (e?: React.FormEvent, openPdf: boolean = false) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!generateOaTargetPo) return;
     if (!genOaCommitDate) {
       setGenOaError('Please select a Committed Delivery Date.');
+      setGenOaEditorTab('details');
       return;
     }
     try {
@@ -599,7 +804,17 @@ export default function CustomerPoTab() {
         deliveryCommitmentDate: genOaCommitDate,
         orderAcceptanceDate: genOaDate,
         orderAcceptanceNumber: genOaNumber.trim() ? genOaNumber.trim().toUpperCase() : undefined,
-        notes: genOaNotes.trim() ? genOaNotes.trim() : undefined
+        notes: genOaNotes.trim(),
+        subject: genOaSubject.trim(),
+        billingAddress: genOaBillingAddress.trim(),
+        termsAndConditions: {
+          customText: genOaTermsText.trim(),
+          subject: genOaSubject.trim()
+        },
+        bankDetails: {
+          customText: genOaBankText.trim()
+        },
+        signatory: genOaSignatory
       }).unwrap();
       const updatedPo = res.customerPo;
       setGenerateOaTargetPo(null);
@@ -1221,27 +1436,34 @@ export default function CustomerPoTab() {
     if (po.items && po.items.length > 0) {
       setLineItems(
         po.items.map((it, idx) => {
-          const qtyType = (it.qtyType as PoItemQtyType) || 'NUMERIC';
-          const qty = qtyType === 'EXTRA' ? 0 : Number(it.quantity ?? 1);
+          const qty = Number(it.quantity ?? 1) || 1;
           const uPrice = Number(it.unitPrice?.amount ?? it.unitPrice ?? 0);
-          const baseTotal = qtyType === 'NUMERIC' ? Math.round(qty * uPrice) : 0;
+          const baseTotal = Math.round(qty * uPrice);
           const storedTotal = Number(it.totalAmount?.amount ?? it.totalAmount ?? it.lineTotal?.amount ?? it.lineTotal ?? 0);
+          const rawDesc = String(it.description || '').trim();
+          const rawSpec = String(it.specifications || '').trim();
+          const mergedDesc =
+            rawSpec && !rawDesc.includes(rawSpec)
+              ? rawDesc
+                ? `${rawDesc}\n${rawSpec}`
+                : rawSpec
+              : rawDesc;
           return {
             id: it._id || it.id || `edit-item-${idx}`,
             slNo: it.slNo || idx + 1,
             itemCode: it.itemCode || `ITEM-${idx + 1}`,
             modelCode: it.modelCode || '',
-            description: it.description || '',
-            specifications: it.specifications || '',
+            description: mergedDesc,
+            specifications: '',
             hsnCode: it.hsnCode || '8479',
-            qtyType,
+            qtyType: 'NUMERIC' as PoItemQtyType,
             quantity: qty,
-            qtyLabel: it.qtyLabel || (qtyType === 'EXTRA' ? 'Extra' : String(qty)),
-            uom: it.uom !== undefined ? it.uom : qtyType === 'EXTRA' ? '' : 'No.',
+            qtyLabel: String(qty),
+            uom: it.uom || 'No.',
             unitPrice: uPrice,
             taxRate: Number(it.taxRate !== undefined ? it.taxRate : 18),
             taxAmount: Number(it.taxAmount?.amount ?? it.taxAmount ?? 0),
-            totalAmount: qtyType === 'NUMERIC' ? (uPrice > 0 ? baseTotal : storedTotal) : 0
+            totalAmount: uPrice > 0 ? baseTotal : storedTotal
           };
         })
       );
@@ -1435,14 +1657,22 @@ export default function CustomerPoTab() {
         const tRate = Number(qi.taxRate ?? q.taxRate ?? 18);
         const baseP = Math.round(qty * unitP);
         const tAmt = Math.round((baseP * tRate) / 100);
-        const desc = String(qi.description || qi.modelName || qi.modelCode || '').trim();
+        const rawDesc = String(qi.description || '').trim();
+        const rawSpec = String(qi.specifications || '').trim();
+        const mergedDesc =
+          rawSpec && !rawDesc.includes(rawSpec)
+            ? rawDesc
+              ? `${rawDesc}\n${rawSpec}`
+              : rawSpec
+            : rawDesc;
+        const modelVal = String(qi.modelCode || qi.modelName || '').trim();
         return {
           id: `item-${Date.now()}-${idx + 1}`,
           slNo: idx + 1,
           itemCode: qi.itemCode || `ITEM-${idx + 1}`,
-          modelCode: String(qi.modelCode || '').trim(),
-          description: desc,
-          specifications: String(qi.specifications || '').trim(),
+          modelCode: modelVal,
+          description: mergedDesc || modelVal,
+          specifications: '',
           hsnCode: qi.hsnCode || '8479',
           qtyType: 'NUMERIC',
           quantity: qty,
@@ -1486,15 +1716,6 @@ export default function CustomerPoTab() {
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const updated = { ...item, [field]: val };
-
-        // If user manually types a custom machine name/description that no longer matches the old catalog modelCode,
-        // clear stale modelCode so it never overrides the user's entered machine name
-        if (field === 'description' && item.modelCode) {
-          const newDescLower = String(val || '').toLowerCase();
-          if (!newDescLower.includes(item.modelCode.toLowerCase())) {
-            updated.modelCode = '';
-          }
-        }
 
         if (field === 'qtyType') {
           if (val === 'EXTRA') {
@@ -2268,19 +2489,36 @@ export default function CustomerPoTab() {
                         )}
                       </td>
 
-                      {/* Order Acceptance No & Date - Opens OA Form */}
+                      {/* Order Acceptance No & Date — Download OA once created, Create OA if not yet created */}
                       <td className="py-3 px-3">
                         {po.orderAcceptanceNumber ? (
                           <div>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenGenerateOa(po)}
-                              className="font-mono font-bold text-orange-600 hover:text-orange-700 hover:underline cursor-pointer flex items-center gap-1 group text-left"
-                              title="Click to open Order Acceptance Form"
-                            >
-                              <span>{po.orderAcceptanceNumber}</span>
-                              <FileText size={11} className="opacity-60 group-hover:opacity-100 shrink-0" />
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPoForOa(po);
+                                  setSendOaEmailInput(po.contactEmail || '');
+                                  setIsSendOaBoxOpen(false);
+                                }}
+                                className="font-mono font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer flex items-center gap-1 group text-left"
+                                title="Click to preview & download Order Acceptance PDF"
+                              >
+                                <span>{po.orderAcceptanceNumber}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPoForOa(po);
+                                  setSendOaEmailInput(po.contactEmail || '');
+                                  setIsSendOaBoxOpen(false);
+                                }}
+                                className="p-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors cursor-pointer shrink-0"
+                                title={`Download / Print OA PDF (${po.orderAcceptanceNumber})`}
+                              >
+                                <Download size={12} />
+                              </button>
+                            </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               OA Date: {formatDateDDMMYYYY(po.orderAcceptanceDate || po.poDate)}
                             </div>
@@ -2391,67 +2629,83 @@ export default function CustomerPoTab() {
                             <Eye size={14} />
                           </button>
 
-                          {/* OA Form Button */}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenGenerateOa(po)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-[11px] transition-all cursor-pointer ${!po.orderAcceptanceNumber || po.status === 'RECEIVED'
-                              ? 'bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white shadow-xs'
-                              : 'bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200'
-                              }`}
-                            title={!po.orderAcceptanceNumber ? 'Open OA Form to commit delivery date' : 'Open OA Form'}
-                          >
-                            <FileText size={12} />
-                            <span>{!po.orderAcceptanceNumber ? 'Create OA' : 'OA Form'}</span>
-                          </button>
-
-                          {/* Time Lock Countdown or Locked Indicator */}
+                          {/* OA Form Button & Governance Time Policy Controls */}
                           {(() => {
-                            const lockInfo = getPoTimeLockInfo(po);
+                            const oaEditPerm = getOaEditPermission(po);
+                            const poEditPerm = getPoEditPermission(po);
+                            const poDeletePerm = getPoDeletePermission(po);
                             return (
-                              <div className="flex items-center gap-1.5">
-                                {!lockInfo.isLocked ? (
-                                  <>
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!oaEditPerm.allowed}
+                                  onClick={() => handleOpenGenerateOa(po)}
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-[11px] transition-all ${!oaEditPerm.allowed
+                                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-70'
+                                    : !po.orderAcceptanceNumber || po.status === 'RECEIVED'
+                                      ? 'bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white shadow-xs cursor-pointer'
+                                      : 'bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 cursor-pointer'
+                                    }`}
+                                  title={oaEditPerm.reason}
+                                >
+                                  {oaEditPerm.allowed ? <FileText size={12} /> : <Lock size={11} />}
+                                  <span>{!po.orderAcceptanceNumber ? 'Create OA' : 'OA Form'}</span>
+                                </button>
+
+                                <div className="flex items-center gap-1">
+                                  {!poEditPerm.isUnlimited && !poEditPerm.isStageLocked && (
                                     <span
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-mono font-bold whitespace-nowrap"
-                                      title={`Time remaining to edit or delete this PO (${lockInfo.limitMinutes}m limit configured in Master Policy)`}
+                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg border font-mono text-[9px] font-bold whitespace-nowrap ${poEditPerm.allowed
+                                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                                        }`}
+                                      title={poEditPerm.reason}
                                     >
-                                      <Clock size={11} className="text-amber-600 animate-pulse shrink-0" />
-                                      <span>{lockInfo.countdownLabel}</span>
+                                      <Clock size={9} />
+                                      <span>E: {poEditPerm.countdown}</span>
                                     </span>
+                                  )}
 
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenEditModal(po)}
-                                      className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
-                                      title="Edit PO"
+                                  {!poDeletePerm.isUnlimited && !poDeletePerm.isStageLocked && (
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg border font-mono text-[9px] font-bold whitespace-nowrap ${poDeletePerm.allowed
+                                        ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                                        }`}
+                                      title={poDeletePerm.reason}
                                     >
-                                      <Edit size={14} />
-                                    </button>
+                                      <Clock size={9} />
+                                      <span>D: {poDeletePerm.countdown}</span>
+                                    </span>
+                                  )}
 
-                                    <button
-                                      type="button"
-                                      onClick={() => setPoToDelete(po)}
-                                      className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                                      title="Delete PO"
-                                    >
-                                      <Trash2 size={14} />
-                                    </button>
-                                  </>
-                                ) : (
-                                  <span
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-semibold whitespace-nowrap"
-                                    title={
-                                      lockInfo.isStageLocked
-                                        ? 'PO is converted to project and permanently locked'
-                                        : `Edit & delete window expired (${lockInfo.limitMinutes}m limit reached as per CRM Master Policy)`
-                                    }
+                                  <button
+                                    type="button"
+                                    disabled={!poEditPerm.allowed}
+                                    onClick={() => handleOpenEditModal(po)}
+                                    className={`p-1.5 rounded-xl transition-colors ${poEditPerm.allowed
+                                      ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer'
+                                      : 'text-slate-300 bg-slate-50 cursor-not-allowed'
+                                      }`}
+                                    title={poEditPerm.reason}
                                   >
-                                    <Lock size={10} className="text-slate-400 shrink-0" />
-                                    <span>Locked</span>
-                                  </span>
-                                )}
-                              </div>
+                                    {poEditPerm.allowed ? <Edit size={14} /> : <Lock size={13} />}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    disabled={!poDeletePerm.allowed}
+                                    onClick={() => setPoToDelete(po)}
+                                    className={`p-1.5 rounded-xl transition-colors ${poDeletePerm.allowed
+                                      ? 'text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer'
+                                      : 'text-slate-300 bg-slate-50 cursor-not-allowed'
+                                      }`}
+                                    title={poDeletePerm.reason}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </>
                             );
                           })()}
                         </div>
@@ -2463,6 +2717,18 @@ export default function CustomerPoTab() {
             </tbody>
           </table>
         </div>
+        <TablePagination
+          page={poPage}
+          pageSize={poPageSize}
+          total={totalPosCount}
+          onPageChange={setPoPage}
+          onPageSizeChange={(nextSize) => {
+            setPoPageSize(nextSize);
+            setPoPage(1);
+          }}
+          isFetching={isFetchingPos}
+          itemLabel="customer POs"
+        />
       </div>
 
       {/* ===================================================================== */}
@@ -2494,27 +2760,36 @@ export default function CustomerPoTab() {
 
                     {/* Master Time Lock Countdown in Dossier Header */}
                     {(() => {
-                      const lock = getPoTimeLockInfo(previewingCustomerPo);
-                      return !lock.isLocked ? (
-                        <span
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-mono font-bold"
-                          title={`Time window to edit or delete (${lock.limitMinutes}m limit from Master Policy)`}
-                        >
-                          <Clock size={11} className="text-amber-600 animate-pulse" />
-                          <span>Edit/Delete: {lock.countdownLabel} left</span>
-                        </span>
-                      ) : (
-                        <span
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-semibold"
-                          title={
-                            lock.isStageLocked
-                              ? 'PO is converted to project and permanently locked'
-                              : `Edit & delete window expired (${lock.limitMinutes}m limit reached as per CRM Master Policy)`
-                          }
-                        >
-                          <Lock size={10} className="text-slate-400" />
-                          <span>Locked</span>
-                        </span>
+                      const editPerm = getPoEditPermission(previewingCustomerPo);
+                      const delPerm = getPoDeletePermission(previewingCustomerPo);
+                      if (editPerm.isUnlimited && delPerm.isUnlimited) return null;
+                      return (
+                        <div className="inline-flex items-center gap-1.5">
+                          {!editPerm.isUnlimited && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-mono font-bold ${editPerm.allowed
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                                }`}
+                              title={editPerm.reason}
+                            >
+                              {editPerm.allowed ? <Clock size={10} className="text-amber-600" /> : <Lock size={10} />}
+                              <span>Edit: {editPerm.countdown}</span>
+                            </span>
+                          )}
+                          {!delPerm.isUnlimited && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-mono font-bold ${delPerm.allowed
+                                ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                                }`}
+                              title={delPerm.reason}
+                            >
+                              {delPerm.allowed ? <Clock size={10} className="text-sky-600" /> : <Lock size={10} />}
+                              <span>Delete: {delPerm.countdown}</span>
+                            </span>
+                          )}
+                        </div>
                       );
                     })()}
                   </div>
@@ -2772,21 +3047,23 @@ export default function CustomerPoTab() {
                               {it.slNo || idx + 1}
                             </td>
                             <td className="py-3 px-4">
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-slate-900">
-                                  {it.description || it.modelCode}
-                                </span>
-                                {isExtra && (
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
-                                    Extra / Tooling
-                                  </span>
+                              <div className="space-y-0.5">
+                                {it.modelCode && (
+                                  <div className="font-extrabold text-slate-950 text-[13px] whitespace-pre-line">
+                                    {it.modelCode}
+                                  </div>
+                                )}
+                                {it.description && (
+                                  <div className={`${it.modelCode ? 'text-slate-700 font-normal' : 'font-bold text-slate-900'} whitespace-pre-line leading-relaxed`}>
+                                    {it.description}
+                                  </div>
+                                )}
+                                {it.specifications && (
+                                  <p className="text-[11px] text-slate-500 mt-1 whitespace-pre-line leading-relaxed">
+                                    {it.specifications}
+                                  </p>
                                 )}
                               </div>
-                              {it.specifications && (
-                                <p className="text-[11px] text-slate-500 mt-1 whitespace-pre-line leading-relaxed">
-                                  {it.specifications}
-                                </p>
-                              )}
                             </td>
                             <td className="py-3 px-3 text-center font-bold text-slate-800">
                               {isExtra ? 'Extra' : `${it.quantity || 1} ${it.uom || 'No.'}`}
@@ -3035,42 +3312,72 @@ export default function CustomerPoTab() {
                     <span>Generate Order Acceptance</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const po = previewingCustomerPo;
-                      setPreviewingCustomerPo(null);
-                      handleOpenGenerateOa(po);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 font-bold text-xs transition-colors cursor-pointer"
-                  >
-                    <FileText size={14} />
-                    <span>Open OA Form</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const po = previewingCustomerPo;
+                        setPreviewingCustomerPo(null);
+                        setSelectedPoForOa(po);
+                        setSendOaEmailInput(po.contactEmail || '');
+                        setIsSendOaBoxOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Download size={14} />
+                      <span>Download OA PDF</span>
+                    </button>
+                    {(() => {
+                      const oaPerm = getOaEditPermission(previewingCustomerPo);
+                      return (
+                        <button
+                          type="button"
+                          disabled={!oaPerm.allowed}
+                          onClick={() => {
+                            const po = previewingCustomerPo;
+                            setPreviewingCustomerPo(null);
+                            handleOpenGenerateOa(po);
+                          }}
+                          title={oaPerm.reason}
+                          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border font-bold text-xs transition-colors ${oaPerm.allowed
+                            ? 'bg-orange-50 hover:bg-orange-100 text-orange-700 border-orange-200 cursor-pointer'
+                            : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                            }`}
+                        >
+                          {oaPerm.allowed ? <Edit size={14} /> : <Lock size={13} />}
+                          <span>{oaPerm.allowed ? 'Edit OA' : 'OA Edit Locked'}</span>
+                        </button>
+                      );
+                    })()}
+                  </>
                 )}
 
-                {!getPoTimeLockInfo(previewingCustomerPo).isLocked ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const po = previewingCustomerPo;
-                      setPreviewingCustomerPo(null);
-                      handleOpenEditModal(po);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs transition-colors cursor-pointer"
-                  >
-                    <Edit size={14} />
-                    <span>Edit PO</span>
-                  </button>
-                ) : (
-                  <span
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-400 border border-slate-200 font-semibold text-xs cursor-not-allowed"
-                    title="Edit window has expired as per Master Policy"
-                  >
-                    <Lock size={13} />
-                    <span>Edit Locked</span>
-                  </span>
-                )}
+                {(() => {
+                  const poEditPerm = getPoEditPermission(previewingCustomerPo);
+                  return poEditPerm.allowed ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const po = previewingCustomerPo;
+                        setPreviewingCustomerPo(null);
+                        handleOpenEditModal(po);
+                      }}
+                      title={poEditPerm.reason}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold text-xs transition-colors cursor-pointer"
+                    >
+                      <Edit size={14} />
+                      <span>Edit PO</span>
+                    </button>
+                  ) : (
+                    <span
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-400 border border-slate-200 font-semibold text-xs cursor-not-allowed"
+                      title={poEditPerm.reason}
+                    >
+                      <Lock size={13} />
+                      <span>Edit Locked</span>
+                    </span>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -3380,14 +3687,6 @@ export default function CustomerPoTab() {
                         <Plus size={14} />
                         <span>Add Machine / Item</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAddLineItem('EXTRA')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        <Plus size={14} />
-                        <span>Add Extra</span>
-                      </button>
                     </div>
                   </div>
 
@@ -3396,9 +3695,11 @@ export default function CustomerPoTab() {
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
                           <th className="py-2.5 px-3 w-10 text-center">#</th>
-                          <th className="py-2.5 px-3 min-w-[260px]">Machine / Description &amp; Specs</th>
+                          <th className="py-2.5 px-3 w-[24%] min-w-[210px]">Model Name</th>
+                          <th className="py-2.5 px-3 w-[24%] min-w-[210px]">
+                            Description <span className="text-red-500 font-bold ml-0.5">*</span>
+                          </th>
                           <th className="py-2.5 px-2.5 w-24 text-center">HSN</th>
-                          <th className="py-2.5 px-2.5 w-28">Mode</th>
                           <th className="py-2.5 px-2.5 w-20 text-center">Qty</th>
                           <th className="py-2.5 px-2.5 w-20 text-center">UOM</th>
                           <th className="py-2.5 px-2.5 w-32 text-right">Rate (₹)</th>
@@ -3413,37 +3714,24 @@ export default function CustomerPoTab() {
                               {idx + 1}
                             </td>
 
-                            <td className="py-2.5 px-3 space-y-1.5">
-                              {machineCatalog.length > 0 && item.qtyType === 'NUMERIC' && (
-                                <SmartSelect
-                                  value={item.modelCode}
-                                  onChange={(e) => handleSelectProductForLineItem(item.id, e.target.value)}
-                                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
-                                >
-                                  <option value="">Select from Machine Catalog...</option>
-                                  {machineCatalog.map((m) => (
-                                    <option key={m.modelCode} value={m.modelCode}>
-                                      {m.modelCode} — {m.modelName}
-                                    </option>
-                                  ))}
-                                </SmartSelect>
-                              )}
+                            <td className="py-2.5 px-3">
+                              <textarea
+                                rows={3}
+                                placeholder="Model name"
+                                value={item.modelCode}
+                                onChange={(e) => handleLineItemChange(item.id, 'modelCode', e.target.value)}
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-extrabold text-slate-900 focus:outline-none focus:border-orange-500 leading-snug resize-y"
+                              />
+                            </td>
 
-                              <input
-                                type="text"
+                            <td className="py-2.5 px-3">
+                              <textarea
+                                rows={3}
                                 required
-                                placeholder="Machine name / description"
+                                placeholder="Machine description & specifications"
                                 value={item.description}
                                 onChange={(e) => handleLineItemChange(item.id, 'description', e.target.value)}
-                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-orange-500"
-                              />
-
-                              <textarea
-                                rows={2}
-                                placeholder="Sub-specifications (optional)"
-                                value={item.specifications}
-                                onChange={(e) => handleLineItemChange(item.id, 'specifications', e.target.value)}
-                                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:bg-white focus:outline-none focus:border-orange-500"
+                                className={`w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:border-orange-500 leading-snug resize-y ${!item.description.trim() ? 'border-l-2 border-l-red-400' : ''}`}
                               />
                             </td>
 
@@ -3457,40 +3745,20 @@ export default function CustomerPoTab() {
                               />
                             </td>
 
-                            <td className="py-2.5 px-2.5">
-                              <SmartSelect
-                                value={item.qtyType}
-                                onChange={(e) =>
-                                  handleLineItemChange(item.id, 'qtyType', e.target.value as PoItemQtyType)
-                                }
-                                className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-orange-500 cursor-pointer"
-                              >
-                                <option value="NUMERIC">Numeric</option>
-                                <option value="EXTRA">Extra</option>
-                                <option value="INCLUDED">Included</option>
-                              </SmartSelect>
-                            </td>
-
                             <td className="py-2.5 px-2.5 text-center">
-                              {item.qtyType === 'NUMERIC' ? (
-                                <input
-                                  type="number"
-                                  min={1}
-                                  value={item.quantity}
-                                  onChange={(e) => handleLineItemChange(item.id, 'quantity', e.target.value)}
-                                  className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 text-center focus:outline-none focus:border-orange-500"
-                                />
-                              ) : (
-                                <span className="inline-block px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
-                                  {item.qtyType === 'EXTRA' ? 'Extra' : 'Included'}
-                                </span>
-                              )}
+                              <input
+                                type="number"
+                                min={1}
+                                value={item.quantity}
+                                onChange={(e) => handleLineItemChange(item.id, 'quantity', e.target.value)}
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 text-center focus:outline-none focus:border-orange-500"
+                              />
                             </td>
 
                             <td className="py-2.5 px-2.5">
                               <input
                                 type="text"
-                                placeholder={item.qtyType === 'EXTRA' ? '—' : 'No.'}
+                                placeholder="No."
                                 value={item.uom}
                                 onChange={(e) => handleLineItemChange(item.id, 'uom', e.target.value)}
                                 className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 text-center focus:bg-white focus:outline-none focus:border-orange-500"
@@ -3501,10 +3769,9 @@ export default function CustomerPoTab() {
                               <input
                                 type="number"
                                 min={0}
-                                disabled={item.qtyType !== 'NUMERIC'}
                                 value={item.unitPrice}
                                 onChange={(e) => handleLineItemChange(item.id, 'unitPrice', e.target.value)}
-                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-900 text-right disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-orange-500"
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-semibold text-slate-900 text-right focus:outline-none focus:border-orange-500"
                               />
                             </td>
 
@@ -3512,10 +3779,9 @@ export default function CustomerPoTab() {
                               <input
                                 type="number"
                                 min={0}
-                                disabled={item.qtyType !== 'NUMERIC'}
                                 value={item.totalAmount}
                                 onChange={(e) => handleLineItemChange(item.id, 'totalAmount', e.target.value)}
-                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-orange-700 text-right disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-orange-500"
+                                className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-orange-700 text-right focus:outline-none focus:border-orange-500"
                               />
                             </td>
 
@@ -4058,259 +4324,777 @@ export default function CustomerPoTab() {
       )}
 
       {/* ===================================================================== */}
-      {/* 4B. DEDICATED MODAL: GENERATE ORDER ACCEPTANCE                        */}
+      {/* 4B. WIDER MODERN ORDER ACCEPTANCE STUDIO (EDITOR + LIVE OA PDF)       */}
       {/* ===================================================================== */}
-      {generateOaTargetPo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 md:p-6 overflow-y-auto">
-          <div className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
-            {/* Crisp White Header with Amber Accent Stripe */}
-            <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-6 py-4 flex items-center justify-between shrink-0 shadow-xs">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
-                  <FileText size={18} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-extrabold tracking-tight text-slate-900">
-                      Generate Order Acceptance
-                    </h3>
-                    <span className="font-mono font-bold text-xs px-2 py-0.5 rounded-lg bg-orange-50 text-orange-700 border border-orange-200">
-                      {generateOaTargetPo.poNumber}
-                    </span>
+      {generateOaTargetPo && (() => {
+        const oaCompanyLogo =
+          mastersData?.masters?.companyBillingInfo?.logoPlateUrl || '/branding/mh_logo_plate.png';
+        const oaTotalAmt =
+          generateOaTargetPo.totalAmount?.baseAmountINR ??
+          generateOaTargetPo.totalAmount?.amount ??
+          0;
+        const oaItems = generateOaTargetPo.items || [];
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+            <div className="w-full max-w-[96vw] xl:max-w-[1640px] 2xl:max-w-[1800px] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col max-h-[95vh] overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
+              {/* Crisp White Header with Amber Top Accent Stripe */}
+              <div className="bg-white border-b border-slate-200 border-t-4 border-t-amber-400 px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-xs">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0">
+                    <FileText size={18} />
                   </div>
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    Accept PO &amp; commit delivery schedule for {generateOaTargetPo.companyName}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-extrabold tracking-tight text-slate-900">
+                        Order Acceptance Studio
+                      </h3>
+                      <span className="font-mono font-bold text-xs px-2.5 py-0.5 rounded-lg bg-orange-50 text-orange-700 border border-orange-200">
+                        {generateOaTargetPo.poNumber}
+                      </span>
+                      <span className="text-xs font-bold text-slate-600 truncate">
+                        • {generateOaTargetPo.companyName}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-[11px] font-bold text-red-700">
+                    <span className="text-red-600 font-extrabold">*</span> Required fields
                   </span>
+
+                  {/* Modern Button-Type View Switcher */}
+                  <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+                    {(
+                      [
+                        { id: 'split', label: 'Split View' },
+                        { id: 'edit', label: 'Editor Only' },
+                        { id: 'preview', label: 'Full OA Preview' }
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setGenOaViewMode(m.id)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                          genOaViewMode === m.id
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setGenerateOaTargetPo(null)}
+                    className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
+                  >
+                    <X size={20} />
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setGenerateOaTargetPo(null)}
-                className="text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors cursor-pointer"
+
+              {/* Main Split-Screen Body */}
+              <form
+                onSubmit={handleConfirmGenerateOa}
+                className="flex-1 min-h-0 flex flex-col overflow-hidden"
               >
-                <X size={20} />
-              </button>
-            </div>
+                {genOaError && (
+                  <div className="mx-6 mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2 shrink-0">
+                    <AlertOctagon size={16} className="text-red-600 shrink-0" />
+                    <span className="font-semibold">{genOaError}</span>
+                  </div>
+                )}
 
-            {/* Modal Body */}
-            <form onSubmit={handleConfirmGenerateOa} className="p-6 space-y-4 overflow-y-auto">
-              {genOaError && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2">
-                  <AlertOctagon size={16} className="text-red-600 shrink-0" />
-                  <span>{genOaError}</span>
-                </div>
-              )}
+                <div
+                  className={`flex-1 min-h-0 grid grid-cols-1 ${
+                    genOaViewMode === 'split' ? 'lg:grid-cols-12' : ''
+                  } overflow-hidden`}
+                >
+                  {/* ========================================================= */}
+                  {/* LEFT PANE: STRUCTURED EDITABLE OA FORM                    */}
+                  {/* ========================================================= */}
+                  {genOaViewMode !== 'preview' && (
+                    <div
+                      className={`${
+                        genOaViewMode === 'split'
+                          ? 'lg:col-span-6 border-b lg:border-b-0 lg:border-r border-slate-200'
+                          : 'col-span-12'
+                      } flex flex-col min-h-0 bg-slate-50/50`}
+                    >
+                      {/* Button-Type Section Switcher */}
+                      <div className="px-5 sm:px-6 pt-4 pb-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap shrink-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setGenOaEditorTab('details')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              genOaEditorTab === 'details'
+                                ? 'bg-orange-500 text-white shadow-xs'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                            }`}
+                          >
+                            1. OA Details &amp; Dates
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setGenOaEditorTab('terms')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              genOaEditorTab === 'terms'
+                                ? 'bg-orange-500 text-white shadow-xs'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                            }`}
+                          >
+                            2. Terms &amp; Conditions
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setGenOaEditorTab('bank')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              genOaEditorTab === 'bank'
+                                ? 'bg-orange-500 text-white shadow-xs'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                            }`}
+                          >
+                            3. Bank &amp; Signatory
+                          </button>
+                        </div>
 
-              {/* PO Info Card */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">Customer:</span>
-                  <span className="font-bold text-slate-900">{generateOaTargetPo.companyName}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">PO Number &amp; Date:</span>
-                  <span className="font-mono font-bold text-slate-900">
-                    {generateOaTargetPo.poNumber}{' '}
-                    <span className="text-slate-500 font-normal">
-                      ({formatDateDDMMYYYY(generateOaTargetPo.poDate)})
-                    </span>
-                  </span>
-                </div>
-                <div className="flex items-center justify-between border-t border-slate-200 pt-1.5">
-                  <span className="text-slate-500">Contract Total:</span>
-                  <span className="font-mono font-extrabold text-orange-600 text-sm">
-                    {formatINR(
-                      generateOaTargetPo.totalAmount?.baseAmountINR ??
-                      generateOaTargetPo.totalAmount?.amount ??
-                      0
-                    )}
-                  </span>
-                </div>
-              </div>
+                        {genOaEditorTab === 'terms' && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenOaTermsTouched(true);
+                                setGenOaTermsText(String(companyBilling?.standardTerms || '').trim());
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              <RotateCcw size={11} />
+                              <span>Reset to Master</span>
+                            </button>
+                            {genOaTermsText.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGenOaTermsTouched(true);
+                                  setGenOaTermsText('');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] font-bold cursor-pointer"
+                              >
+                                <Trash2 size={11} />
+                                <span>Clear All</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
 
-              {/* Delivery Commitment & OA Number Parameters */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-900 mb-1 flex items-center gap-1">
-                    <span>Committed Delivery Date *</span>
-                    <span className="text-orange-600 font-normal text-[11px]">(Required)</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={genOaCommitDate}
-                    onChange={(e) => setGenOaCommitDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border-2 border-orange-400 rounded-xl text-xs font-bold text-slate-900 focus:outline-hidden focus:border-orange-600 shadow-2xs"
-                  />
+                      {/* Scrollable Editor Content */}
+                      <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+                        {/* SECTION 1: OA DETAILS & DATES */}
+                        {genOaEditorTab === 'details' && (
+                          <div className="space-y-5">
+                            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-2xs">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                <div>
+                                  <div className="flex items-center justify-between mb-1.5">
+                                    <label className="text-xs font-bold text-slate-700">
+                                      OA Number <span className="text-red-500 font-bold ml-0.5">*</span>
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => setGenOaNumber(computeAutoOaNumber(generateOaTargetPo))}
+                                      className="inline-flex items-center gap-1 text-[10px] font-bold text-orange-600 hover:text-orange-700 cursor-pointer"
+                                    >
+                                      <RotateCcw size={10} /> Auto
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={genOaNumber}
+                                    onChange={(e) => setGenOaNumber(e.target.value.toUpperCase())}
+                                    placeholder="OA-0811-1048"
+                                    className={`w-full px-3.5 py-2.5 bg-white border rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-orange-500 uppercase ${
+                                      !genOaNumber.trim() ? 'border-slate-200 border-l-2 border-l-red-400' : 'border-slate-200'
+                                    }`}
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                                    OA Date <span className="text-red-500 font-bold ml-0.5">*</span>
+                                  </label>
+                                  <input
+                                    type="date"
+                                    required
+                                    value={genOaDate}
+                                    onChange={(e) => setGenOaDate(e.target.value)}
+                                    className={`w-full px-3.5 py-2.5 bg-white border rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 ${
+                                      !genOaDate ? 'border-slate-200 border-l-2 border-l-red-400' : 'border-slate-200'
+                                    }`}
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-900 mb-1.5">
+                                    Committed Delivery Date <span className="text-red-500 font-bold ml-0.5">*</span>
+                                  </label>
+                                  <input
+                                    type="date"
+                                    required
+                                    value={genOaCommitDate}
+                                    onChange={(e) => setGenOaCommitDate(e.target.value)}
+                                    className={`w-full px-3.5 py-2.5 bg-white border-2 rounded-xl text-xs font-bold text-slate-900 focus:outline-hidden ${
+                                      !genOaCommitDate
+                                        ? 'border-red-400 bg-red-50/40 focus:border-orange-500'
+                                        : 'border-orange-400 focus:border-orange-600'
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                                  OA Subject Line
+                                </label>
+                                <input
+                                  type="text"
+                                  value={genOaSubject}
+                                  onChange={(e) => setGenOaSubject(e.target.value)}
+                                  placeholder="Order Acceptance against your Purchase Order..."
+                                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                                  Customer Billing Address
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={genOaBillingAddress}
+                                  onChange={(e) => setGenOaBillingAddress(e.target.value)}
+                                  placeholder="Customer billing / plant address..."
+                                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                                  Special Notes / Dispatch Remarks
+                                </label>
+                                <textarea
+                                  rows={3}
+                                  value={genOaNotes}
+                                  onChange={(e) => setGenOaNotes(e.target.value)}
+                                  placeholder="Surface transport dispatch, trial inspection 3 days prior to dispatch, wooden box packing..."
+                                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                />
+                              </div>
+                            </div>
+
+                            {/* Accepted Line Items Summary */}
+                            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                              <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                                  <PackageCheck size={14} className="text-orange-500" />
+                                  <span>Accepted Line Items ({oaItems.length})</span>
+                                </span>
+                                <span className="text-xs font-mono font-extrabold text-orange-600">
+                                  {formatINR(oaTotalAmt)}
+                                </span>
+                              </div>
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs border-collapse">
+                                  <thead>
+                                    <tr className="bg-slate-100/60 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px]">
+                                      <th className="py-2 px-3 text-center w-10">#</th>
+                                      <th className="py-2 px-3">Description</th>
+                                      <th className="py-2 px-3 text-center w-20">Qty</th>
+                                      <th className="py-2 px-3 text-right w-28">Unit Price</th>
+                                      <th className="py-2 px-3 text-right w-28">Total</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {oaItems.map((it, idx) => {
+                                      const isExtra = it.qtyType === 'EXTRA';
+                                      const rowAmt = Number(
+                                        it.totalAmount?.amount ?? it.totalAmount ?? it.lineTotal?.amount ?? it.lineTotal ?? 0
+                                      );
+                                      const unitAmt = Number(it.unitPrice?.amount ?? it.unitPrice ?? 0);
+                                      return (
+                                        <tr key={idx}>
+                                          <td className="py-2 px-3 text-center text-slate-400 font-mono">{it.slNo || idx + 1}</td>
+                                          <td className="py-2 px-3">
+                                            {it.modelCode && (
+                                              <div className="font-extrabold text-slate-950 text-[12px] whitespace-pre-line">
+                                                {it.modelCode}
+                                              </div>
+                                            )}
+                                            {it.description && (
+                                              <div className={`${it.modelCode ? 'text-slate-700 font-normal mt-0.5' : 'font-bold text-slate-900'} whitespace-pre-line`}>
+                                                {it.description}
+                                              </div>
+                                            )}
+                                            {it.specifications && (
+                                              <div className="text-[10px] text-slate-500 line-clamp-2">{it.specifications}</div>
+                                            )}
+                                          </td>
+                                          <td className="py-2 px-3 text-center font-semibold">
+                                            {isExtra ? 'Extra' : `${it.quantity || 1} ${it.uom || 'No.'}`}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-mono">{formatINR(unitAmt)}</td>
+                                          <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
+                                            {formatINR(rowAmt)}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* SECTION 2: SINGLE EDITABLE TERMS & CONDITIONS (MASTER-FETCHED, PER-OA EDITABLE) */}
+                        {genOaEditorTab === 'terms' && (
+                          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 shadow-2xs">
+                            <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                              Commercial Terms &amp; Conditions
+                            </label>
+                            <textarea
+                              rows={12}
+                              value={genOaTermsText}
+                              onChange={(e) => {
+                                setGenOaTermsTouched(true);
+                                setGenOaTermsText(e.target.value);
+                              }}
+                              placeholder="Terms & conditions fetched from CRM Masters..."
+                              className="w-full px-3.5 py-3 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 leading-relaxed resize-y"
+                            />
+                          </div>
+                        )}
+
+                        {/* SECTION 3: BANK DETAILS (SINGLE EDITABLE TEXTAREA, MASTER-FETCHED) & AUTHORIZED SIGNATORY */}
+                        {genOaEditorTab === 'bank' && (
+                          <div className="space-y-5">
+                            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 shadow-2xs">
+                              <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-2">
+                                <div className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                                  Bank Remittance Details
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setGenOaBankTouched(true);
+                                      setGenOaBankText(formatMasterBankDetailsText(companyBilling));
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    <RotateCcw size={11} />
+                                    <span>Reset to Master</span>
+                                  </button>
+                                  {genOaBankText.trim() && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setGenOaBankTouched(true);
+                                        setGenOaBankText('');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      <Trash2 size={11} />
+                                      <span>Clear All</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <textarea
+                                rows={8}
+                                value={genOaBankText}
+                                onChange={(e) => {
+                                  setGenOaBankTouched(true);
+                                  setGenOaBankText(e.target.value);
+                                }}
+                                placeholder="Bank remittance details fetched from CRM Masters..."
+                                className="w-full px-3.5 py-3 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500 leading-relaxed resize-y"
+                              />
+                            </div>
+
+                            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-2xs">
+                              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
+                                Authorized Signatory
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 mb-1.5">For Company</label>
+                                  <input
+                                    type="text"
+                                    value={genOaSignatory.forCompany || ''}
+                                    onChange={(e) => setGenOaSignatory((p) => ({ ...p, forCompany: e.target.value }))}
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Signatory Name</label>
+                                  <input
+                                    type="text"
+                                    value={genOaSignatory.signatoryName || ''}
+                                    onChange={(e) => setGenOaSignatory((p) => ({ ...p, signatoryName: e.target.value }))}
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Signatory Phone</label>
+                                  <input
+                                    type="text"
+                                    value={genOaSignatory.signatoryPhone || ''}
+                                    onChange={(e) => setGenOaSignatory((p) => ({ ...p, signatoryPhone: e.target.value }))}
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Company Email</label>
+                                  <input
+                                    type="text"
+                                    value={genOaSignatory.companyEmail || ''}
+                                    onChange={(e) => setGenOaSignatory((p) => ({ ...p, companyEmail: e.target.value }))}
+                                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ========================================================= */}
+                  {/* RIGHT PANE: LIVE COMPLETE OA PDF PREVIEW                  */}
+                  {/* ========================================================= */}
+                  {genOaViewMode !== 'edit' && (
+                    <div
+                      className={`${
+                        genOaViewMode === 'split' ? 'lg:col-span-6' : 'col-span-12'
+                      } overflow-y-auto p-5 sm:p-6 bg-slate-100/80`}
+                    >
+                      <div className="max-w-3xl mx-auto bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                        {/* Live Document Letterhead (Sourced Directly from CRM Masters -> Company Info) */}
+                        <div className="border-t-4 border-t-amber-400 px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={oaCompanyLogo}
+                              alt={genOaSignatory.forCompany || 'Company Logo'}
+                              className="h-11 w-auto object-contain shrink-0"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = '/branding/mh_icon.png';
+                              }}
+                            />
+                            <div>
+                              <div className="text-sm font-black uppercase text-slate-900 tracking-tight">
+                                {genOaSignatory.forCompany || mastersData?.masters?.companyBillingInfo?.companyName || '—'}
+                              </div>
+                              {mastersData?.masters?.companyBillingInfo?.tagline && (
+                                <div className="text-[10px] font-semibold italic text-orange-600">
+                                  {mastersData.masters.companyBillingInfo.tagline}
+                                </div>
+                              )}
+                              {genOaSignatory.companyAddress && (
+                                <div className="text-[10px] text-slate-500 mt-0.5 max-w-md">
+                                  {genOaSignatory.companyAddress}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="text-left sm:text-right text-[10px] text-slate-600 space-y-0.5">
+                            {companyBilling?.gstin && (
+                              <div className="font-mono font-bold text-slate-800">GSTIN: {companyBilling.gstin}</div>
+                            )}
+                            {mastersData?.masters?.companyBillingInfo?.pan && (
+                              <div className="font-mono text-slate-700">PAN: {mastersData.masters.companyBillingInfo.pan}</div>
+                            )}
+                            {genOaSignatory.companyPhone && <div>Tel: {genOaSignatory.companyPhone}</div>}
+                            {genOaSignatory.companyEmail && <div>{genOaSignatory.companyEmail}</div>}
+                            {genOaSignatory.companyWebsite && <div>{genOaSignatory.companyWebsite}</div>}
+                          </div>
+                        </div>
+
+                        {/* Safety Orange Document Title Ribbon */}
+                        <div className="bg-orange-500 text-white px-6 py-2 flex items-center justify-between">
+                          <span className="text-xs font-extrabold uppercase tracking-wider">
+                            Order Acceptance (Live PDF Preview)
+                          </span>
+                          <span className="font-mono text-[11px] font-bold bg-white/15 px-2.5 py-0.5 rounded-lg">
+                            {genOaNumber || 'OA-DRAFT'}
+                          </span>
+                        </div>
+
+                        <div className="p-5 sm:p-6 space-y-5 text-xs">
+                          {/* Metadata Split: Customer Billing & Order Ref */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                              <div className="text-[10px] font-extrabold uppercase text-slate-400">To (Customer)</div>
+                              <div className="font-extrabold text-slate-900">{generateOaTargetPo.companyName}</div>
+                              {generateOaTargetPo.customerName && (
+                                <div className="text-[11px] text-slate-600">Attn: {generateOaTargetPo.customerName}</div>
+                              )}
+                              {genOaBillingAddress && (
+                                <div className="text-[11px] text-slate-600 whitespace-pre-wrap">{genOaBillingAddress}</div>
+                              )}
+                            </div>
+
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-500">OA Number:</span>
+                                <span className="font-mono font-extrabold text-orange-700">{genOaNumber || '—'}</span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-500">OA Date:</span>
+                                <span className="font-mono font-bold text-slate-900">{formatDateDDMMYYYY(genOaDate)}</span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-500">Customer PO Ref:</span>
+                                <span className="font-mono font-bold text-slate-900">
+                                  {generateOaTargetPo.poNumber} ({formatDateDDMMYYYY(generateOaTargetPo.poDate)})
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between pt-1 border-t border-slate-200">
+                                <span className="text-slate-700 font-bold">Committed Delivery:</span>
+                                <span className="font-mono font-extrabold text-emerald-700">
+                                  {genOaCommitDate ? formatDateDDMMYYYY(genOaCommitDate) : 'Pending'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Subject Line */}
+                          {genOaSubject && (
+                            <div className="p-3 rounded-xl bg-orange-50/60 border border-orange-200/80 text-xs">
+                              <span className="font-extrabold text-slate-700">Subject: </span>
+                              <span className="font-semibold text-slate-900">{genOaSubject}</span>
+                            </div>
+                          )}
+
+                          {/* Line Items Table */}
+                          <div className="rounded-xl border border-slate-200 overflow-hidden">
+                            <table className="w-full text-left text-[11px] border-collapse">
+                              <thead>
+                                <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-extrabold uppercase text-[10px]">
+                                  <th className="py-2 px-2.5 text-center w-8">#</th>
+                                  <th className="py-2 px-3">Machine / Scope of Supply</th>
+                                  <th className="py-2 px-2.5 text-center w-16">Qty</th>
+                                  <th className="py-2 px-3 text-right w-24">Unit Price</th>
+                                  <th className="py-2 px-3 text-right w-28">Total</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {oaItems.map((it, idx) => {
+                                  const isExtra = it.qtyType === 'EXTRA';
+                                  const rowAmt = Number(
+                                    it.totalAmount?.amount ?? it.totalAmount ?? it.lineTotal?.amount ?? it.lineTotal ?? 0
+                                  );
+                                  const unitAmt = Number(it.unitPrice?.amount ?? it.unitPrice ?? 0);
+                                  return (
+                                    <tr key={idx} className="align-top">
+                                      <td className="py-2 px-2.5 text-center font-mono text-slate-400">{it.slNo || idx + 1}</td>
+                                      <td className="py-2 px-3">
+                                        {it.modelCode && (
+                                          <div className="font-extrabold text-slate-950 text-[12px] whitespace-pre-line">
+                                            {it.modelCode}
+                                          </div>
+                                        )}
+                                        {it.description && (
+                                          <div className={`${it.modelCode ? 'text-slate-700 font-normal mt-0.5' : 'font-bold text-slate-900'} whitespace-pre-line`}>
+                                            {it.description}
+                                          </div>
+                                        )}
+                                        {it.specifications && (
+                                          <div className="text-[10px] text-slate-500 whitespace-pre-wrap mt-0.5">
+                                            {it.specifications}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-2.5 text-center font-semibold">
+                                        {isExtra ? 'Extra' : `${it.quantity || 1} ${it.uom || 'No.'}`}
+                                      </td>
+                                      <td className="py-2 px-3 text-right font-mono">{formatINR(unitAmt)}</td>
+                                      <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
+                                        {formatINR(rowAmt)}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                              <tfoot>
+                                {(() => {
+                                  const oaFin = getOaFinancialBreakdown(generateOaTargetPo);
+                                  return (
+                                    <>
+                                      <tr className="bg-slate-50/70 border-t border-slate-200 font-semibold text-slate-700">
+                                        <td colSpan={4} className="py-2 px-3 text-right">
+                                          Subtotal
+                                        </td>
+                                        <td className="py-2 px-3 text-right font-mono text-slate-800">
+                                          {formatINR(oaFin.subtotal)}
+                                        </td>
+                                      </tr>
+                                      <tr className="bg-slate-50/70 border-t border-slate-100 font-semibold text-slate-700">
+                                        <td colSpan={4} className="py-2 px-3 text-right">
+                                          GST Tax{oaFin.taxRatePct !== null ? ` (${oaFin.taxRatePct}%)` : ''}
+                                        </td>
+                                        <td className="py-2 px-3 text-right font-mono text-slate-800">
+                                          {formatINR(oaFin.taxAmount)}
+                                        </td>
+                                      </tr>
+                                      <tr className="bg-orange-50/70 border-t-2 border-orange-200 font-extrabold">
+                                        <td colSpan={4} className="py-2.5 px-3 text-right uppercase text-slate-800">
+                                          Total Contract Value
+                                        </td>
+                                        <td className="py-2.5 px-3 text-right font-mono text-orange-700 text-xs">
+                                          {formatINR(oaFin.grandTotal)}
+                                        </td>
+                                      </tr>
+                                    </>
+                                  );
+                                })()}
+                              </tfoot>
+                            </table>
+                          </div>
+
+                          {/* Live Terms & Conditions Table */}
+                          <div className="rounded-xl border border-slate-200 overflow-hidden">
+                            <div className="bg-slate-100 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-800">
+                                Commercial Terms &amp; Conditions
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGenOaEditorTab('terms');
+                                  if (genOaViewMode === 'preview') setGenOaViewMode('split');
+                                }}
+                                className="text-[10px] font-bold text-orange-600 hover:underline cursor-pointer"
+                              >
+                                Edit Terms
+                              </button>
+                            </div>
+                            {genOaTermsText.trim() ? (
+                              <div className="p-3.5 text-[11px] text-slate-800 whitespace-pre-line leading-relaxed">
+                                {genOaTermsText}
+                              </div>
+                            ) : (
+                              <div className="p-3.5 text-[11px] text-slate-400 italic">
+                                No terms &amp; conditions set for this OA.
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Special Notes */}
+                          {genOaNotes.trim() && (
+                            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] text-amber-950">
+                              <div className="text-[10px] font-extrabold uppercase text-amber-700 mb-1">
+                                Special Notes / Dispatch Remarks
+                              </div>
+                              <div className="whitespace-pre-wrap">{genOaNotes}</div>
+                            </div>
+                          )}
+
+                          {/* Bank Details & Signatory Footer */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-[10px] space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="font-extrabold uppercase text-slate-500">Bank Remittance Details</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setGenOaEditorTab('bank');
+                                    if (genOaViewMode === 'preview') setGenOaViewMode('split');
+                                  }}
+                                  className="text-[10px] font-bold text-orange-600 hover:underline cursor-pointer"
+                                >
+                                  Edit Bank
+                                </button>
+                              </div>
+                              {genOaBankText.trim() ? (
+                                <div className="text-slate-800 whitespace-pre-line leading-relaxed font-medium">
+                                  {genOaBankText}
+                                </div>
+                              ) : (
+                                <div className="text-slate-400 italic">No bank details set for this OA.</div>
+                              )}
+                            </div>
+
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-[10px] flex flex-col justify-between">
+                              <div className="font-extrabold uppercase text-slate-500">
+                                For {genOaSignatory.forCompany}
+                              </div>
+                              <div className="mt-4 pt-2 border-t border-dashed border-slate-300">
+                                <div className="font-extrabold text-slate-900">{genOaSignatory.signatoryName}</div>
+                                <div className="text-slate-500">Authorized Signatory • {genOaSignatory.signatoryPhone}</div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Order Acceptance Date *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={genOaDate}
-                    onChange={(e) => setGenOaDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-orange-500 shadow-2xs"
-                  />
-                </div>
+                {/* Sticky Footer Action Bar */}
+                <div className="bg-white border-t border-slate-200 px-6 py-3.5 flex items-center justify-between flex-wrap gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setGenerateOaTargetPo(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
 
-                <div className="sm:col-span-2">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold text-slate-700">
-                      Order Acceptance (OA) Number *
-                    </label>
+                  <div className="flex items-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setGenOaNumber(computeAutoOaNumber(generateOaTargetPo))}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:text-orange-700 cursor-pointer"
-                      title="Regenerate OA number using Master Prefix + DDMM + last 4 digits of PO"
+                      disabled={isGeneratingOa}
+                      onClick={() => handleConfirmGenerateOa(undefined, false)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <RotateCcw size={11} />
-                      <span>Auto-Generate (8-digit)</span>
+                      <CheckCircle2 size={14} />
+                      <span>Save OA Changes</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isGeneratingOa}
+                      onClick={() => handleConfirmGenerateOa(undefined, true)}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isGeneratingOa ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          <span>Saving...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Printer size={14} />
+                          <span>Save &amp; Open Print / Send PDF</span>
+                        </>
+                      )}
                     </button>
                   </div>
-                  <input
-                    type="text"
-                    required
-                    value={genOaNumber}
-                    onChange={(e) => setGenOaNumber(e.target.value)}
-                    placeholder="e.g. OA-0811-1048"
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-hidden focus:border-orange-500 shadow-2xs uppercase"
-                  />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Format: Master Prefix + 4-digit date (DDMM) + last 4 digits of PO number.
-                  </p>
                 </div>
-              </div>
-
-              {/* Accepted Line Items Table */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
-                <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between">
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                    <PackageCheck size={14} className="text-orange-500" />
-                    <span>Accepted Line Items ({(generateOaTargetPo.items || []).length})</span>
-                  </span>
-                  <span className="text-[11px] font-mono font-bold text-slate-700">
-                    Total:{' '}
-                    {formatINR(
-                      generateOaTargetPo.totalAmount?.baseAmountINR ??
-                      generateOaTargetPo.totalAmount?.amount ??
-                      0
-                    )}
-                  </span>
-                </div>
-                <div className="max-h-48 overflow-y-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-slate-100/60 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px]">
-                        <th className="py-2 px-2.5 text-center w-10">#</th>
-                        <th className="py-2 px-3">Description &amp; Specifications</th>
-                        <th className="py-2 px-2.5 text-center w-20">Qty</th>
-                        <th className="py-2 px-3 text-right w-28">Unit Price</th>
-                        <th className="py-2 px-3 text-right w-32">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium">
-                      {(generateOaTargetPo.items || []).map((it, idx) => {
-                        const isExtra = it.qtyType === 'EXTRA';
-                        const rowAmt = Number(
-                          it.totalAmount?.amount ?? it.totalAmount ?? it.lineTotal?.amount ?? it.lineTotal ?? 0
-                        );
-                        const unitAmt = Number(it.unitPrice?.amount ?? it.unitPrice ?? 0);
-                        return (
-                          <tr key={idx} className="hover:bg-slate-50/60">
-                            <td className="py-2 px-2.5 text-center font-bold text-slate-400">
-                              {it.slNo || idx + 1}
-                            </td>
-                            <td className="py-2 px-3">
-                              <span className="font-bold text-slate-900 block">
-                                {it.description || it.modelCode}
-                              </span>
-                              {it.specifications && (
-                                <span className="text-[10px] text-slate-500 truncate block max-w-sm">
-                                  {it.specifications}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2 px-2.5 text-center font-semibold text-slate-800">
-                              {isExtra ? 'Extra' : `${it.quantity || 1} ${it.uom || 'No.'}`}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono text-slate-700">
-                              {formatINR(unitAmt)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
-                              {formatINR(rowAmt)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Optional Note / Remarks */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
-                  <span>Optional Note / Dispatch Remarks</span>
-                  <span className="text-[10px] font-normal text-slate-400">Printed on official OA document</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={genOaNotes}
-                  onChange={(e) => setGenOaNotes(e.target.value)}
-                  placeholder="e.g. Surface transport dispatch, trial inspection 3 days prior to dispatch, special tooling packed in wooden box..."
-                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-orange-500 shadow-2xs resize-none"
-                />
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex items-center justify-between flex-wrap gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setGenerateOaTargetPo(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isGeneratingOa}
-                    onClick={() => handleConfirmGenerateOa(undefined, false)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <CheckCircle2 size={14} className="text-emerald-600" />
-                    <span>Save OA</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isGeneratingOa}
-                    onClick={() => handleConfirmGenerateOa(undefined, true)}
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {isGeneratingOa ? (
-                      <>
-                        <Loader2 size={14} className="animate-spin" />
-                        <span>Generating...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Printer size={14} />
-                        <span>Generate PDF</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* 5. OFFICIAL 2-PAGE "ORDER ACCEPTANCE" PREVIEW, PRINT & SEND MODAL     */}
@@ -4366,30 +5150,6 @@ export default function CustomerPoTab() {
                     <span>Mark Acknowledged</span>
                   </button>
                 )}
-
-                {/* Company Info Source Toggle: Latest Master vs Original Snapshot */}
-                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setOaPdfCompanyMode('LATEST')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${oaPdfCompanyMode === 'LATEST'
-                      ? 'bg-orange-500 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    Latest Company Info
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOaPdfCompanyMode('SNAPSHOT')}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${oaPdfCompanyMode === 'SNAPSHOT'
-                      ? 'bg-orange-500 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    Original Snapshot
-                  </button>
-                </div>
 
                 <button
                   type="button"
@@ -4621,7 +5381,16 @@ export default function CustomerPoTab() {
                                 {it.slNo || idx + 1}
                               </td>
                               <td className="border-x border-slate-500 py-2 px-3">
-                                <div className="font-extrabold text-slate-950">{it.description}</div>
+                                {it.modelCode && (
+                                  <div className="font-extrabold text-slate-950 text-[13px] whitespace-pre-line">
+                                    {it.modelCode}
+                                  </div>
+                                )}
+                                {it.description && (
+                                  <div className={`${it.modelCode ? 'mt-1 font-normal text-slate-800' : 'font-extrabold text-slate-950'} whitespace-pre-line leading-relaxed`}>
+                                    {it.description}
+                                  </div>
+                                )}
                                 {it.specifications && (
                                   <div className="mt-1.5 whitespace-pre-line text-[11px] text-slate-800 leading-relaxed pl-1">
                                     {it.specifications}
@@ -4644,27 +5413,45 @@ export default function CustomerPoTab() {
                           );
                         })}
 
-                        {/* Total Row */}
-                        <tr
-                          className="border-t-2 border-slate-600 font-extrabold bg-slate-50"
-                          style={{
-                            backgroundColor: '#f8fafc',
-                            WebkitPrintColorAdjust: 'exact',
-                            printColorAdjust: 'exact'
-                          }}
-                        >
-                          <td colSpan={5} className="border border-slate-500 py-2 px-4 text-right">
-                            Total
-                          </td>
-                          <td className="border border-slate-500 py-2 px-3 text-right font-mono text-slate-950">
-                            {formatINR(
-                              selectedPoForOa.totalAmount?.baseAmountINR ??
-                              selectedPoForOa.totalAmount?.amount ??
-                              selectedPoForOa.totalAmountINR ??
-                              0
-                            )}
-                          </td>
-                        </tr>
+                        {/* Subtotal, Tax Rate & Amount, and Grand Total Rows */}
+                        {(() => {
+                          const oaFin = getOaFinancialBreakdown(selectedPoForOa);
+                          return (
+                            <>
+                              <tr className="border-t border-slate-400 font-semibold bg-white">
+                                <td colSpan={5} className="border border-slate-500 py-1.5 px-4 text-right text-slate-800">
+                                  Subtotal
+                                </td>
+                                <td className="border border-slate-500 py-1.5 px-3 text-right font-mono text-slate-900">
+                                  {formatINR(oaFin.subtotal)}
+                                </td>
+                              </tr>
+                              <tr className="border-t border-slate-400 font-semibold bg-white">
+                                <td colSpan={5} className="border border-slate-500 py-1.5 px-4 text-right text-slate-800">
+                                  GST Tax{oaFin.taxRatePct !== null ? ` (${oaFin.taxRatePct}%)` : ''}
+                                </td>
+                                <td className="border border-slate-500 py-1.5 px-3 text-right font-mono text-slate-900">
+                                  {formatINR(oaFin.taxAmount)}
+                                </td>
+                              </tr>
+                              <tr
+                                className="border-t-2 border-slate-600 font-extrabold bg-slate-50"
+                                style={{
+                                  backgroundColor: '#f8fafc',
+                                  WebkitPrintColorAdjust: 'exact',
+                                  printColorAdjust: 'exact'
+                                }}
+                              >
+                                <td colSpan={5} className="border border-slate-500 py-2 px-4 text-right">
+                                  Grand Total
+                                </td>
+                                <td className="border border-slate-500 py-2 px-3 text-right font-mono text-slate-950">
+                                  {formatINR(oaFin.grandTotal)}
+                                </td>
+                              </tr>
+                            </>
+                          );
+                        })()}
                       </tbody>
                     </table>
                   </div>
@@ -4784,153 +5571,186 @@ export default function CustomerPoTab() {
                     </h3>
                   </div>
 
-                  {/* Terms & Conditions 1-11 Table */}
+                  {/* Terms & Conditions Body (Custom Per-OA Text or Legacy Fallback) */}
                   <div className="px-6 py-4">
-                    <table className="w-full text-xs text-slate-900 border-collapse">
-                      <tbody className="divide-y divide-slate-200">
-                        {[
-                          {
-                            no: 1,
-                            label: 'Price Basis',
-                            val:
-                              selectedPoForOa.termsAndConditions?.priceBasis ||
-                              DEFAULT_OA_TERMS.priceBasis
-                          },
-                          {
-                            no: 2,
-                            label: 'TAX',
-                            val: selectedPoForOa.termsAndConditions?.tax || DEFAULT_OA_TERMS.tax
-                          },
-                          {
-                            no: 3,
-                            label: 'Delivery',
-                            val:
-                              selectedPoForOa.termsAndConditions?.delivery || DEFAULT_OA_TERMS.delivery
-                          },
-                          {
-                            no: 4,
-                            label: 'Payment Terms',
-                            val:
-                              selectedPoForOa.termsAndConditions?.paymentTerms ||
-                              selectedPoForOa.paymentTerms ||
-                              DEFAULT_OA_TERMS.paymentTerms
-                          },
-                          {
-                            no: 5,
-                            label: 'Installation & Commissioning',
-                            val:
-                              selectedPoForOa.termsAndConditions?.installationAndCommissioning ||
-                              DEFAULT_OA_TERMS.installationAndCommissioning
-                          },
-                          {
-                            no: 6,
-                            label: 'Freight',
-                            val:
-                              selectedPoForOa.termsAndConditions?.freight || DEFAULT_OA_TERMS.freight
-                          },
-                          {
-                            no: 7,
-                            label: 'Packaging',
-                            val:
-                              selectedPoForOa.termsAndConditions?.packaging ||
-                              DEFAULT_OA_TERMS.packaging
-                          },
-                          {
-                            no: 8,
-                            label: 'Insurance',
-                            val:
-                              selectedPoForOa.termsAndConditions?.insurance ||
-                              DEFAULT_OA_TERMS.insurance
-                          },
-                          {
-                            no: 9,
-                            label: 'Validity',
-                            val:
-                              selectedPoForOa.termsAndConditions?.validity || DEFAULT_OA_TERMS.validity
-                          },
-                          {
-                            no: 10,
-                            label: 'Warranty',
-                            val:
-                              selectedPoForOa.termsAndConditions?.warranty || DEFAULT_OA_TERMS.warranty
-                          },
-                          {
-                            no: 11,
-                            label: 'Mode of Payment',
-                            val:
-                              selectedPoForOa.termsAndConditions?.modeOfPayment ||
-                              DEFAULT_OA_TERMS.modeOfPayment
-                          }
-                        ].map((row) => (
-                          <tr key={row.no}>
-                            <td className="py-1.5 pr-3 w-8 text-right font-semibold text-slate-600">
-                              {row.no}
-                            </td>
-                            <td className="py-1.5 px-3 w-56 font-semibold text-slate-900 border-r border-slate-300">
-                              {row.label}
-                            </td>
-                            <td className="py-1.5 pl-4 whitespace-pre-line text-slate-900 font-medium">
-                              {row.val}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-
-                    {/* Bank Details Table */}
-                    <div className="mt-6 pl-11">
-                      <div className="font-extrabold text-xs text-slate-950 mb-1.5">Bank Details</div>
-                      <table className="w-full max-w-lg text-xs text-slate-900 border-collapse">
-                        <tbody>
-                          <tr>
-                            <td className="py-1 w-48 font-bold">Account Name</td>
-                            <td className="py-1 font-extrabold">{resolvedOaCompany.companyName}</td>
-                          </tr>
-                          {resolvedOaCompany.bankName && (
-                            <tr>
-                              <td className="py-1 font-bold">Bank Name</td>
-                              <td className="py-1 font-extrabold">{resolvedOaCompany.bankName}</td>
+                    {typeof selectedPoForOa.termsAndConditions?.customText === 'string' ? (
+                      selectedPoForOa.termsAndConditions.customText.trim() ? (
+                        <div className="text-xs text-slate-900 font-medium whitespace-pre-line leading-relaxed">
+                          {selectedPoForOa.termsAndConditions.customText}
+                        </div>
+                      ) : null
+                    ) : (
+                      <table className="w-full text-xs text-slate-900 border-collapse">
+                        <tbody className="divide-y divide-slate-200">
+                          {[
+                            {
+                              no: 1,
+                              label: 'Price Basis',
+                              val:
+                                selectedPoForOa.termsAndConditions?.priceBasis ||
+                                DEFAULT_OA_TERMS.priceBasis
+                            },
+                            {
+                              no: 2,
+                              label: 'TAX',
+                              val: selectedPoForOa.termsAndConditions?.tax || DEFAULT_OA_TERMS.tax
+                            },
+                            {
+                              no: 3,
+                              label: 'Delivery',
+                              val:
+                                selectedPoForOa.termsAndConditions?.delivery || DEFAULT_OA_TERMS.delivery
+                            },
+                            {
+                              no: 4,
+                              label: 'Payment Terms',
+                              val:
+                                selectedPoForOa.termsAndConditions?.paymentTerms ||
+                                selectedPoForOa.paymentTerms ||
+                                DEFAULT_OA_TERMS.paymentTerms
+                            },
+                            {
+                              no: 5,
+                              label: 'Installation & Commissioning',
+                              val:
+                                selectedPoForOa.termsAndConditions?.installationAndCommissioning ||
+                                DEFAULT_OA_TERMS.installationAndCommissioning
+                            },
+                            {
+                              no: 6,
+                              label: 'Freight',
+                              val:
+                                selectedPoForOa.termsAndConditions?.freight || DEFAULT_OA_TERMS.freight
+                            },
+                            {
+                              no: 7,
+                              label: 'Packaging',
+                              val:
+                                selectedPoForOa.termsAndConditions?.packaging ||
+                                DEFAULT_OA_TERMS.packaging
+                            },
+                            {
+                              no: 8,
+                              label: 'Insurance',
+                              val:
+                                selectedPoForOa.termsAndConditions?.insurance ||
+                                DEFAULT_OA_TERMS.insurance
+                            },
+                            {
+                              no: 9,
+                              label: 'Validity',
+                              val:
+                                selectedPoForOa.termsAndConditions?.validity || DEFAULT_OA_TERMS.validity
+                            },
+                            {
+                              no: 10,
+                              label: 'Warranty',
+                              val:
+                                selectedPoForOa.termsAndConditions?.warranty || DEFAULT_OA_TERMS.warranty
+                            },
+                            {
+                              no: 11,
+                              label: 'Mode of Payment',
+                              val:
+                                selectedPoForOa.termsAndConditions?.modeOfPayment ||
+                                DEFAULT_OA_TERMS.modeOfPayment
+                            }
+                          ].map((row) => (
+                            <tr key={row.no}>
+                              <td className="py-1.5 pr-3 w-8 text-right font-semibold text-slate-600">
+                                {row.no}
+                              </td>
+                              <td className="py-1.5 px-3 w-56 font-semibold text-slate-900 border-r border-slate-300">
+                                {row.label}
+                              </td>
+                              <td className="py-1.5 pl-4 whitespace-pre-line text-slate-900 font-medium">
+                                {row.val}
+                              </td>
                             </tr>
-                          )}
-                          {resolvedOaCompany.bankBranch && (
-                            <tr>
-                              <td className="py-1 font-bold">Branch</td>
-                              <td className="py-1 font-extrabold">{resolvedOaCompany.bankBranch}</td>
-                            </tr>
-                          )}
-                          {resolvedOaCompany.accountNumber && (
-                            <tr>
-                              <td className="py-1 font-bold">Account No.</td>
-                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.accountNumber}</td>
-                            </tr>
-                          )}
-                          {resolvedOaCompany.ifscCode && (
-                            <tr>
-                              <td className="py-1 font-bold">IFSC Code</td>
-                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.ifscCode}</td>
-                            </tr>
-                          )}
-                          {resolvedOaCompany.swiftCode && (
-                            <tr>
-                              <td className="py-1 font-bold">SWIFT Code</td>
-                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.swiftCode}</td>
-                            </tr>
-                          )}
-                          {resolvedOaCompany.gstin && (
-                            <tr>
-                              <td className="py-1 font-bold">GST No.</td>
-                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.gstin}</td>
-                            </tr>
-                          )}
-                          {resolvedOaCompany.pan && (
-                            <tr>
-                              <td className="py-1 font-bold">PAN No.</td>
-                              <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.pan}</td>
-                            </tr>
-                          )}
+                          ))}
                         </tbody>
                       </table>
-                    </div>
+                    )}
+
+                    {/* Bank Details (Per-OA Custom Text or Legacy Structured Fallback) */}
+                    {typeof selectedPoForOa.bankDetails?.customText === 'string' ? (
+                      selectedPoForOa.bankDetails.customText.trim() ? (
+                        <div className="mt-6 pt-4 border-t border-slate-200">
+                          <div className="font-extrabold text-xs text-slate-950 mb-1.5 uppercase tracking-wide">
+                            Bank Details
+                          </div>
+                          <div className="text-xs text-slate-900 font-medium whitespace-pre-line leading-relaxed">
+                            {selectedPoForOa.bankDetails.customText}
+                          </div>
+                        </div>
+                      ) : null
+                    ) : (
+                      <div className="mt-6 pl-11">
+                        <div className="font-extrabold text-xs text-slate-950 mb-1.5">Bank Details</div>
+                        <table className="w-full max-w-lg text-xs text-slate-900 border-collapse">
+                          <tbody>
+                            <tr>
+                              <td className="py-1 w-48 font-bold">Account Name</td>
+                              <td className="py-1 font-extrabold">
+                                {selectedPoForOa.bankDetails?.accountName || resolvedOaCompany.companyName}
+                              </td>
+                            </tr>
+                            {(selectedPoForOa.bankDetails?.bankName || resolvedOaCompany.bankName) && (
+                              <tr>
+                                <td className="py-1 font-bold">Bank Name</td>
+                                <td className="py-1 font-extrabold">
+                                  {selectedPoForOa.bankDetails?.bankName || resolvedOaCompany.bankName}
+                                </td>
+                              </tr>
+                            )}
+                            {(selectedPoForOa.bankDetails?.branch || resolvedOaCompany.bankBranch) && (
+                              <tr>
+                                <td className="py-1 font-bold">Branch</td>
+                                <td className="py-1 font-extrabold">
+                                  {selectedPoForOa.bankDetails?.branch || resolvedOaCompany.bankBranch}
+                                </td>
+                              </tr>
+                            )}
+                            {(selectedPoForOa.bankDetails?.accountNo || resolvedOaCompany.accountNumber) && (
+                              <tr>
+                                <td className="py-1 font-bold">Account No.</td>
+                                <td className="py-1 font-mono font-extrabold">
+                                  {selectedPoForOa.bankDetails?.accountNo || resolvedOaCompany.accountNumber}
+                                </td>
+                              </tr>
+                            )}
+                            {(selectedPoForOa.bankDetails?.ifscCode || resolvedOaCompany.ifscCode) && (
+                              <tr>
+                                <td className="py-1 font-bold">IFSC Code</td>
+                                <td className="py-1 font-mono font-extrabold">
+                                  {selectedPoForOa.bankDetails?.ifscCode || resolvedOaCompany.ifscCode}
+                                </td>
+                              </tr>
+                            )}
+                            {resolvedOaCompany.swiftCode && (
+                              <tr>
+                                <td className="py-1 font-bold">SWIFT Code</td>
+                                <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.swiftCode}</td>
+                              </tr>
+                            )}
+                            {(selectedPoForOa.bankDetails?.gstNo || resolvedOaCompany.gstin) && (
+                              <tr>
+                                <td className="py-1 font-bold">GST No.</td>
+                                <td className="py-1 font-mono font-extrabold">
+                                  {selectedPoForOa.bankDetails?.gstNo || resolvedOaCompany.gstin}
+                                </td>
+                              </tr>
+                            )}
+                            {resolvedOaCompany.pan && (
+                              <tr>
+                                <td className="py-1 font-bold">PAN No.</td>
+                                <td className="py-1 font-mono font-extrabold">{resolvedOaCompany.pan}</td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
 
                     {/* Authorized Signatory Block */}
                     <div className="mt-6 pl-4 space-y-4 text-xs text-slate-900">

@@ -2,6 +2,8 @@ import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
 import { findInventoryItem } from '../../store/utils/inventoryRevision.helper.js';
+import { resolveDispatchCompanyInfo } from '../../dispatch/controllers/dispatchMaster.controller.js';
+import { generateScnWorkbook } from '../utils/iqcExcel.service.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -249,6 +251,77 @@ export const resolveScnCorrectiveAction = async (req, res, next) => {
       message: msgMap[cleanAction],
       scn: { ...updated, _id: updated.id }
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/incoming-quality/scn/:id/preview
+ * Returns structured JSON data for the Branded SCN Preview Modal.
+ */
+export const getScnPreview = async (req, res, next) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ success: false, message: 'SCN ID is required.' });
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const [scn, companyResolved] = await Promise.all([
+      prisma.supplierCorrectiveNotice.findFirst({
+        where: isUuid ? { id: rawId } : { scnNumber: rawId }
+      }),
+      resolveDispatchCompanyInfo()
+    ]);
+
+    if (!scn) {
+      return res.status(404).json({ success: false, message: 'We could not find that SCN record.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      scn: { ...scn, _id: scn.id },
+      companyInfo: companyResolved.companyInfo || {}
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/incoming-quality/scn/:id/excel
+ * Downloads Branded Supplier Corrective Notice (SCN) Excel (.xlsx).
+ */
+export const downloadScnExcel = async (req, res, next) => {
+  try {
+    const rawId = String(req.params.id || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ success: false, message: 'SCN ID is required.' });
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const [scn, companyResolved] = await Promise.all([
+      prisma.supplierCorrectiveNotice.findFirst({
+        where: isUuid ? { id: rawId } : { scnNumber: rawId }
+      }),
+      resolveDispatchCompanyInfo()
+    ]);
+
+    if (!scn) {
+      return res.status(404).json({ success: false, message: 'We could not find that SCN record.' });
+    }
+
+    const buffer = await generateScnWorkbook({
+      scn,
+      companyInfo: companyResolved.companyInfo
+    });
+
+    const safeScn = String(scn.scnNumber || 'SCN').replace(/[^A-Za-z0-9_-]/g, '_');
+    const safeGrn = String(scn.grnNumber || 'GRN').replace(/[^A-Za-z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="SCN_${safeScn}_${safeGrn}.xlsx"`);
+    return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);
   }

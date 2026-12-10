@@ -2,6 +2,8 @@ import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
 import { findInventoryItem, normalizeRevision } from '../../store/utils/inventoryRevision.helper.js';
+import { resolveDispatchCompanyInfo } from '../../dispatch/controllers/dispatchMaster.controller.js';
+import { generateIqcReportWorkbook } from '../utils/iqcExcel.service.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -362,8 +364,9 @@ export const inspectGrn = async (req, res, next) => {
 
       // Update Store Inventory: release recQty from inQcQty, add ONLY accQty to acceptedQty, hold rejQty in rejectedHoldQty
       if (cleanCode) {
-        const rev = normalizeRevision(it.revision);
-        const existingInv = await findInventoryItem(prisma, cleanCode, it.revision);
+        const rawRevision = lr.revision || fallbackItem.revision || '';
+        const rev = normalizeRevision(rawRevision);
+        const existingInv = await findInventoryItem(prisma, cleanCode, rawRevision);
         if (existingInv) {
           await prisma.inventoryItem.update({
             where: { id: existingInv.id },
@@ -482,10 +485,99 @@ export const inspectGrn = async (req, res, next) => {
         createdScns.length > 0
           ? `Inspection complete! ${totalApprovedAll} approved to stock, ${totalRejectedAll} placed on Hold with ${createdScns.length} SCN(s) generated.`
           : `All set! GRN ${grn.grnNumber} passed QC and ${totalApprovedAll} unit(s) added to available stock.`,
+      grnNumber: grn.grnNumber,
+      poNumber: grn.poNumber || '',
+      vendorName: grn.vendorName || '',
+      totalApproved: totalApprovedAll,
+      totalRejected: totalRejectedAll,
       grnQcStatus: nextGrnQcStatus,
       inspections: createdInspections,
       scns: createdScns
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/incoming-quality/inspections/grn/:grnNumber/report
+ * Returns structured JSON data for the Branded IQC Quality Inspection Report Preview Modal.
+ */
+export const getIqcReportPreview = async (req, res, next) => {
+  try {
+    const grnNumber = String(req.params.grnNumber || '').trim();
+    if (!grnNumber) {
+      return res.status(400).json({ success: false, message: 'GRN Number is required.' });
+    }
+
+    const [grn, inspections, scns, companyResolved] = await Promise.all([
+      prisma.grnRecord.findUnique({ where: { grnNumber } }),
+      prisma.qcInspection.findMany({
+        where: { grnNumber },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.supplierCorrectiveNotice.findMany({
+        where: { grnNumber },
+        orderBy: { createdAt: 'asc' }
+      }),
+      resolveDispatchCompanyInfo()
+    ]);
+
+    if (!grn && inspections.length === 0) {
+      return res.status(404).json({ success: false, message: `No inspection records found for GRN ${grnNumber}.` });
+    }
+
+    return res.status(200).json({
+      success: true,
+      grn: grn ? { ...grn, _id: grn.id } : null,
+      inspections: inspections.map((i) => ({ ...i, _id: i.id })),
+      scns: scns.map((s) => ({ ...s, _id: s.id })),
+      companyInfo: companyResolved.companyInfo || {}
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/incoming-quality/inspections/grn/:grnNumber/excel
+ * Downloads Branded IQC Quality Inspection Report (.xlsx) for a GRN.
+ */
+export const downloadIqcReportExcel = async (req, res, next) => {
+  try {
+    const grnNumber = String(req.params.grnNumber || '').trim();
+    if (!grnNumber) {
+      return res.status(400).json({ success: false, message: 'GRN Number is required.' });
+    }
+
+    const [grn, inspections, scns, companyResolved] = await Promise.all([
+      prisma.grnRecord.findUnique({ where: { grnNumber } }),
+      prisma.qcInspection.findMany({
+        where: { grnNumber },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.supplierCorrectiveNotice.findMany({
+        where: { grnNumber },
+        orderBy: { createdAt: 'asc' }
+      }),
+      resolveDispatchCompanyInfo()
+    ]);
+
+    if (!grn && inspections.length === 0) {
+      return res.status(404).json({ success: false, message: `No inspection records found for GRN ${grnNumber}.` });
+    }
+
+    const buffer = await generateIqcReportWorkbook({
+      grn,
+      inspections,
+      scns,
+      companyInfo: companyResolved.companyInfo
+    });
+
+    const safeGrn = grnNumber.replace(/[^A-Za-z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="IQC_Report_${safeGrn}.xlsx"`);
+    return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);
   }

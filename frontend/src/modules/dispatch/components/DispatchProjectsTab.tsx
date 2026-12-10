@@ -46,6 +46,11 @@ import {
   useSavePackingListMutation
 } from '../api/dispatchApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import TablePagination from '../../../components/ui/TablePagination';
+import WorkOrderRevisionAlertBanner, {
+  WorkOrderRevisionBadge
+} from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
 import SmartSelect from '../../../components/ui/SmartSelect';
 import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
@@ -69,12 +74,15 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [activeFilters, setActiveFilters] = useState<Record<string, string[]>>({});
-  const [sortField, setSortField] = useState('workOrderNumber');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sortField, setSortField] = useState('createdAt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   // Drawer / SubStages Management state
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
+  const [modalTab, setModalTab] = useState<'stages' | 'tech-spec'>('stages');
 
   // Add SubStage Modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -519,6 +527,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
   return (
     <div className="space-y-6 pb-20">
+      <WorkOrderRevisionAlertBanner moduleKey="dispatch" projects={projectsList} />
       {/* Top Sub-Tab Navigation Bar (Left-Aligned Pure Button-Type Tabs — Matching Production) */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
         <div className="inline-flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
@@ -596,7 +605,19 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
           </div>
 
           {/* Table Container */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs">
+            <TablePagination
+              position="top"
+              page={page}
+              pageSize={pageSize}
+              total={filteredProjects.length}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              itemLabel="work orders"
+            />
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-50/80 text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
@@ -707,20 +728,32 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                       </td>
                     </tr>
                   ) : (
-                    filteredProjects.map((p: any, idx: number) => {
+                    filteredProjects
+                      .slice((page - 1) * pageSize, page * pageSize)
+                      .map((p: any, idx: number) => {
                       const stagesCount = p.attachedSubStages.length;
                       const doneCount = p.completedSubStages;
 
                       return (
-                        <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="px-4 py-3.5 text-center text-slate-400 font-mono text-[11px]">{idx + 1}</td>
+                        <tr
+                          key={p.id}
+                          onDoubleClick={() => setSelectedProject(p)}
+                          title="Double-click row to preview Work Order"
+                          className="hover:bg-slate-50/70 transition-colors cursor-pointer"
+                        >
+                          <td className="px-4 py-3.5 text-center text-slate-400 font-mono text-[11px]">
+                            {(page - 1) * pageSize + idx + 1}
+                          </td>
                           <td className="px-4 py-3.5">
-                            <button
-                              onClick={() => setSelectedProject(p)}
-                              className="font-mono font-bold text-orange-600 hover:underline bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md text-[11px]"
-                            >
-                              {p.workOrderNumber}
-                            </button>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                onClick={() => setSelectedProject(p)}
+                                className="font-mono font-bold text-orange-600 hover:underline bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md text-[11px]"
+                              >
+                                {p.workOrderNumber}
+                              </button>
+                              <WorkOrderRevisionBadge project={p} moduleKey="dispatch" />
+                            </div>
                           </td>
                           <td className="px-4 py-3.5">
                             <span className="font-bold text-slate-900 block">{p.projectName}</span>
@@ -853,6 +886,18 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              position="bottom"
+              page={page}
+              pageSize={pageSize}
+              total={filteredProjects.length}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              itemLabel="work orders"
+            />
           </div>
         </div>
       )}
@@ -919,8 +964,47 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
               </div>
             </div>
 
+            {/* Modal Sub-Tab Bar */}
+            <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setModalTab('stages')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'stages'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                Inspection Sub-Stages
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('tech-spec')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'tech-spec'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <span>Technical Specification</span>
+                {(selectedProject.revisions?.length || 0) > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                      modalTab === 'tech-spec' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {selectedProject.currentRevision || 'REV'}
+                  </span>
+                )}
+              </button>
+            </div>
+
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-5 flex-1">
+              {modalTab === 'tech-spec' ? (
+                <WorkOrderTechSpecTab project={selectedProject} moduleKey="dispatch" />
+              ) : (
+                <>
               {/* Project Metadata Banner */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs">
                 <div>
@@ -1045,6 +1129,8 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
           </div>
         </div>

@@ -21,6 +21,11 @@ import {
 import { useAppDispatch } from '../../../store/hooks';
 import { addToast } from '../../../store/uiSlice';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
+import WorkOrderRevisionAlertBanner, {
+  WorkOrderRevisionBadge
+} from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
+import { useGetProjectsQuery } from '../../project-setup/api/projectApi';
 import {
   useGetWorkOrderWipSummaryQuery,
   useCompleteWorkOrderWipMutation,
@@ -38,6 +43,7 @@ export default function StoreWorkOrderWipTab() {
 
   // Drawer / Details Modal
   const [selectedWorkOrder, setSelectedWorkOrder] = useState<any | null>(null);
+  const [modalTab, setModalTab] = useState<'materials' | 'tech-spec'>('materials');
 
   // Consume Confirmation Modal
   const [workOrderToConsume, setWorkOrderToConsume] = useState<any | null>(null);
@@ -45,10 +51,19 @@ export default function StoreWorkOrderWipTab() {
 
   // API Query & Mutations
   const { data: woData, isLoading, refetch } = useGetWorkOrderWipSummaryQuery();
+  const { data: storeProjectsData } = useGetProjectsQuery({ departmentModule: 'store' });
   const [completeWoTrigger, { isLoading: isCompleting }] = useCompleteWorkOrderWipMutation();
   const [consumeMrTrigger, { isLoading: isConsumingMr }] = useConsumeMaterialRequestMutation();
 
   const workOrdersList = useMemo(() => woData?.workOrders || [], [woData]);
+  const storeProjectsByWo = useMemo(() => {
+    const map = new Map<string, any>();
+    (storeProjectsData?.projects || []).forEach((pr: any) => {
+      const k = String(pr.workOrderNumber || pr.projectId || '').trim().toUpperCase();
+      if (k) map.set(k, pr);
+    });
+    return map;
+  }, [storeProjectsData]);
 
   // Distinct values helper
   const getDistinctValues = (dataset: any[], field: string): DistinctValueItem[] => {
@@ -181,6 +196,7 @@ export default function StoreWorkOrderWipTab() {
 
   return (
     <div className="space-y-4">
+      <WorkOrderRevisionAlertBanner moduleKey="store" projects={storeProjectsData?.projects || []} />
       {/* Top Dedicated In-Line Table Toolbar */}
       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
         {/* Left Side: Dedicated In-Line Search Bar */}
@@ -327,8 +343,12 @@ export default function StoreWorkOrderWipTab() {
                     >
                       <td className="py-3.5 px-3 text-center text-slate-400 font-bold">{idx + 1}</td>
                       <td className="py-3.5 px-3">
-                        <div className="font-mono font-extrabold text-slate-900 flex items-center gap-1.5">
+                        <div className="font-mono font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
                           <span>{wo.workOrderNumber}</span>
+                          <WorkOrderRevisionBadge
+                            project={storeProjectsByWo.get(String(wo.workOrderNumber || '').trim().toUpperCase())}
+                            moduleKey="store"
+                          />
                           {wo.projectId && wo.projectId !== wo.workOrderNumber && (
                             <span className="text-[10px] text-slate-400 font-normal">({wo.projectId})</span>
                           )}
@@ -441,8 +461,43 @@ export default function StoreWorkOrderWipTab() {
               </button>
             </div>
 
+            {/* Modal Sub-Tab Bar */}
+            <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setModalTab('materials')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'materials'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                Issued Materials &amp; WIP
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('tech-spec')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'tech-spec'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <span>Technical Specification</span>
+              </button>
+            </div>
+
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-6 flex-1">
+              {modalTab === 'tech-spec' ? (
+                <WorkOrderTechSpecTab
+                  project={storeProjectsByWo.get(
+                    String(selectedWorkOrder.workOrderNumber || '').trim().toUpperCase()
+                  )}
+                  moduleKey="store"
+                />
+              ) : (
+                <>
               {/* Summary Metric Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
@@ -593,6 +648,8 @@ export default function StoreWorkOrderWipTab() {
                   })}
                 </div>
               </div>
+                </>
+              )}
             </div>
 
             {/* Modal Footer */}

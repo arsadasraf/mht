@@ -36,6 +36,11 @@ The entire user interface and user experience across the Landing Page (`/`), ERP
     * **Accent Icon Badge:** Prominent icon badge in an energetic amber/orange surface (`w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 border border-amber-300/40 flex items-center justify-center shrink-0`).
     * **Light-Surface Close Button:** Subtle light hover close button (`text-slate-400 hover:text-slate-800 hover:bg-slate-100 p-1.5 rounded-xl transition-colors`).
     * **Zero Dark Mode Headers:** Strictly NO dark/black headers (`bg-slate-900` or `bg-black` are strictly prohibited) across all modals, drawers, and form cards in the application.
+  * **Mandatory Compulsory / Required Field Red Asterisk & Visual Highlight Standard (Every Form Across the ERP):**
+    Across the ENTIRE application, EVERY form, modal, and drawer MUST clearly distinguish compulsory (required) fields from optional fields:
+    * **Red Asterisk (`*`) on Every Required Label:** Every compulsory field label MUST display a bold crimson red asterisk (`<span className="text-red-500 font-bold ml-0.5">*</span>`). Optional fields must NEVER display an asterisk.
+    * **Subtle Required Visual Highlight:** Empty compulsory inputs/selects MUST carry a crisp visual cue (`border-l-2 border-l-red-400` or `border-red-200/80`) that transitions cleanly to neutral/focus styling once populated, and on invalid submit MUST highlight in crimson (`border-red-400 bg-red-50/50`) with a friendly inline validation message.
+    * **Compact Legend:** Forms with required fields should show a compact `* Required fields` indicator badge in the header/top bar so users can scan mandatory fields instantly.
   * **Unified Informal & Human-Friendly Tone for Messages, Alerts & Confirmations (Single Component Standard):**
     Across the ENTIRE application, all user messages, validation alerts, system toasts, and confirmation dialogs MUST follow a unified, informal, conversational, and direct human tone:
     * **Single Informal & Conversational Voice:** Strictly NO robotic error codes (e.g. *"Error 500: Database insertion failed"*), NO cold legalese (e.g. *"Are you sure you want to execute permanent entity deletion?"*), and NO vague alerts (e.g. *"An error occurred"*). Always use warm, friendly, conversational, and actionable English:
