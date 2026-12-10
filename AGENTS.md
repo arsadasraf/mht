@@ -252,3 +252,28 @@ To ensure continuous development never breaks live production Docker deployments
 * Comprehensive error handling on both client and server with descriptive toast/banner notifications.
 * Complete industrial seed script provisioning realistic machine orders (*Automated Bottling Line* and *5-Axis CNC Gantry*) with active multi-level BOMs, CAD files, POs, and test accounts.
 
+---
+
+## 7. Mandatory Unified PDF Generation, Excel (`.xlsx`) Export & `MH_*` File Naming Standard
+Across the ENTIRE application (all 10 modules, both frontend and backend), every PDF document and every Excel export MUST follow one unified corporate standard:
+* **Uniform Export File Naming (`MH_*` Prefix Everywhere):**
+  * **Excel Exports (`.xlsx` ONLY — Zero Raw `.csv` Downloads):** Every Excel export (frontend or backend) MUST download a genuine `.xlsx` workbook named strictly as `MH_<Document_Name>_<RefOrYYYY-MM-DD>.xlsx` (e.g. `MH_Leads_Register_2026-12-10.xlsx`, `MH_Customer_PO_Register_2026-12-10.xlsx`, `MH_Customers_Master_2026-12-10.xlsx`, `MH_WO_WO-2026-0001.xlsx`, `MH_BOM_<Code>_2026-12-10.xlsx`, `MH_IQC_Report_<GRN>.xlsx`, `MH_SCN_<SCN>.xlsx`, `MH_GRN_History_2026-12-10.xlsx`, `MH_Inventory_RM_BO_2026-12-10.xlsx`, `MH_Inspection_Report_<WO>.xlsx`, `MH_Packing_List_<WO>_<PL>.xlsx`). Never mix `MHT_`, unprefixed names, or `.csv` extensions on "Export Excel" buttons.
+  * **PDF Document Titles:** Every generated PDF MUST set its document title as `MH_<Document_Name>_<Ref>` (e.g. `MH_Quotation_<No>`, `MH_Order_Acceptance_<No>`, `MH_Work_Order_<WO>`, `MH_ECN_<No>`, `MH_BOM_<Code>`, `MH_IQC_Report_<GRN>`, `MH_SCN_<No>`).
+* **Single Shared Engines (Zero Duplicated Helpers):**
+  * **Frontend PDFs:** Always use `frontend/src/utils/mhPdfEngine.ts` (`printMhHtmlDocument`, `buildMhPdfHeaderHtml`, `buildMhPdfFooterHtml`, `normalizeCompanyPdfProfile`, `sanitizeUploadedAssetUrl`). Strictly NO popup `window.open()` print windows and NO raw `window.print()` chrome dumps. Wait for all S3 images to load before printing, keep layouts concise/short, and render Company Logo / Icon **ONLY when uploaded in S3 Company Info** (strictly zero `/branding/mh_logo_plate.png` or `/branding/mh_icon.png` fallbacks when deleted).
+  * **Frontend Excel (`.xlsx`):** Always use `frontend/src/utils/mhExcelExport.ts` (`exportMhExcelWorkbook`) with compact corporate title header, auto-sized columns, AutoFilter, and concise non-bloated columns (split secondary data onto Sheet 2 if wide).
+  * **Backend ExcelJS (`.xlsx`):** Always use `backend/src/utils/mhExcelBuilder.js` (`loadCompanyLogoFromS3`, `applyMhExcelLetterhead`, `styleMhTableHeaderRow`, `styleMhDataRow`, `buildMhExcelFilename`). Strictly NO duplicated `loadLogoBuffer` helpers and NO local `/branding/` logo fallbacks. Always display Customer Code + Name together (`[CODE] Name`).
+
+---
+
+## 8. Mandatory Zero Database / Internal Error Leakage & OWASP Error Sanitization Standard (Security)
+Across the ENTIRE application (backend + frontend), **ZERO** raw database, Prisma, PostgreSQL, SQL, stack trace, third-party SDK (AWS S3 / Google OAuth), or internal JS (`TypeError`, `ReferenceError`, `SyntaxError`) errors may EVER reach the browser or end user:
+* **Backend Central Sanitizer (`backend/src/middleware/error.middleware.js`):**
+  * All backend errors MUST flow through `errorHandler` (or `sanitizeDbOrInternalError(err)` for per-row bulk-import catches).
+  * **Never Send Raw `err.message` by Default:** Controllers, middleware, and `errorHandler` MUST NEVER send `err.message` / `error.message` directly in HTTP responses unless the error was explicitly created by our own code with `isOperational = true` (e.g. via `createAppError(message, statusCode)`) AND passes `isSafeUserMessage(...)`.
+  * **Complete Prisma & PostgreSQL Mapping:** Every Prisma code (`P2000`–`P2034`), Prisma error class (`PrismaClientValidationError`, `PrismaClientInitializationError`, `PrismaClientUnknownRequestError`, `PrismaClientRustPanicError`), and PostgreSQL SQLSTATE (`23505`, `23503`, `23502`, `22P02`, `40P01`, `57P01`) MUST be translated into a warm, human-friendly message. Every new `@unique` field added to Prisma schemas MUST be mapped in `FRIENDLY_FIELD_NAMES` (and unmapped constraints MUST fall back to `"details"`, NEVER the raw DB column/constraint name).
+  * **Server-Side Diagnostics Only:** Log full error details server-side with an opaque `referenceId` (`ERR-XXXXXX`); never return `err.stack`, ORM/DB fingerprints, or Express HTML 404 pages (always return clean JSON 404).
+* **Frontend Defense-in-Depth (`frontend/src/utils/sanitizeErrorMessage.ts` & `frontend/src/store/apiSlice.ts`):**
+  * `baseQueryWithReauth` in `apiSlice.ts` centrally sanitizes every RTK Query error (`>= 500`, `FETCH_ERROR`, `PARSING_ERROR`, `TIMEOUT_ERROR`, or technical strings) via `getSafeErrorMessage(...)`.
+  * Never render raw `err?.data?.error`, `err?.stack`, or unfiltered `err?.message` in toasts/banners; use `getSafeErrorMessage(err, fallback)` for direct `fetch()` catches, and keep `frontend/src/app/error.tsx` active as the graceful App Router error boundary.
+

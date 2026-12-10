@@ -1175,7 +1175,7 @@ export const exportLeadsExcel = async (req, res, next) => {
 
     const dateStamp = new Date().toISOString().split('T')[0];
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="MHT_Leads_Enquiries_${dateStamp}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="MH_Leads_Register_${dateStamp}.xlsx"`);
     return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);

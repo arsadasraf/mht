@@ -320,7 +320,7 @@ export const downloadScnExcel = async (req, res, next) => {
     const safeScn = String(scn.scnNumber || 'SCN').replace(/[^A-Za-z0-9_-]/g, '_');
     const safeGrn = String(scn.grnNumber || 'GRN').replace(/[^A-Za-z0-9_-]/g, '_');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="SCN_${safeScn}_${safeGrn}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="MH_SCN_${safeScn}_${safeGrn}.xlsx"`);
     return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);

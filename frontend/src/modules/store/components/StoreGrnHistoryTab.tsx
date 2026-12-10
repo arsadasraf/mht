@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { exportMhExcelWorkbook } from '../../../utils/mhExcelExport';
 import Link from 'next/link';
 import {
   FileSpreadsheet,
@@ -178,75 +179,66 @@ export default function StoreGrnHistoryTab() {
     ).length;
   }, [filteredGrns]);
 
-  // Filter-Based Excel Export Handler
+  // Filter-Based Genuine Excel (.xlsx) Export Handler
   const handleExportExcel = () => {
     if (filteredGrns.length === 0) {
       showToast('No GRN records to export in current filtered view.', 'error');
       return;
     }
 
-    let csv = '\uFEFF'; // UTF-8 BOM for Microsoft Excel
-    const headers = [
-      '#',
-      'GRN Number',
-      'Vendor Name',
-      'Invoice / Challan No',
-      'Invoice Date',
-      'PO Number',
-      'Project ID',
-      'Items Count',
-      'Taxable Subtotal (INR)',
-      'GST Taxes (INR)',
-      'Transportation (INR)',
-      'Transportation GST (INR)',
-      'Packing Charges (INR)',
-      'Packing GST (INR)',
-      'Grand Total (INR)',
-      'QC Routing',
-      'Inward Date',
-      'Inwarded By',
-      'Last Updated By',
-      'Remarks'
-    ];
-    csv += headers.map((h) => `"${h.replace(/"/g, '""')}"`).join(',') + '\n';
-
-    filteredGrns.forEach((g: any, idx: number) => {
-      const row = [
-        idx + 1,
-        g.grnNumber || '',
-        g.vendorName || '',
-        g.invoiceNo || '',
-        g.invoiceDate ? new Date(g.invoiceDate).toLocaleDateString('en-IN') : '',
-        g.poNumber || '',
-        g.projectId || '',
-        Array.isArray(g.items) ? g.items.length : 0,
-        Number(g.subtotal || 0).toFixed(2),
-        Number(g.taxTotal || 0).toFixed(2),
-        Number(g.transportCharges || 0).toFixed(2),
-        Number(g.transportGstAmount || 0).toFixed(2),
-        Number(g.packingCharges || 0).toFixed(2),
-        Number(g.packingGstAmount || 0).toFixed(2),
-        Number(g.grandTotal || 0).toFixed(2),
-        g.qcStatus === 'PENDING_IQC' || g.qcStatus === 'QUARANTINE_HOLD' ? 'Incoming QC Inspection' : 'Direct Clearance',
-        g.createdAt ? new Date(g.createdAt).toLocaleString('en-IN') : '',
-        g.createdByName || '',
-        g.updatedByName || '',
-        g.remarks || ''
-      ];
-      csv += row.map((val) => `"${String(val ?? '').replace(/"/g, '""')}"`).join(',') + '\n';
+    exportMhExcelWorkbook({
+      filePrefix: 'MH_GRN_History',
+      sheets: [
+        {
+          name: 'GRN History',
+          title: 'Store GRN Inward History',
+          headers: [
+            '#',
+            'GRN Number',
+            'Vendor Name',
+            'Invoice / Challan No',
+            'Invoice Date',
+            'PO Number',
+            'Work Order',
+            'Items',
+            'Taxable Subtotal (INR)',
+            'GST (INR)',
+            'Transport + Packing (INR)',
+            'Grand Total (INR)',
+            'QC Routing',
+            'Inward Date',
+            'Inwarded By',
+            'Remarks'
+          ],
+          rows: filteredGrns.map((g: any, idx: number) => [
+            idx + 1,
+            g.grnNumber || '',
+            g.vendorName || '',
+            g.invoiceNo || '',
+            g.invoiceDate ? new Date(g.invoiceDate).toLocaleDateString('en-IN') : '',
+            g.poNumber || '',
+            g.projectId || '',
+            Array.isArray(g.items) ? g.items.length : 0,
+            Number(Number(g.subtotal || 0).toFixed(2)),
+            Number(Number(g.taxTotal || 0).toFixed(2)),
+            Number(
+              (
+                Number(g.transportCharges || 0) +
+                Number(g.transportGstAmount || 0) +
+                Number(g.packingCharges || 0) +
+                Number(g.packingGstAmount || 0)
+              ).toFixed(2)
+            ),
+            Number(Number(g.grandTotal || 0).toFixed(2)),
+            g.qcStatus === 'PENDING_IQC' || g.qcStatus === 'QUARANTINE_HOLD' ? 'Incoming QC' : 'Direct Clearance',
+            g.createdAt ? new Date(g.createdAt).toLocaleDateString('en-IN') : '',
+            g.createdByName || '',
+            g.remarks || ''
+          ])
+        }
+      ]
     });
-
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    const filename = `MH_GRN_History_${new Date().toISOString().split('T')[0]}.csv`;
-    link.setAttribute('href', url);
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast(`All set! Exported ${filteredGrns.length} GRN records to ${filename}.`);
+    showToast(`All set! Exported ${filteredGrns.length} GRN records as Excel (.xlsx).`);
   };
 
   // Check if a GRN is editable / deletable under Store Master Time Policy

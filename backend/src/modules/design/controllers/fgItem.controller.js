@@ -86,16 +86,60 @@ const computeBomDiff = (oldBom = [], newBom = []) => {
   return { added, removed, qtyChanged };
 };
 
+const ALLOWED_FG_SORT_FIELDS = new Set([
+  'name',
+  'classification',
+  'revision',
+  'make',
+  'categoryName',
+  'uom',
+  'hsnCode',
+  'isActive',
+  'createdAt',
+  'updatedAt'
+]);
+
+const buildFgSearchClause = (rawSearch) => {
+  const q = String(rawSearch || '').trim();
+  if (!q) return null;
+  const qNorm = q.toLowerCase().replace(/[-_\s]+/g, '');
+  const searchOr = [
+    { name: { contains: q, mode: 'insensitive' } },
+    { description: { contains: q, mode: 'insensitive' } },
+    { make: { contains: q, mode: 'insensitive' } },
+    { categoryName: { contains: q, mode: 'insensitive' } },
+    { revision: { contains: q, mode: 'insensitive' } },
+    { hsnCode: { contains: q, mode: 'insensitive' } },
+    { classification: { contains: q.replace(/[-\s]+/g, '_'), mode: 'insensitive' } }
+  ];
+  if (qNorm.includes('subassembly') || qNorm === 'sub' || qNorm === 'subasm') {
+    searchOr.push({ classification: 'SUB_ASSEMBLY' });
+  }
+  if (qNorm.includes('assembly') && !qNorm.includes('subassembly')) {
+    searchOr.push({ classification: 'ASSEMBLY' });
+  }
+  if (qNorm.includes('component') || qNorm === 'comp') {
+    searchOr.push({ classification: 'COMPONENT' });
+  }
+  return { OR: searchOr };
+};
+
+const parseClassificationFilter = (rawClassification) => {
+  const clean = String(rawClassification || '').trim();
+  if (!clean || clean.toUpperCase() === 'ALL') return [];
+  return clean
+    .split(',')
+    .map((c) => c.trim().toUpperCase().replace(/[-\s]+/g, '_'))
+    .filter((c) => c && c !== 'ALL');
+};
+
 export const getFgItems = async (req, res, next) => {
   try {
-    const { search, classification, category, isActive, page, limit } = req.query;
+    const { search, classification, category, isActive, page, limit, sortField, sortDirection } = req.query;
 
-    const andClauses = [];
-    if (classification && classification !== 'ALL') {
-      andClauses.push({ classification: String(classification).toUpperCase() });
-    }
+    const baseClauses = [];
     if (category && category !== 'ALL') {
-      andClauses.push({
+      baseClauses.push({
         OR: [
           { categoryCode: { equals: String(category), mode: 'insensitive' } },
           { categoryName: { equals: String(category), mode: 'insensitive' } }
@@ -103,36 +147,60 @@ export const getFgItems = async (req, res, next) => {
       });
     }
     if (isActive !== undefined) {
-      andClauses.push({ isActive: isActive === 'true' || isActive === true });
+      baseClauses.push({ isActive: isActive === 'true' || isActive === true });
     }
-    if (search && String(search).trim()) {
-      const q = String(search).trim();
-      andClauses.push({
-        OR: [
-          { name: { contains: q, mode: 'insensitive' } },
-          { description: { contains: q, mode: 'insensitive' } },
-          { make: { contains: q, mode: 'insensitive' } },
-          { categoryName: { contains: q, mode: 'insensitive' } },
-          { revision: { contains: q, mode: 'insensitive' } },
-          { hsnCode: { contains: q, mode: 'insensitive' } }
-        ]
-      });
+    const searchClause = buildFgSearchClause(search);
+    if (searchClause) {
+      baseClauses.push(searchClause);
+    }
+
+    const baseWhere = baseClauses.length > 0 ? { AND: baseClauses } : {};
+    const clsList = parseClassificationFilter(classification);
+    const andClauses = [...baseClauses];
+    if (clsList.length === 1) {
+      andClauses.push({ classification: clsList[0] });
+    } else if (clsList.length > 1) {
+      andClauses.push({ classification: { in: clsList } });
     }
 
     const where = andClauses.length > 0 ? { AND: andClauses } : {};
-    const orderBy = [{ name: 'asc' }, { revision: 'desc' }];
+
+    const dir = String(sortDirection || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const mappedSortField = sortField === 'status' ? 'isActive' : String(sortField || '');
+    const orderBy =
+      mappedSortField && ALLOWED_FG_SORT_FIELDS.has(mappedSortField)
+        ? [{ [mappedSortField]: dir }, { name: 'asc' }, { revision: 'desc' }]
+        : [{ name: 'asc' }, { revision: 'desc' }];
+
+    const computeClassificationCounts = (groupedRows) => {
+      const counts = { ALL: 0, COMPONENT: 0, SUB_ASSEMBLY: 0, ASSEMBLY: 0 };
+      for (const g of groupedRows) {
+        const key = String(g.classification || 'COMPONENT').toUpperCase();
+        const cnt = g._count?._all || 0;
+        counts.ALL += cnt;
+        if (key === 'SUB_ASSEMBLY') counts.SUB_ASSEMBLY += cnt;
+        else if (key === 'ASSEMBLY') counts.ASSEMBLY += cnt;
+        else counts.COMPONENT += cnt;
+      }
+      return counts;
+    };
 
     if (page && limit) {
       const p = Math.max(1, parseInt(String(page), 10) || 1);
       const l = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
 
-      const [total, rawItems] = await Promise.all([
+      const [total, rawItems, grouped] = await Promise.all([
         prisma.fgItemMaster.count({ where }),
         prisma.fgItemMaster.findMany({
           where,
           orderBy,
           skip: (p - 1) * l,
           take: l
+        }),
+        prisma.fgItemMaster.groupBy({
+          by: ['classification'],
+          _count: { _all: true },
+          where: baseWhere
         })
       ]);
 
@@ -144,21 +212,83 @@ export const getFgItems = async (req, res, next) => {
         count: mapped.length,
         page: p,
         pages: Math.ceil(total / l),
+        classificationCounts: computeClassificationCounts(grouped),
         items: mapped
       });
     }
 
-    const items = await prisma.fgItemMaster.findMany({
-      where,
-      orderBy
-    });
+    const [items, grouped] = await Promise.all([
+      prisma.fgItemMaster.findMany({
+        where,
+        orderBy
+      }),
+      prisma.fgItemMaster.groupBy({
+        by: ['classification'],
+        _count: { _all: true },
+        where: baseWhere
+      })
+    ]);
     const mapped = items.map((it) => ({ ...it, _id: it.id }));
 
     res.status(200).json({
       success: true,
       total: mapped.length,
       count: mapped.length,
+      classificationCounts: computeClassificationCounts(grouped),
       data: mapped,
+      items: mapped
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getFgCatalog = async (req, res, next) => {
+  try {
+    const { search, classification, isActive } = req.query;
+
+    const andClauses = [];
+    if (isActive !== undefined) {
+      andClauses.push({ isActive: isActive === 'true' || isActive === true });
+    }
+    const clsList = parseClassificationFilter(classification);
+    if (clsList.length === 1) {
+      andClauses.push({ classification: clsList[0] });
+    } else if (clsList.length > 1) {
+      andClauses.push({ classification: { in: clsList } });
+    }
+    const searchClause = buildFgSearchClause(search);
+    if (searchClause) {
+      andClauses.push(searchClause);
+    }
+
+    const where = andClauses.length > 0 ? { AND: andClauses } : {};
+    const items = await prisma.fgItemMaster.findMany({
+      where,
+      orderBy: [{ name: 'asc' }, { revision: 'desc' }],
+      select: {
+        id: true,
+        name: true,
+        classification: true,
+        categoryCode: true,
+        categoryName: true,
+        belongsTo: true,
+        revision: true,
+        description: true,
+        make: true,
+        uom: true,
+        hsnCode: true,
+        bomItems: true,
+        isActive: true
+      }
+    });
+
+    const mapped = items.map((it) => ({ ...it, _id: it.id }));
+
+    res.status(200).json({
+      success: true,
+      total: mapped.length,
+      count: mapped.length,
       items: mapped
     });
   } catch (error) {
@@ -231,7 +361,7 @@ export const createFgItem = async (req, res, next) => {
     if (!normalizedCategory) {
       return res.status(400).json({
         success: false,
-        message: 'Category is compulsory. Please select Fabrication & Laser cuts Parts, Bought Out Parts, or Machining Parts.'
+        message: 'Category is compulsory. Please select a category from Design Masters.'
       });
     }
     const normalizedBelongsTo = normalizeBelongsTo(belongsTo);

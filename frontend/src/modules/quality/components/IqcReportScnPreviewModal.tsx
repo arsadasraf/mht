@@ -12,6 +12,7 @@ import {
   Building2,
   Eye
 } from 'lucide-react';
+import { printMhHtmlDocument, sanitizeUploadedAssetUrl } from '../../../utils/mhPdfEngine';
 
 const formatDate = (d?: string | Date | null) => {
   if (!d) return '—';
@@ -119,7 +120,19 @@ export const IqcReportPreviewModal: React.FC<IqcReportPreviewModalProps> = ({
   const companyName = info.companyName || info.legalEntityName || 'Machine House - Winding Technologies';
   const tagline = info.tagline || 'House of Innovations.....';
   const worksAddress = info.worksAddress || info.registeredOffice || '';
-  const logoSrc = info.logoPlateUrl || info.logoUrl || '/branding/mh_logo_plate.png';
+  const logoSrc = sanitizeUploadedAssetUrl(info.logoPlateUrl || info.logoUrl);
+
+  const handlePrintIqcReport = () => {
+    const el = document.getElementById('iqc-report-printable-body');
+    if (!el) return;
+    printMhHtmlDocument({
+      documentTitle: `MH_IQC_Report_${grnNumber}`,
+      bodyHtml: el.outerHTML,
+      orientation: 'portrait',
+      marginMm: 8,
+      copyParentStyles: true
+    });
+  };
 
   const totalReceived = inspections.reduce((s, r) => s + extractQty(r.receivedQty), 0);
   const totalApproved = inspections.reduce((s, r) => s + extractQty(r.acceptedQty), 0);
@@ -154,7 +167,7 @@ export const IqcReportPreviewModal: React.FC<IqcReportPreviewModalProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrintIqcReport}
               disabled={loading || !!error}
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all disabled:opacity-50"
             >
@@ -193,18 +206,17 @@ export const IqcReportPreviewModal: React.FC<IqcReportPreviewModalProps> = ({
               <p className="text-sm font-bold text-slate-800">{error}</p>
             </div>
           ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden max-w-5xl mx-auto">
+            <div id="iqc-report-printable-body" className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden max-w-5xl mx-auto">
               {/* Branded Letterhead */}
               <div className="border-t-4 border-t-amber-400 px-6 py-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4">
-                  <img
-                    src={logoSrc}
-                    alt={companyName}
-                    className="h-12 w-auto object-contain shrink-0"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = '/branding/mh_icon.png';
-                    }}
-                  />
+                  {logoSrc && (
+                    <img
+                      src={logoSrc}
+                      alt={companyName}
+                      className="h-12 w-auto object-contain shrink-0"
+                    />
+                  )}
                   <div>
                     <h2 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight">
                       {companyName}
@@ -500,7 +512,7 @@ export const ScnPreviewModal: React.FC<ScnPreviewModalProps> = ({
   const companyName = info.companyName || info.legalEntityName || 'Machine House - Winding Technologies';
   const tagline = info.tagline || 'House of Innovations.....';
   const worksAddress = info.worksAddress || info.registeredOffice || '';
-  const logoSrc = info.logoPlateUrl || info.logoUrl || '/branding/mh_logo_plate.png';
+  const logoSrc = sanitizeUploadedAssetUrl(info.logoPlateUrl || info.logoUrl);
   const rejectedValue = Number(scn?.rejectedQty || 0) * Number(scn?.unitRate || 0);
 
   const handleDownload = async () => {
@@ -528,7 +540,17 @@ export const ScnPreviewModal: React.FC<ScnPreviewModalProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => {
+                const el = document.getElementById('scn-preview-printable-body');
+                if (!el) return;
+                printMhHtmlDocument({
+                  documentTitle: `MH_SCN_${scn?.scnNumber || 'Notice'}`,
+                  bodyHtml: el.outerHTML,
+                  orientation: 'portrait',
+                  marginMm: 8,
+                  copyParentStyles: true
+                });
+              }}
               disabled={loading || !!error}
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all disabled:opacity-50"
             >
@@ -567,18 +589,17 @@ export const ScnPreviewModal: React.FC<ScnPreviewModalProps> = ({
               <p className="text-sm font-bold text-slate-800">{error}</p>
             </div>
           ) : (
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden max-w-4xl mx-auto">
+            <div id="scn-preview-printable-body" className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden max-w-4xl mx-auto">
               {/* Branded Letterhead */}
               <div className="border-t-4 border-t-amber-400 px-6 py-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4">
-                  <img
-                    src={logoSrc}
-                    alt={companyName}
-                    className="h-12 w-auto object-contain shrink-0"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = '/branding/mh_icon.png';
-                    }}
-                  />
+                  {logoSrc && (
+                    <img
+                      src={logoSrc}
+                      alt={companyName}
+                      className="h-12 w-auto object-contain shrink-0"
+                    />
+                  )}
                   <div>
                     <h2 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight">
                       {companyName}

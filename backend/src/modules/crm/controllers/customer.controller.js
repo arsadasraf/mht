@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { sanitizeDbOrInternalError } from '../../../middleware/error.middleware.js';
 import { ensureCrmMasterConfig, DEFAULT_CRM_PREFIX_LOCK_POLICY } from './crmMaster.controller.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -858,7 +859,9 @@ export const bulkImportCustomers = async (req, res, next) => {
 
         importedCustomers.push(formatCustomer(created));
       } catch (err) {
-        errors.push({ row: rowNum, error: err.message || 'Validation failed on record' });
+        console.error(`[Customer Bulk Import] Row ${rowNum} failed:`, err?.code || err?.name, err?.message);
+        const safeErr = sanitizeDbOrInternalError(err);
+        errors.push({ row: rowNum, error: safeErr.message || 'Could not import this row. Please check the values.' });
         skippedCount++;
       }
     }

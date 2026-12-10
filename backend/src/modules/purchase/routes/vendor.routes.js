@@ -10,7 +10,8 @@ import {
   deleteVendorPriceAgreement,
   getPurchaseConfig,
   updatePurchaseConfig,
-  updatePurchaseItemMake
+  updatePurchaseItemMake,
+  updateMaterialPlanningItem
 } from '../controllers/vendor.controller.js';
 import { authenticate } from '../../../middleware/auth.middleware.js';
 import { authorizeRouteAccess } from '../../../middleware/rbac.middleware.js';
@@ -23,8 +24,9 @@ router.use(authenticate, authorizeRouteAccess('/purchase/masters'));
 router.get('/config', getPurchaseConfig);
 router.put('/config', updatePurchaseConfig);
 
-// Price Agreement Endpoints
+// Price Agreement & Material Planning Endpoints
 router.patch('/item-make', updatePurchaseItemMake);
+router.patch('/material-planning-item', updateMaterialPlanningItem);
 router.get('/price-agreements', getPriceAgreements);
 router.post('/price-agreements', createVendorPriceAgreement);
 router.put('/price-agreements/:id', updateVendorPriceAgreement);

@@ -88,17 +88,19 @@ export const authenticate = async (req, res, next) => {
           req.sessionId = decoded.sid || '';
           return enforceIpWhitelist(req, res, next);
         } catch (dbErr) {
-          return res.status(500).json({
+          console.error('[Auth Middleware] Session DB lookup failed:', dbErr?.name, dbErr?.code, dbErr?.message);
+          return res.status(503).json({
             success: false,
-            message: 'Authentication lookup error: ' + dbErr.message
+            message: "We couldn't verify your session right now. Please try again in a moment."
           });
         }
       }
     );
   } catch (error) {
+    console.error('[Auth Middleware] Unexpected auth error:', error?.name, error?.code, error?.message);
     return res.status(500).json({
       success: false,
-      message: 'Authentication error: ' + error.message
+      message: "We couldn't verify your session right now. Please sign in again."
     });
   }
 };

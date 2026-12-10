@@ -738,7 +738,7 @@ export const downloadInspectionReportExcel = async (req, res, next) => {
 
     const safeWo = String(project.workOrderNumber || project.projectId || 'WO').replace(/[^A-Za-z0-9_-]/g, '_');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Inspection_Report_${safeWo}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="MH_Inspection_Report_${safeWo}.xlsx"`);
     return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);
@@ -772,7 +772,7 @@ export const downloadPackingListExcel = async (req, res, next) => {
     const safeWo = String(packingList.projectId || 'WO').replace(/[^A-Za-z0-9_-]/g, '_');
     const safePl = String(packingList.packingListNumber || 'PL').replace(/[^A-Za-z0-9_-]/g, '_');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Packing_List_${safeWo}_${safePl}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="MH_Packing_List_${safeWo}_${safePl}.xlsx"`);
     return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);

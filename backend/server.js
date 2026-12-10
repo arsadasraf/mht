@@ -50,6 +50,15 @@ const startServer = async () => {
 
     process.on('SIGTERM', gracefulShutdown);
     process.on('SIGINT', gracefulShutdown);
+
+    // Safety guards: log unexpected async faults server-side without exposing internals
+    process.on('unhandledRejection', (reason) => {
+      console.error('[Process] Unhandled Promise Rejection:', reason);
+    });
+
+    process.on('uncaughtException', (err) => {
+      console.error('[Process] Uncaught Exception:', err);
+    });
   } catch (error) {
     console.error('Failed to start Machine House ERP server:', error);
     process.exit(1);

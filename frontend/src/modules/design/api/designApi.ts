@@ -98,6 +98,43 @@ export const designApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['Bom', 'Project']
     }),
+    requestFrozenBomChange: builder.mutation<
+      any,
+      { projectId: string; action: 'ADD' | 'REMOVE'; drawingId?: string; itemCode?: string; quantity?: number; note: string }
+    >({
+      query: ({ projectId, ...body }) => ({
+        url: `/design/bom/project/${projectId}/change-request`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['Bom', 'Project']
+    }),
+    approveFrozenBomChange: builder.mutation<any, { projectId: string; requestId: string }>({
+      query: ({ projectId, requestId }) => ({
+        url: `/design/bom/project/${projectId}/change-request/${requestId}/approve`,
+        method: 'POST'
+      }),
+      invalidatesTags: ['Bom', 'Project']
+    }),
+    rejectFrozenBomChange: builder.mutation<any, { projectId: string; requestId: string; rejectionReason?: string }>({
+      query: ({ projectId, requestId, rejectionReason }) => ({
+        url: `/design/bom/project/${projectId}/change-request/${requestId}/reject`,
+        method: 'POST',
+        body: { rejectionReason }
+      }),
+      invalidatesTags: ['Bom', 'Project']
+    }),
+    acknowledgeBomRevision: builder.mutation<
+      any,
+      { projectId: string; revisionCode: string; moduleKey: string; message?: string }
+    >({
+      query: ({ projectId, revisionCode, moduleKey, message }) => ({
+        url: `/design/bom/project/${projectId}/revisions/${revisionCode}/acknowledge`,
+        method: 'POST',
+        body: { moduleKey, ...(message !== undefined ? { message } : {}) }
+      }),
+      invalidatesTags: ['Bom']
+    }),
     getDrawings: builder.query({
       query: (params) => ({
         url: '/design/drawings',
@@ -206,12 +243,80 @@ export const designApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['DesignMaster']
     }),
+    getDesignComponentCategories: builder.query<
+      { success: boolean; count: number; categories: any[] },
+      { search?: string; includeInactive?: boolean } | void
+    >({
+      query: (params) => ({
+        url: '/design/masters/component-categories',
+        params: params || {}
+      }),
+      providesTags: ['DesignMaster']
+    }),
+    createDesignComponentCategory: builder.mutation<any, { name: string; description?: string; isActive?: boolean }>({
+      query: (body) => ({
+        url: '/design/masters/component-categories',
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['DesignMaster']
+    }),
+    updateDesignComponentCategory: builder.mutation<
+      any,
+      { id: string; name?: string; description?: string; isActive?: boolean }
+    >({
+      query: ({ id, ...body }) => ({
+        url: `/design/masters/component-categories/${id}`,
+        method: 'PUT',
+        body
+      }),
+      invalidatesTags: ['DesignMaster']
+    }),
+    deleteDesignComponentCategory: builder.mutation<any, string>({
+      query: (id) => ({
+        url: `/design/masters/component-categories/${id}`,
+        method: 'DELETE'
+      }),
+      invalidatesTags: ['DesignMaster']
+    }),
     getFgItems: builder.query<
-      { success: boolean; count: number; total?: number; page?: number; pages?: number; items: any[] },
-      { search?: string; classification?: string; category?: string; isActive?: boolean; page?: number; limit?: number } | void
+      {
+        success: boolean;
+        count: number;
+        total?: number;
+        page?: number;
+        pages?: number;
+        classificationCounts?: {
+          ALL: number;
+          COMPONENT: number;
+          SUB_ASSEMBLY: number;
+          ASSEMBLY: number;
+        };
+        items: any[];
+      },
+      {
+        search?: string;
+        classification?: string;
+        category?: string;
+        isActive?: boolean;
+        page?: number;
+        limit?: number;
+        sortField?: string;
+        sortDirection?: 'asc' | 'desc';
+      } | void
     >({
       query: (params) => ({
         url: '/design/masters/fg',
+        params: params || {}
+      }),
+      providesTags: ['DesignMaster']
+    }),
+    getFgCatalog: builder.query<
+      { success: boolean; count: number; total?: number; items: any[] },
+      { search?: string; classification?: string; isActive?: boolean } | void
+    >({
+      query: (params) => ({
+        url: '/design/masters/fg/catalog',
         params: params || {}
       }),
       providesTags: ['DesignMaster']
@@ -317,6 +422,10 @@ export const {
   useRemoveAttachedDrawingMutation,
   useApproveBomMutation,
   useRejectBomMutation,
+  useRequestFrozenBomChangeMutation,
+  useApproveFrozenBomChangeMutation,
+  useRejectFrozenBomChangeMutation,
+  useAcknowledgeBomRevisionMutation,
   useGetDrawingsQuery,
   useRegisterDrawingMutation,
   useGetDrawingViewUrlQuery,
@@ -332,7 +441,12 @@ export const {
   useCreateDesignCategoryMutation,
   useUpdateDesignCategoryMutation,
   useDeleteDesignCategoryMutation,
+  useGetDesignComponentCategoriesQuery,
+  useCreateDesignComponentCategoryMutation,
+  useUpdateDesignComponentCategoryMutation,
+  useDeleteDesignComponentCategoryMutation,
   useGetFgItemsQuery,
+  useGetFgCatalogQuery,
   useCreateFgItemMutation,
   useUpdateFgItemMutation,
   useCreateFgRevisionMutation,

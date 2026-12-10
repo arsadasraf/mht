@@ -261,15 +261,22 @@ export const googleLogin = async (req, res, next) => {
       });
       payload = ticket.getPayload();
     } catch (gErr) {
+      console.error('[Google OAuth] Token verification failed:', gErr?.message);
       if (process.env.NODE_ENV === 'development') {
         const decoded = jwt.decode(credential);
         if (decoded?.email) {
           payload = decoded;
         } else {
-          return res.status(401).json({ success: false, message: 'Invalid Google OAuth token: ' + gErr.message });
+          return res.status(401).json({
+            success: false,
+            message: "Google sign-in couldn't be verified. Please try signing in again."
+          });
         }
       } else {
-        return res.status(401).json({ success: false, message: 'Google authentication failed: ' + gErr.message });
+        return res.status(401).json({
+          success: false,
+          message: "Google sign-in couldn't be verified. Please try signing in again."
+        });
       }
     }
 

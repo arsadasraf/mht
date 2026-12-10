@@ -86,7 +86,7 @@ export const exportSingleProjectExcel = async (req, res, next) => {
     const context = await fetchExportContextForProjects([project]);
     const buffer = await buildWorkOrdersExcelBuffer([project], context);
 
-    const safeFileName = `${(project.workOrderNumber || project.projectId || 'WorkOrder').replace(/[^a-zA-Z0-9_-]/g, '_')}_Tracker.xlsx`;
+    const safeFileName = `MH_WO_${(project.workOrderNumber || project.projectId || 'WorkOrder').replace(/[^a-zA-Z0-9_-]/g, '_')}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
     return res.send(Buffer.from(buffer));
@@ -141,8 +141,8 @@ export const exportMultipleProjectsExcel = async (req, res, next) => {
     const dateStamp = new Date().toISOString().slice(0, 10);
     const fileName =
       projects.length === 1
-        ? `${(projects[0].workOrderNumber || projects[0].projectId).replace(/[^a-zA-Z0-9_-]/g, '_')}_Tracker.xlsx`
-        : `WorkOrders_Tracker_${dateStamp}.xlsx`;
+        ? `MH_WO_${(projects[0].workOrderNumber || projects[0].projectId).replace(/[^a-zA-Z0-9_-]/g, '_')}.xlsx`
+        : `MH_WorkOrders_${dateStamp}.xlsx`;
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);

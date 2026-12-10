@@ -12,6 +12,14 @@ import {
   FileText
 } from 'lucide-react';
 import { useGetFgRevisionsQuery } from '../api/designApi';
+import { useGetCrmMastersQuery } from '../../crm/api/crmApi';
+import {
+  buildMhPdfFooterHtml,
+  buildMhPdfHeaderHtml,
+  escapePdfHtml,
+  normalizeCompanyPdfProfile,
+  printMhHtmlDocument
+} from '../../../utils/mhPdfEngine';
 
 interface FgEcnHistoryTabProps {
   item: any;
@@ -100,9 +108,28 @@ export default function FgEcnHistoryTab({ item, onSelectRevision }: FgEcnHistory
     return entries;
   }, [item, allRevisions]);
 
+  const { data: crmMastersData } = useGetCrmMastersQuery(undefined);
+  const companyProfile = useMemo(() => {
+    const c = crmMastersData?.masters?.companyBillingInfo;
+    return normalizeCompanyPdfProfile(
+      c
+        ? {
+            legalName: c.companyName,
+            tagline: c.tagline,
+            logoUrl: c.pdfHeaderBannerUrl || c.logoPlateUrl,
+            iconUrl: c.logoIconUrl,
+            address: c.worksAddress,
+            phone: c.phone,
+            email: c.email,
+            website: c.website,
+            gstin: c.gstin,
+            pan: c.pan
+          }
+        : undefined
+    );
+  }, [crmMastersData]);
+
   const handlePrintEcnPdf = (entry: any) => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const logoUrl = `${origin}/branding/mh_logo_plate.png`;
     const bomDiff = entry.bomDiff || {};
     const added: string[] = Array.isArray(bomDiff.added) ? bomDiff.added : [];
     const removed: string[] = Array.isArray(bomDiff.removed) ? bomDiff.removed : [];
@@ -111,68 +138,77 @@ export default function FgEcnHistoryTab({ item, onSelectRevision }: FgEcnHistory
     const diffHtml =
       added.length + removed.length + qtyChanged.length > 0
         ? `
-          <div style="margin-top:14px;">
-            <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#334155;margin-bottom:6px;">Automatic BOM Changes</div>
-            <table>
+          <div style="margin-top:8px;">
+            <div class="mh-card-title" style="margin-bottom:4px;">Automatic BOM Changes</div>
+            <table class="mh-table">
               <tbody>
-                ${added.length > 0 ? `<tr><th style="width:22%;color:#047857;">Added</th><td>${added.map(escapeHtml).join('<br/>')}</td></tr>` : ''}
-                ${removed.length > 0 ? `<tr><th style="width:22%;color:#b91c1c;">Removed</th><td>${removed.map(escapeHtml).join('<br/>')}</td></tr>` : ''}
-                ${qtyChanged.length > 0 ? `<tr><th style="width:22%;color:#b45309;">Qty Updated</th><td>${qtyChanged.map(escapeHtml).join('<br/>')}</td></tr>` : ''}
+                ${added.length > 0 ? `<tr><th style="width:22%;color:#047857;">Added</th><td>${added.map(escapePdfHtml).join('<br/>')}</td></tr>` : ''}
+                ${removed.length > 0 ? `<tr><th style="width:22%;color:#b91c1c;">Removed</th><td>${removed.map(escapePdfHtml).join('<br/>')}</td></tr>` : ''}
+                ${qtyChanged.length > 0 ? `<tr><th style="width:22%;color:#b45309;">Qty Updated</th><td>${qtyChanged.map(escapePdfHtml).join('<br/>')}</td></tr>` : ''}
               </tbody>
             </table>
           </div>
         `
         : '';
 
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(entry.ecnNumber || 'ECN')}_${escapeHtml(item?.name || '')}</title>
-  <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; font-size: 12px; margin: 0; }
-    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #FF6A00; padding-bottom: 10px; margin-bottom: 14px; }
-    .hdr img { height: 46px; object-fit: contain; }
-    .title { text-align: right; }
-    .title h1 { margin: 0; font-size: 16px; color: #0f172a; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-    th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; vertical-align: top; }
-    th { background: #f8fafc; font-size: 11px; text-transform: uppercase; color: #475569; }
-    .notes { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
-  </style>
-</head>
-<body>
-  <div class="hdr">
-    <img src="${logoUrl}" alt="Machine House" />
-    <div class="title">
-      <h1>ENGINEERING CHANGE NOTICE (ECN)</h1>
-      <div style="font-family:monospace;font-weight:800;font-size:13px;color:#FF6A00;">${escapeHtml(entry.ecnNumber || 'ECN')}</div>
-      <div style="font-size:11px;color:#64748b;">${escapeHtml(formatDateTime(entry.changedAt))}</div>
-    </div>
-  </div>
-  <table>
-    <tbody>
-      <tr><th style="width:22%;">Part / Drawing No.</th><td style="font-family:monospace;font-weight:700;">${escapeHtml(item?.name)}</td><th style="width:22%;">Classification</th><td>${escapeHtml(item?.classification)}</td></tr>
-      <tr><th>Revision Change</th><td style="font-family:monospace;font-weight:800;">${escapeHtml(entry.fromRev || 'Initial')} &rarr; ${escapeHtml(entry.toRev)}</td><th>Change Category</th><td>${escapeHtml(CHANGE_CATEGORY_LABELS[entry.changeCategory] || entry.changeCategory || '—')}</td></tr>
-      <tr><th>Stock / Impact</th><td colspan="3">${escapeHtml(IMPACT_LABELS[entry.impactScope] || entry.impactScope || '—')}</td></tr>
-      <tr><th>Released By</th><td>${escapeHtml(entry.changedByName || 'Engineer')}</td><th>Timestamp</th><td style="font-family:monospace;">${escapeHtml(formatDateTime(entry.changedAt))}</td></tr>
-    </tbody>
-  </table>
-  <div class="notes">
-    <div style="font-weight:800;color:#92400e;margin-bottom:4px;">Revision Change Notes:</div>
-    <div>${escapeHtml(entry.changeNotes || '—')}</div>
-  </div>
-  ${diffHtml}
-</body>
-</html>`;
-    const w = window.open('', '_blank', 'width=880,height=740');
-    if (!w) return;
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    w.focus();
-    setTimeout(() => w.print(), 300);
+    const bodyHtml = `
+      <div class="mh-doc">
+        ${buildMhPdfHeaderHtml({
+          company: companyProfile,
+          documentTitle: 'ENGINEERING CHANGE NOTICE (ECN)',
+          metaRightHtml: `
+            <div class="mh-mono mh-bold" style="color:#ea580c;">${escapePdfHtml(entry.ecnNumber || 'ECN')}</div>
+            <div class="mh-muted">${escapePdfHtml(formatDateTime(entry.changedAt))}</div>
+          `
+        })}
+        <div class="mh-body">
+          <table class="mh-table">
+            <tbody>
+              <tr>
+                <th style="width:20%;">Part / Drawing No.</th>
+                <td class="mh-mono mh-bold">${escapePdfHtml(item?.name || '—')}</td>
+                <th style="width:20%;">Classification</th>
+                <td>${escapePdfHtml(item?.classification || '—')}</td>
+              </tr>
+              <tr>
+                <th>Revision Change</th>
+                <td class="mh-mono mh-bold">${escapePdfHtml(entry.fromRev || 'Initial')} &rarr; ${escapePdfHtml(entry.toRev || '—')}</td>
+                <th>Change Category</th>
+                <td>${escapePdfHtml(CHANGE_CATEGORY_LABELS[entry.changeCategory] || entry.changeCategory || '—')}</td>
+              </tr>
+              <tr>
+                <th>Stock / Impact</th>
+                <td colspan="3">${escapePdfHtml(IMPACT_LABELS[entry.impactScope] || entry.impactScope || '—')}</td>
+              </tr>
+              <tr>
+                <th>Released By</th>
+                <td>${escapePdfHtml(entry.changedByName || 'Engineer')}</td>
+                <th>Timestamp</th>
+                <td class="mh-mono">${escapePdfHtml(formatDateTime(entry.changedAt))}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mh-note-box">
+            <div style="font-weight:800;margin-bottom:3px;">Revision Change Notes</div>
+            <div>${escapePdfHtml(entry.changeNotes || '—')}</div>
+          </div>
+          ${diffHtml}
+        </div>
+        ${buildMhPdfFooterHtml({
+          company: companyProfile,
+          documentNumber: entry.ecnNumber || item?.name,
+          leftSignatoryLabel: 'Prepared By (Design)',
+          rightSignatoryLabel: 'Approved By (Engineering)'
+        })}
+      </div>
+    `;
+
+    printMhHtmlDocument({
+      documentTitle: `MH_ECN_${entry.ecnNumber || 'Notice'}_${item?.name || ''}`,
+      bodyHtml,
+      orientation: 'portrait',
+      marginMm: 9
+    });
   };
 
   return (

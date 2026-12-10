@@ -498,7 +498,7 @@ export default function PurchaseMastersTab({
       const base64 = await fileToBase64(file);
       const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
       const folder = isLogo ? 'logos' : 'icons';
-      const key = `company/branding/${folder}/${Date.now()}_${cleanName}`;
+      const key = `purchase/company/branding/${folder}/${Date.now()}_${cleanName}`;
 
       const uploadRes = await uploadDirectToS3({
         key,
@@ -506,7 +506,11 @@ export default function PurchaseMastersTab({
         base64Data: base64
       }).unwrap();
 
-      const targetUrl = uploadRes?.url || uploadRes?.permanentUrl || base64;
+      const targetUrl = uploadRes?.permanentUrl || uploadRes?.url || uploadRes?.s3Url;
+      if (!targetUrl) {
+        throw new Error('S3 upload did not return a valid file URL.');
+      }
+
       const updatedProfile = {
         ...companyProfile,
         [isLogo ? 'logoUrl' : 'iconUrl']: targetUrl
@@ -514,31 +518,53 @@ export default function PurchaseMastersTab({
       setCompanyProfile(updatedProfile);
 
       // Auto-persist to company config in backend
-      try {
-        await updatePurchaseConfig({ companyProfile: updatedProfile }).unwrap();
-        refetchConfig();
-      } catch (saveErr) {
-        // Non-blocking, user can still click Save Company Profile
-      }
+      await updatePurchaseConfig({ companyProfile: updatedProfile }).unwrap();
+      refetchConfig();
 
       dispatch(
         addToast({
           type: 'success',
-          message: `All set! ${isLogo ? 'Corporate logo plate' : 'Brand circular icon'} uploaded to S3 bucket.`
+          message: `All set! ${isLogo ? 'Corporate Logo' : 'Brand Circular Icon'} uploaded to S3 and saved.`
         })
       );
     } catch (err: any) {
-      console.warn('S3 branding upload fallback to base64', err);
-      const base64 = await fileToBase64(file);
-      const updatedProfile = {
-        ...companyProfile,
-        [isLogo ? 'logoUrl' : 'iconUrl']: base64
-      };
-      setCompanyProfile(updatedProfile);
       dispatch(
         addToast({
-          type: 'warning',
-          message: 'Saved image locally (S3 upload encountered an issue).'
+          type: 'error',
+          message: err?.data?.message || err?.message || "We couldn't upload that image to S3 right now. Please try again."
+        })
+      );
+    } finally {
+      if (isLogo) setIsUploadingLogo(false);
+      else setIsUploadingIcon(false);
+    }
+  };
+
+  const handleDeleteBrandingImage = async (type: 'logo' | 'icon') => {
+    const isLogo = type === 'logo';
+    if (isLogo) setIsUploadingLogo(true);
+    else setIsUploadingIcon(true);
+
+    try {
+      const updatedProfile = {
+        ...companyProfile,
+        [isLogo ? 'logoUrl' : 'iconUrl']: ''
+      };
+      setCompanyProfile(updatedProfile);
+      await updatePurchaseConfig({ companyProfile: updatedProfile }).unwrap();
+      refetchConfig();
+
+      dispatch(
+        addToast({
+          type: 'success',
+          message: `All set! ${isLogo ? 'Corporate Logo' : 'Brand Circular Icon'} removed.`
+        })
+      );
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || "We couldn't remove that image right now. Please try again."
         })
       );
     } finally {
@@ -1666,14 +1692,19 @@ export default function PurchaseMastersTab({
                     {isUploadingLogo ? (
                       <div className="flex flex-col items-center gap-1 text-orange-600">
                         <Loader2 size={24} className="animate-spin" />
-                        <span className="text-[10px] font-bold">Uploading to S3...</span>
+                        <span className="text-[10px] font-bold">Saving...</span>
                       </div>
-                    ) : (
+                    ) : companyProfile.logoUrl ? (
                       <img
-                        src={companyProfile.logoUrl || '/branding/mh_logo_plate.png'}
+                        src={companyProfile.logoUrl}
                         alt="Corporate Logo"
                         className="max-h-16 w-auto object-contain"
                       />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 text-slate-400">
+                        <ImageIcon size={20} />
+                        <span className="text-[10px] font-semibold">No logo uploaded</span>
+                      </div>
                     )}
                   </div>
                   <input
@@ -1687,15 +1718,29 @@ export default function PurchaseMastersTab({
                       e.target.value = '';
                     }}
                   />
-                  <button
-                    type="button"
-                    onClick={() => logoInputRef.current?.click()}
-                    disabled={isUploadingLogo}
-                    className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    {isUploadingLogo ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
-                    <span>{isUploadingLogo ? 'Uploading...' : 'Upload Logo to S3'}</span>
-                  </button>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => logoInputRef.current?.click()}
+                      disabled={isUploadingLogo}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploadingLogo ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                      <span>{isUploadingLogo ? 'Saving...' : companyProfile.logoUrl ? 'Edit Logo' : 'Upload Logo'}</span>
+                    </button>
+                    {companyProfile.logoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBrandingImage('logo')}
+                        disabled={isUploadingLogo}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white text-red-600 hover:bg-red-50 border border-slate-200 hover:border-red-300 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                        title="Delete Corporate Logo"
+                      >
+                        <Trash2 size={13} />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Circular Brand Icon */}
@@ -1707,14 +1752,19 @@ export default function PurchaseMastersTab({
                     {isUploadingIcon ? (
                       <div className="flex flex-col items-center gap-1 text-orange-600">
                         <Loader2 size={20} className="animate-spin" />
-                        <span className="text-[9px] font-bold">Uploading...</span>
+                        <span className="text-[9px] font-bold">Saving...</span>
                       </div>
-                    ) : (
+                    ) : companyProfile.iconUrl ? (
                       <img
-                        src={companyProfile.iconUrl || '/branding/mh_icon.png'}
+                        src={companyProfile.iconUrl}
                         alt="Brand Icon"
                         className="w-16 h-16 object-contain"
                       />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 text-slate-400">
+                        <ImageIcon size={18} />
+                        <span className="text-[9px] font-semibold">No icon</span>
+                      </div>
                     )}
                   </div>
                   <input
@@ -1728,38 +1778,29 @@ export default function PurchaseMastersTab({
                       e.target.value = '';
                     }}
                   />
-                  <button
-                    type="button"
-                    onClick={() => iconInputRef.current?.click()}
-                    disabled={isUploadingIcon}
-                    className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    {isUploadingIcon ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
-                    <span>{isUploadingIcon ? 'Uploading...' : 'Upload Icon to S3'}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Corporate Logo S3 URL</label>
-                  <input
-                    type="text"
-                    value={companyProfile.logoUrl}
-                    onChange={(e) => setCompanyProfile({ ...companyProfile, logoUrl: e.target.value })}
-                    placeholder="/branding/mh_logo_plate.png"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Brand Circular Icon S3 URL</label>
-                  <input
-                    type="text"
-                    value={companyProfile.iconUrl}
-                    onChange={(e) => setCompanyProfile({ ...companyProfile, iconUrl: e.target.value })}
-                    placeholder="/branding/mh_icon.png"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-orange-500 font-mono"
-                  />
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => iconInputRef.current?.click()}
+                      disabled={isUploadingIcon}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploadingIcon ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                      <span>{isUploadingIcon ? 'Saving...' : companyProfile.iconUrl ? 'Edit Icon' : 'Upload Icon'}</span>
+                    </button>
+                    {companyProfile.iconUrl && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBrandingImage('icon')}
+                        disabled={isUploadingIcon}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white text-red-600 hover:bg-red-50 border border-slate-200 hover:border-red-300 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                        title="Delete Brand Icon"
+                      >
+                        <Trash2 size={13} />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

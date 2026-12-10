@@ -94,8 +94,8 @@ export default function PurchaseOrdersTab() {
       ifscCode: 'HDFC0001824',
       authorizedSignatory: 'Arshad Asraf',
       signatoryDesignation: 'Managing Director & Plant Head',
-      logoUrl: '/branding/mh_logo_plate.png',
-      iconUrl: '/branding/mh_icon.png',
+      logoUrl: '',
+      iconUrl: '',
       standardPoTerms: [
         '1. Materials must be supplied strictly as per the specifications, drawings, and make mentioned in this Outward PO.',
         '2. Test certificates (MTR / Mill TC / Guarantee Certificate) must accompany every consignment.',
@@ -282,7 +282,6 @@ export default function PurchaseOrdersTab() {
             <td style="padding: 6px 7px; text-align: center; font-weight: 600; border-right: 1px solid #0f172a;">${item.quantity?.baseUom || item.uom || 'Nos'}</td>
             <td style="padding: 6px 7px; text-align: right; font-family: monospace; font-weight: bold; border-right: 1px solid #0f172a;">${qty}</td>
             <td style="padding: 6px 7px; text-align: right; font-family: monospace; border-right: 1px solid #0f172a;">${formatIndianCurrency(rate).replace('₹', '')}</td>
-            <td style="padding: 6px 7px; text-align: center; font-family: monospace; font-weight: 600; border-right: 1px solid #0f172a;">${itemTax}%</td>
             <td style="padding: 6px 7px; text-align: right; font-family: monospace; font-weight: bold;">${formatIndianCurrency(total).replace('₹', '')}</td>
           </tr>
         `;
@@ -329,10 +328,22 @@ export default function PurchaseOrdersTab() {
               <!-- 1. Official Corporate Letterhead -->
               <div style="display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 12px; border-bottom: 2px solid #0f172a;">
                 <div>
-                  <div style="display: flex; align-items: center; gap: 10px;">
-                    <img src="${companyProfile.logoUrl || '/branding/mh_logo_plate.png'}" alt="Machine House" style="height: 48px; width: auto; object-fit: contain;" />
-                    <img src="${companyProfile.iconUrl || '/branding/mh_icon.png'}" alt="MH Icon" style="height: 38px; width: 38px; object-fit: contain;" />
-                  </div>
+                  ${
+                    String(companyProfile.logoUrl || '').trim() || String(companyProfile.iconUrl || '').trim()
+                      ? `<div style="display: flex; align-items: center; gap: 10px;">
+                    ${
+                      String(companyProfile.logoUrl || '').trim()
+                        ? `<img src="${companyProfile.logoUrl}" alt="Company Logo" style="height: 48px; width: auto; object-fit: contain;" />`
+                        : ''
+                    }
+                    ${
+                      String(companyProfile.iconUrl || '').trim()
+                        ? `<img src="${companyProfile.iconUrl}" alt="Company Icon" style="height: 38px; width: 38px; object-fit: contain;" />`
+                        : ''
+                    }
+                  </div>`
+                      : ''
+                  }
                   <div style="font-size: 11px; font-weight: bold; color: #ea580c; font-style: italic; margin-top: 6px;">
                     ${companyProfile.tagline || 'House of Innovations.....'}
                   </div>
@@ -355,13 +366,10 @@ export default function PurchaseOrdersTab() {
                 </div>
               </div>
 
-              <!-- 2. Full-Width Orange "OUTWARD PURCHASE ORDER" Banner -->
-              <div style="background-color: #FF6A00; color: #ffffff; padding: 6px 12px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #0f172a; border-bottom: 1px solid #0f172a; margin-top: 10px; margin-bottom: 12px;">
-                <div style="font-weight: 900; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;">
-                  OUTWARD PURCHASE ORDER
-                </div>
-                <div style="font-family: monospace; font-weight: bold; font-size: 12px;">
-                  PO NO: ${po.poNumber}
+              <!-- 2. Full-Width Centered Orange "PURCHASE ORDER" Banner -->
+              <div style="background-color: #FF6A00; color: #ffffff; padding: 6px 12px; display: flex; justify-content: center; align-items: center; text-align: center; border-top: 1px solid #0f172a; border-bottom: 1px solid #0f172a; margin-top: 10px; margin-bottom: 12px;">
+                <div style="font-weight: 900; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em;">
+                  PURCHASE ORDER
                 </div>
               </div>
 
@@ -376,7 +384,7 @@ export default function PurchaseOrdersTab() {
                     ${po.vendorName || printVendor.name || 'Vendor'}
                   </div>
                   ${po.vendorCode || printVendor.vendorCode ? `<div style="font-family: monospace; font-size: 10px; color: #475569;">Vendor Code: ${po.vendorCode || printVendor.vendorCode}</div>` : ''}
-                  <div style="color: #334155; margin: 3px 0;">${printVendor.address || 'Pune, Maharashtra'}</div>
+                  ${printVendor.address ? `<div style="color: #334155; margin: 3px 0;">${printVendor.address}</div>` : ''}
                   <div><strong>Contact:</strong> ${printVendor.contactPerson || 'Sales Team'}</div>
                   <div><strong>Phone:</strong> ${printVendor.phone || '—'} • <strong>Email:</strong> ${printVendor.email || '—'}</div>
                   <div style="font-family: monospace; margin-top: 3px;"><strong>GSTIN:</strong> ${printVendor.gstin || 'Unregistered / Exempt'}</div>
@@ -424,9 +432,8 @@ export default function PurchaseOrdersTab() {
                       <th style="padding: 6px; width: 75px; text-align: center; border-right: 1px solid #0f172a;">HSN/SAC</th>
                       <th style="padding: 6px; width: 50px; text-align: center; border-right: 1px solid #0f172a;">UOM</th>
                       <th style="padding: 6px; width: 55px; text-align: right; border-right: 1px solid #0f172a;">Qty</th>
-                      <th style="padding: 6px; width: 80px; text-align: right; border-right: 1px solid #0f172a;">Rate (₹)</th>
-                      <th style="padding: 6px; width: 52px; text-align: center; border-right: 1px solid #0f172a;">GST %</th>
-                      <th style="padding: 6px; width: 90px; text-align: right;">Amount (₹)</th>
+                      <th style="padding: 6px; width: 85px; text-align: right; border-right: 1px solid #0f172a;">Rate (₹)</th>
+                      <th style="padding: 6px; width: 95px; text-align: right;">Amount (₹)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -439,11 +446,11 @@ export default function PurchaseOrdersTab() {
               <div style="display: grid; grid-template-columns: 7fr 5fr; gap: 12px; margin-bottom: 12px;">
                 <div>
                   <div style="border: 1px solid #0f172a; padding: 8px; background: #f8fafc; margin-bottom: 8px;">
-                    <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #475569;">Amount Chargeable in Words:</div>
+                    <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #475569;">Amount in Words:</div>
                     <div style="font-weight: bold; font-style: italic; color: #0f172a; margin-top: 3px;">${numberToIndianWords(grandTotal)}</div>
                   </div>
                   <div style="border: 1px solid #0f172a; padding: 8px; font-size: 10px;">
-                    <div style="font-weight: 800; text-transform: uppercase; color: #334155; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-bottom: 4px;">Company Bank Remittance Details</div>
+                    <div style="font-weight: 800; text-transform: uppercase; color: #334155; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-bottom: 4px;">Bank Details</div>
                     <div><strong>Bank Name:</strong> ${companyProfile.bankName || '—'} • <strong>Branch:</strong> ${companyProfile.bankBranch || '—'}</div>
                     <div style="font-family: monospace;"><strong>Account Number:</strong> ${companyProfile.accountNumber || '—'} • <strong>IFSC:</strong> ${companyProfile.ifscCode || '—'}</div>
                   </div>

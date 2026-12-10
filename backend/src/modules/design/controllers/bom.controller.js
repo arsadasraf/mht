@@ -374,6 +374,7 @@ export const attachDrawingToProject = async (req, res, next) => {
       parentCode,
       master,
       qty,
+      directQty,
       overrideType
     }) => ({
       id: `${master.itemCode || 'ITEM'}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -382,10 +383,14 @@ export const attachDrawingToProject = async (req, res, next) => {
       parentItemCode: parentCode,
       itemCode: master.itemCode,
       itemName: master.itemName,
+      description: master.description || '',
+      make: master.make || '',
+      classification: overrideType || master.classification || master.itemType || 'COMPONENT',
       itemType: overrideType || master.itemType || master.classification || 'COMPONENT',
       category: master.category || 'Mechanical',
       subAssemblyGroup: master.subAssemblyGroup || '',
       makeOrBuy: master.makeOrBuy || (['RM', 'BO'].includes(master.itemType) ? 'BUY' : 'MAKE'),
+      directQty: directQty !== undefined ? directQty : qty,
       quantityPerMachine: qty,
       baseQty: qty,
       baseUom: master.baseUom || master.uom || 'Nos',
@@ -403,91 +408,91 @@ export const attachDrawingToProject = async (req, res, next) => {
       ecoReference: null
     });
 
-    if (resolvedType === 'ASSEMBLY' || resolvedType === 'FG') {
+    const expandRecursive = async (
+      master,
+      parentCode,
+      level,
+      qty,
+      directQty,
+      overrideType,
+      visited
+    ) => {
+      const codeKey = String(master.itemCode || master.name || '').trim().toUpperCase();
       newExpandedItems.push(
         buildNode({
-          level: 1,
-          parentCode: null,
-          master: rootMaster,
-          qty: qtyMultiplier,
-          overrideType: 'ASSEMBLY'
+          level,
+          parentCode,
+          master,
+          qty,
+          directQty,
+          overrideType: overrideType || master.classification || master.itemType || 'COMPONENT'
         })
       );
 
-      // Expand bomItems if defined in FgItemMaster
-      const directChildren = rootMaster.bomItems || rootMaster.childItems || [];
-      for (const child of directChildren) {
-        const childCode = child.itemName || child.itemCode || child.name;
+      const children = Array.isArray(master.bomItems) && master.bomItems.length > 0
+        ? master.bomItems
+        : Array.isArray(master.childItems) && master.childItems.length > 0
+          ? master.childItems
+          : [];
+
+      if (children.length === 0) return;
+
+      const nextVisited = new Set(visited);
+      if (codeKey) nextVisited.add(codeKey);
+
+      for (const child of children) {
+        const childCode = String(child.itemName || child.itemCode || child.name || '').trim();
+        if (!childCode) continue;
+        const childKey = childCode.toUpperCase();
+        if (nextVisited.has(childKey)) continue;
+
         const childMaster = (await findMasterDrawing(childCode)) || {
           itemCode: childCode,
           itemName: child.description || childCode,
-          itemType: child.itemType === 'RM-BO' ? 'BO' : 'SUB_ASSEMBLY',
-          classification: child.itemType === 'RM-BO' ? 'BO' : 'SUB_ASSEMBLY',
+          description: child.description || '',
+          make: '',
+          itemType: child.itemType === 'RM-BO' ? 'BO' : 'COMPONENT',
+          classification: child.itemType === 'RM-BO' ? 'BO' : 'COMPONENT',
           makeOrBuy: child.itemType === 'RM-BO' ? 'BUY' : 'MAKE',
           baseUom: child.uom || 'Nos',
-          drawingNumber: childCode
+          drawingNumber: childCode,
+          bomItems: []
         };
 
-        const childType = childMaster.classification || childMaster.itemType || 'SUB_ASSEMBLY';
-        const childQty = (Number(child.quantity) || 1) * qtyMultiplier;
-        const isSubAsm = childType === 'SUB_ASSEMBLY';
+        const childType = String(
+          childMaster.classification || childMaster.itemType || 'COMPONENT'
+        ).toUpperCase();
+        const childDirectQty = Number(child.quantity) || 1;
+        const childQty = childDirectQty * qty;
 
-        newExpandedItems.push(
-          buildNode({
-            level: isSubAsm ? 2 : 3,
-            parentCode: rootMaster.itemCode,
-            master: childMaster,
-            qty: childQty,
-            overrideType: childType
-          })
+        await expandRecursive(
+          childMaster,
+          master.itemCode || codeKey,
+          level + 1,
+          childQty,
+          childDirectQty,
+          childType,
+          nextVisited
         );
       }
-    } else if (resolvedType === 'SUB_ASSEMBLY') {
-      newExpandedItems.push(
-        buildNode({
-          level: 2,
-          parentCode: existingBom?.attachedAssemblyCode || null,
-          master: rootMaster,
-          qty: qtyMultiplier,
-          overrideType: 'SUB_ASSEMBLY'
-        })
-      );
+    };
 
-      const subChildren = rootMaster.bomItems || rootMaster.childItems || [];
-      for (const sc of subChildren) {
-        const scCode = sc.itemName || sc.itemCode || sc.name;
-        const scMaster = (await findMasterDrawing(scCode)) || {
-          itemCode: scCode,
-          itemName: sc.description || scCode,
-          itemType: 'COMPONENT',
-          classification: 'COMPONENT',
-          baseUom: sc.uom || 'Nos',
-          drawingNumber: scCode
-        };
-        const scQty = (Number(sc.quantity) || 1) * qtyMultiplier;
+    const rootOverrideType =
+      resolvedType === 'ASSEMBLY' || resolvedType === 'FG'
+        ? 'ASSEMBLY'
+        : resolvedType === 'SUB_ASSEMBLY'
+          ? 'SUB_ASSEMBLY'
+          : resolvedType;
 
-        newExpandedItems.push(
-          buildNode({
-            level: 3,
-            parentCode: rootMaster.itemCode,
-            master: scMaster,
-            qty: scQty,
-            overrideType: 'COMPONENT'
-          })
-        );
-      }
-    } else {
-      // Level 3 Component
-      newExpandedItems.push(
-        buildNode({
-          level: 3,
-          parentCode: existingBom?.attachedAssemblyCode || null,
-          master: rootMaster,
-          qty: qtyMultiplier,
-          overrideType: resolvedType
-        })
-      );
-    }
+    await expandRecursive(
+      rootMaster,
+      null,
+      1,
+      qtyMultiplier,
+      qtyMultiplier,
+      rootOverrideType,
+      new Set()
+    );
 
     // Maintain attachedDrawings array
     const existingDrawings =
@@ -664,6 +669,39 @@ export const attachAssemblyToProject = attachDrawingToProject;
  * Remove an attached drawing from a Work Order:
  * Removes the drawing record from attachedDrawings and its nodes from items.
  */
+const checkPurchaseActivityForWorkOrder = async (projectId) => {
+  const [activePos, rfqs, grns] = await Promise.all([
+    prisma.purchaseOrder.findMany({
+      where: {
+        projectId: { equals: projectId, mode: 'insensitive' },
+        status: { not: 'CANCELLED' }
+      },
+      select: { poNumber: true },
+      take: 5
+    }),
+    prisma.outwardRfq.findMany({
+      where: { projectId: { equals: projectId, mode: 'insensitive' } },
+      select: { rfqNumber: true },
+      take: 5
+    }),
+    prisma.grnRecord.findMany({
+      where: {
+        projectId: { equals: projectId, mode: 'insensitive' },
+        qcStatus: { not: 'QC_REJECTED' }
+      },
+      select: { grnNumber: true },
+      take: 5
+    })
+  ]);
+
+  const docs = [
+    ...activePos.map((p) => p.poNumber).filter(Boolean),
+    ...rfqs.map((r) => r.rfqNumber).filter(Boolean),
+    ...grns.map((g) => g.grnNumber).filter(Boolean)
+  ];
+  return { hasPurchase: docs.length > 0, docs };
+};
+
 export const removeAttachedDrawing = async (req, res, next) => {
   try {
     const { projectId, drawingId, itemCode } = req.body;
@@ -686,6 +724,14 @@ export const removeAttachedDrawing = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'This BOM is permanently locked. Removal strictly requires an Engineering Change Request (ECO).'
+      });
+    }
+
+    const purchaseCheck = await checkPurchaseActivityForWorkOrder(cleanPrj);
+    if (purchaseCheck.hasPurchase) {
+      return res.status(400).json({
+        success: false,
+        message: `Just a heads up: purchase activity (${purchaseCheck.docs.slice(0, 3).join(', ')}) has already started for this Work Order, so existing assemblies or items cannot be deleted. You can only add additional line items.`
       });
     }
 
@@ -821,7 +867,9 @@ export const approveBom = async (req, res, next) => {
       });
     }
 
-    const existing = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
     if (!existing) {
       return res.status(404).json({
         success: false,
@@ -836,9 +884,13 @@ export const approveBom = async (req, res, next) => {
         : Array.isArray(existing.summary?.attachedDrawings)
         ? existing.summary.attachedDrawings
         : [];
+    const prevSummary = existing.summary && typeof existing.summary === 'object' ? existing.summary : {};
     const summary = {
+      ...prevSummary,
       ...calculateBomSummary(items),
-      attachedDrawings: existingDrawings
+      attachedDrawings: existingDrawings,
+      frozenSnapshot: true,
+      frozenAt: new Date().toISOString()
     };
 
     const updated = await prisma.bom.update({
@@ -894,7 +946,9 @@ export const rejectBom = async (req, res, next) => {
       });
     }
 
-    const existing = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
     if (!existing) {
       return res.status(404).json({
         success: false,
@@ -925,6 +979,595 @@ export const rejectBom = async (req, res, next) => {
     res.status(200).json({
       success: true,
       message: `BOM returned for revision: ${rejectionReason || 'Requires revision'}`,
+      bom: formatBom(updated)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =========================================================================
+// FROZEN BOM CHANGE REQUESTS (ADD / REMOVE WITH MANDATORY NOTE & APPROVAL)
+// + CROSS-MODULE BOM REVISION ACKNOWLEDGEMENT
+// =========================================================================
+
+/**
+ * POST /api/v1/design/bom/project/:projectId/change-request
+ * Submits a pending ADD or REMOVE request on an already-approved (LOCKED_FREEZE) BOM.
+ * Strictly requires a non-empty note.
+ */
+export const requestFrozenBomChange = async (req, res, next) => {
+  try {
+    const { projectId } = req.params;
+    const { action, drawingId, itemCode, quantity = 1, note } = req.body;
+    const cleanPrj = String(projectId || '').toUpperCase().trim();
+    const cleanAction = String(action || '').toUpperCase().trim();
+    const cleanNote = String(note || '').trim();
+    const actorName = getActorName(req.user);
+
+    if (!cleanPrj || !['ADD', 'REMOVE'].includes(cleanAction)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please specify a valid change action (ADD or REMOVE).'
+      });
+    }
+
+    if (!cleanNote) {
+      return res.status(400).json({
+        success: false,
+        message: 'A change note / reason is compulsory when modifying an approved BOM.'
+      });
+    }
+
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
+    if (
+      !existing ||
+      !(
+        existing.isFrozen ||
+        existing.approvalStatus === 'LOCKED_FREEZE' ||
+        existing.approvalStatus === 'APPROVED'
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Change requests apply only to approved (frozen) Work Order BOMs.'
+      });
+    }
+
+    const existingDrawings =
+      Array.isArray(existing.attachedDrawings) && existing.attachedDrawings.length > 0
+        ? existing.attachedDrawings
+        : Array.isArray(existing.summary?.attachedDrawings)
+          ? existing.summary.attachedDrawings
+          : [];
+
+    let targetCode = String(itemCode || '').trim();
+    let targetName = targetCode;
+    let targetClassification = 'COMPONENT';
+    let targetRevision = 'Rev 1.0';
+    let targetDrawingId = drawingId || '';
+
+    if (cleanAction === 'REMOVE') {
+      const purchaseCheck = await checkPurchaseActivityForWorkOrder(cleanPrj);
+      if (purchaseCheck.hasPurchase) {
+        return res.status(400).json({
+          success: false,
+          message: `Just a heads up: purchase activity (${purchaseCheck.docs.slice(0, 3).join(', ')}) has already started for this Work Order, so existing assemblies or items cannot be deleted. You can only add additional line items.`
+        });
+      }
+
+      const matched = existingDrawings.find(
+        (d) =>
+          (drawingId && d.drawingId === drawingId) ||
+          (targetCode && String(d.itemCode || '').toUpperCase() === targetCode.toUpperCase())
+      );
+      if (!matched) {
+        return res.status(404).json({
+          success: false,
+          message: 'That attached drawing was not found on this Work Order BOM.'
+        });
+      }
+      targetCode = matched.itemCode;
+      targetName = matched.itemName || matched.itemCode;
+      targetClassification = matched.classification || 'COMPONENT';
+      targetRevision = matched.revision || 'Rev 1.0';
+      targetDrawingId = matched.drawingId || '';
+    } else {
+      if (!targetCode) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please select an Assembly, Sub-Assembly, or Component to add.'
+        });
+      }
+      const master = await findMasterDrawing(targetCode);
+      if (!master) {
+        return res.status(404).json({
+          success: false,
+          message: `Drawing "${targetCode}" not found in Design Masters.`
+        });
+      }
+      targetCode = master.itemCode;
+      targetName = master.itemName || master.itemCode;
+      targetClassification = String(master.classification || master.itemType || 'COMPONENT').toUpperCase();
+      targetRevision = master.revision || 'Rev 1.0';
+    }
+
+    const prevSummary = existing.summary && typeof existing.summary === 'object' ? { ...existing.summary } : {};
+    const pendingList = Array.isArray(prevSummary.pendingChangeRequests)
+      ? [...prevSummary.pendingChangeRequests]
+      : [];
+
+    const requestObj = {
+      id: `BCR-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+      action: cleanAction,
+      drawingId: targetDrawingId,
+      itemCode: targetCode,
+      itemName: targetName,
+      classification: targetClassification,
+      revision: targetRevision,
+      quantity: Math.max(1, Number(quantity) || 1),
+      note: cleanNote,
+      status: 'PENDING',
+      requestedById: req.user?.id || null,
+      requestedByName: actorName,
+      requestedAt: new Date().toISOString()
+    };
+
+    pendingList.push(requestObj);
+    prevSummary.pendingChangeRequests = pendingList;
+
+    const updated = await prisma.bom.update({
+      where: { id: existing.id },
+      data: {
+        summary: prevSummary,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'BOM_CHANGE_REQUESTED',
+      module: 'design',
+      entityId: updated.id,
+      entityType: 'Bom',
+      notes: `${actorName} requested to ${cleanAction} "${targetCode}" on frozen BOM ${cleanPrj}. Note: ${cleanNote}`
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `All set! ${cleanAction === 'ADD' ? 'Addition' : 'Removal'} request for "${targetCode}" submitted for Design approval.`,
+      changeRequest: requestObj,
+      bom: formatBom(updated)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/design/bom/project/:projectId/change-request/:requestId/approve
+ * Approves a pending ADD or REMOVE change request on a frozen BOM, updates the frozen snapshot,
+ * increments BOM revision (BOM-REV-1, BOM-REV-2...), and triggers cross-module BOM Revision Alerts.
+ */
+export const approveFrozenBomChange = async (req, res, next) => {
+  try {
+    const { projectId, requestId } = req.params;
+    const cleanPrj = String(projectId || '').toUpperCase().trim();
+    const actorName = getActorName(req.user);
+
+    const authCheck = await verifyDesignMasterApprovalAuthority(req.user);
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: authCheck.message
+      });
+    }
+
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: `No BOM found for Work Order ${cleanPrj}.`
+      });
+    }
+
+    const prevSummary = existing.summary && typeof existing.summary === 'object' ? { ...existing.summary } : {};
+    const pendingList = Array.isArray(prevSummary.pendingChangeRequests)
+      ? [...prevSummary.pendingChangeRequests]
+      : [];
+    const reqIndex = pendingList.findIndex((r) => r.id === requestId);
+    if (reqIndex === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'That BOM change request was not found or has already been processed.'
+      });
+    }
+
+    const changeReq = pendingList[reqIndex];
+    let currentDrawings =
+      Array.isArray(existing.attachedDrawings) && existing.attachedDrawings.length > 0
+        ? [...existing.attachedDrawings]
+        : Array.isArray(prevSummary.attachedDrawings)
+          ? [...prevSummary.attachedDrawings]
+          : [];
+    let currentItems = Array.isArray(existing.items) ? [...existing.items] : [];
+
+    if (changeReq.action === 'REMOVE') {
+      const purchaseCheck = await checkPurchaseActivityForWorkOrder(cleanPrj);
+      if (purchaseCheck.hasPurchase) {
+        return res.status(400).json({
+          success: false,
+          message: `Just a heads up: purchase activity (${purchaseCheck.docs.slice(0, 3).join(', ')}) has already started for this Work Order, so existing assemblies or items cannot be deleted. You can only add additional line items.`
+        });
+      }
+
+      const matchCode = String(changeReq.itemCode || '').toUpperCase();
+      currentDrawings = currentDrawings.filter(
+        (d) =>
+          !(
+            (changeReq.drawingId && d.drawingId === changeReq.drawingId) ||
+            (matchCode && String(d.itemCode || '').toUpperCase() === matchCode)
+          )
+      );
+      currentItems = currentItems.filter(
+        (it) =>
+          !(
+            (changeReq.drawingId && it.attachedDrawingId === changeReq.drawingId) ||
+            (!it.attachedDrawingId && matchCode && String(it.itemCode || '').toUpperCase() === matchCode)
+          )
+      );
+    } else if (changeReq.action === 'ADD') {
+      const rootMaster = await findMasterDrawing(changeReq.itemCode);
+      if (!rootMaster) {
+        return res.status(404).json({
+          success: false,
+          message: `Drawing "${changeReq.itemCode}" no longer exists in Design Masters.`
+        });
+      }
+
+      const newDrawingId = `DRG-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const qtyMultiplier = Math.max(1, Number(changeReq.quantity) || 1);
+      const resolvedType = String(
+        rootMaster.classification || rootMaster.itemType || 'COMPONENT'
+      ).toUpperCase();
+
+      const newDrawingEntry = {
+        drawingId: newDrawingId,
+        itemCode: rootMaster.itemCode,
+        itemName: rootMaster.itemName || rootMaster.itemCode,
+        description: rootMaster.description || '',
+        classification: resolvedType,
+        itemType: resolvedType,
+        revision: rootMaster.revision || 'Rev 1.0',
+        quantity: qtyMultiplier,
+        quantityPerMachine: qtyMultiplier,
+        uom: rootMaster.baseUom || 'Nos',
+        pdfUrl: rootMaster.pdfUrl || rootMaster.primaryPdfUrl || '',
+        photoUrl: rootMaster.photoUrl || rootMaster.primaryPhotoUrl || '',
+        attachedById: changeReq.requestedById || req.user?.id || null,
+        attachedByName: changeReq.requestedByName || actorName,
+        attachedAt: new Date().toISOString()
+      };
+
+      const newExpanded = [];
+      const expandSnapshot = async (master, parentCode, level, qty, directQty, overrideType, visited) => {
+        const codeKey = String(master.itemCode || master.name || '').trim().toUpperCase();
+        newExpanded.push({
+          id: `${master.itemCode || 'ITEM'}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          attachedDrawingId: newDrawingId,
+          level,
+          parentItemCode: parentCode,
+          itemCode: master.itemCode,
+          itemName: master.itemName,
+          description: master.description || '',
+          make: master.make || '',
+          classification: overrideType || master.classification || master.itemType || 'COMPONENT',
+          itemType: overrideType || master.itemType || master.classification || 'COMPONENT',
+          category: master.category || 'Mechanical',
+          subAssemblyGroup: master.subAssemblyGroup || '',
+          makeOrBuy: master.makeOrBuy || (['RM', 'BO'].includes(master.itemType) ? 'BUY' : 'MAKE'),
+          directQty: directQty !== undefined ? directQty : qty,
+          quantityPerMachine: qty,
+          baseQty: qty,
+          baseUom: master.baseUom || master.uom || 'Nos',
+          altQty: qty * (master.conversionRatio || 1),
+          altUom: master.altUom || master.uom || 'Nos',
+          conversionRatio: master.conversionRatio || 1,
+          drawingNumber: master.drawingNumber || master.itemCode || '',
+          versionCode: master.revision || master.currentVersion || 'v1',
+          drawingPdfUrl: master.primaryPdfUrl || master.pdfUrl || '',
+          drawingPhotoUrl: master.primaryPhotoUrl || master.photoUrl || '',
+          drawingCadUrl: master.primaryCadUrl || '',
+          standardRateINR: master.standardRateINR || 0,
+          totalCostINR: Math.round(qty * (master.standardRateINR || 0) * 100) / 100,
+          ecoStatus: 'ACTIVE',
+          ecoReference: null
+        });
+
+        const children =
+          Array.isArray(master.bomItems) && master.bomItems.length > 0
+            ? master.bomItems
+            : Array.isArray(master.childItems) && master.childItems.length > 0
+              ? master.childItems
+              : [];
+        if (children.length === 0) return;
+
+        const nextVisited = new Set(visited);
+        if (codeKey) nextVisited.add(codeKey);
+
+        for (const child of children) {
+          const childCode = String(child.itemName || child.itemCode || child.name || '').trim();
+          if (!childCode) continue;
+          if (nextVisited.has(childCode.toUpperCase())) continue;
+
+          const childMaster = (await findMasterDrawing(childCode)) || {
+            itemCode: childCode,
+            itemName: child.description || childCode,
+            description: child.description || '',
+            make: '',
+            itemType: child.itemType === 'RM-BO' ? 'BO' : 'COMPONENT',
+            classification: child.itemType === 'RM-BO' ? 'BO' : 'COMPONENT',
+            makeOrBuy: child.itemType === 'RM-BO' ? 'BUY' : 'MAKE',
+            baseUom: child.uom || 'Nos',
+            drawingNumber: childCode,
+            bomItems: []
+          };
+          const childType = String(childMaster.classification || childMaster.itemType || 'COMPONENT').toUpperCase();
+          const childDirect = Number(child.quantity) || 1;
+          await expandSnapshot(
+            childMaster,
+            master.itemCode || codeKey,
+            level + 1,
+            childDirect * qty,
+            childDirect,
+            childType,
+            nextVisited
+          );
+        }
+      };
+
+      const rootType =
+        resolvedType === 'ASSEMBLY' || resolvedType === 'FG'
+          ? 'ASSEMBLY'
+          : resolvedType === 'SUB_ASSEMBLY'
+            ? 'SUB_ASSEMBLY'
+            : resolvedType;
+
+      await expandSnapshot(rootMaster, null, 1, qtyMultiplier, qtyMultiplier, rootType, new Set());
+      currentDrawings.push(newDrawingEntry);
+      currentItems.push(...newExpanded);
+    }
+
+    // Remove from pending and append to bomRevisions (broadcasts alert to all operational modules)
+    pendingList.splice(reqIndex, 1);
+    const bomRevisions = Array.isArray(prevSummary.bomRevisions) ? [...prevSummary.bomRevisions] : [];
+    const nextRevNumber = bomRevisions.length + 1;
+    const revisionCode = `BOM-REV-${nextRevNumber}`;
+
+    const revisionRecord = {
+      revisionCode,
+      requestId: changeReq.id,
+      action: changeReq.action,
+      itemCode: changeReq.itemCode,
+      itemName: changeReq.itemName,
+      classification: changeReq.classification,
+      revision: changeReq.revision,
+      quantity: changeReq.quantity,
+      note: changeReq.note,
+      requestedByName: changeReq.requestedByName,
+      requestedAt: changeReq.requestedAt,
+      approvedById: req.user?.id || null,
+      approvedByName: actorName,
+      approvedAt: new Date().toISOString(),
+      acknowledgedModules: []
+    };
+    bomRevisions.push(revisionRecord);
+
+    const nextSummary = {
+      ...prevSummary,
+      ...calculateBomSummary(currentItems),
+      attachedDrawings: currentDrawings,
+      pendingChangeRequests: pendingList,
+      bomRevisions,
+      frozenSnapshot: true,
+      frozenAt: new Date().toISOString()
+    };
+
+    const primaryDrawing = currentDrawings[0] || null;
+    const updated = await prisma.bom.update({
+      where: { id: existing.id },
+      data: {
+        revision: revisionCode,
+        attachedAssemblyCode: primaryDrawing?.itemCode || '',
+        attachedAssemblyName: primaryDrawing?.itemName || '',
+        attachedDrawingNumber: primaryDrawing?.itemCode || '',
+        attachedDrawings: currentDrawings,
+        items: currentItems,
+        summary: nextSummary,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'BOM_CHANGE_APPROVED',
+      module: 'design',
+      entityId: updated.id,
+      entityType: 'Bom',
+      notes: `${actorName} approved ${changeReq.action} of "${changeReq.itemCode}" on ${cleanPrj} (${revisionCode}). Note: ${changeReq.note}`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `All set! ${changeReq.action === 'ADD' ? 'Addition' : 'Removal'} of "${changeReq.itemCode}" approved (${revisionCode}) and all modules alerted.`,
+      revision: revisionRecord,
+      bom: formatBom(updated)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/design/bom/project/:projectId/change-request/:requestId/reject
+ * Rejects a pending ADD or REMOVE change request on a frozen BOM.
+ */
+export const rejectFrozenBomChange = async (req, res, next) => {
+  try {
+    const { projectId, requestId } = req.params;
+    const { rejectionReason = '' } = req.body || {};
+    const cleanPrj = String(projectId || '').toUpperCase().trim();
+    const actorName = getActorName(req.user);
+
+    const authCheck = await verifyDesignMasterApprovalAuthority(req.user);
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: authCheck.message
+      });
+    }
+
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: `No BOM found for Work Order ${cleanPrj}.`
+      });
+    }
+
+    const prevSummary = existing.summary && typeof existing.summary === 'object' ? { ...existing.summary } : {};
+    const pendingList = Array.isArray(prevSummary.pendingChangeRequests)
+      ? [...prevSummary.pendingChangeRequests]
+      : [];
+    const reqIndex = pendingList.findIndex((r) => r.id === requestId);
+    if (reqIndex === -1) {
+      return res.status(404).json({
+        success: false,
+        message: 'That BOM change request was not found or has already been processed.'
+      });
+    }
+
+    const rejectedReq = pendingList.splice(reqIndex, 1)[0];
+    const history = Array.isArray(prevSummary.changeRequestHistory)
+      ? [...prevSummary.changeRequestHistory]
+      : [];
+    history.push({
+      ...rejectedReq,
+      status: 'REJECTED',
+      rejectionReason: String(rejectionReason || '').trim(),
+      rejectedByName: actorName,
+      rejectedAt: new Date().toISOString()
+    });
+
+    prevSummary.pendingChangeRequests = pendingList;
+    prevSummary.changeRequestHistory = history;
+
+    const updated = await prisma.bom.update({
+      where: { id: existing.id },
+      data: {
+        summary: prevSummary,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'BOM_CHANGE_REJECTED',
+      module: 'design',
+      entityId: updated.id,
+      entityType: 'Bom',
+      notes: `${actorName} rejected ${rejectedReq.action} request for "${rejectedReq.itemCode}" on ${cleanPrj}.`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Change request for "${rejectedReq.itemCode}" rejected.`,
+      bom: formatBom(updated)
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/design/bom/project/:projectId/revisions/:revisionCode/acknowledge
+ * Marks an approved BOM revision alert as acknowledged for a specific module/department.
+ */
+export const acknowledgeBomRevision = async (req, res, next) => {
+  try {
+    const { projectId, revisionCode } = req.params;
+    const { moduleKey, message = '' } = req.body || {};
+    const cleanPrj = String(projectId || '').toUpperCase().trim();
+    const cleanModule = String(moduleKey || '').trim().toLowerCase();
+    const cleanMessage = String(message || '').trim();
+    const actorName = getActorName(req.user);
+
+    if (!cleanPrj || !revisionCode || !cleanModule) {
+      return res.status(400).json({
+        success: false,
+        message: 'Work Order ID, revision code, and module key are required.'
+      });
+    }
+
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: `No BOM found for Work Order ${cleanPrj}.`
+      });
+    }
+
+    const prevSummary = existing.summary && typeof existing.summary === 'object' ? { ...existing.summary } : {};
+    const bomRevisions = Array.isArray(prevSummary.bomRevisions) ? [...prevSummary.bomRevisions] : [];
+    const targetRev = bomRevisions.find(
+      (r) => String(r.revisionCode || '').toUpperCase() === String(revisionCode).toUpperCase()
+    );
+
+    if (!targetRev) {
+      return res.status(404).json({
+        success: false,
+        message: `BOM revision "${revisionCode}" not found.`
+      });
+    }
+
+    const acks = Array.isArray(targetRev.acknowledgedModules) ? [...targetRev.acknowledgedModules] : [];
+    const existingIdx = acks.findIndex(
+      (a) => String(a.moduleKey || '').trim().toLowerCase() === cleanModule
+    );
+    const ackEntry = {
+      moduleKey: cleanModule,
+      acknowledgedById: req.user?.id || null,
+      acknowledgedByName: actorName,
+      acknowledgedAt: new Date().toISOString(),
+      message: cleanMessage
+    };
+    if (existingIdx === -1) {
+      acks.push(ackEntry);
+    } else if (cleanMessage) {
+      acks[existingIdx] = { ...acks[existingIdx], ...ackEntry };
+    }
+    targetRev.acknowledgedModules = acks;
+    prevSummary.bomRevisions = bomRevisions;
+
+    const updated = await prisma.bom.update({
+      where: { id: existing.id },
+      data: { summary: prevSummary }
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `All set! BOM revision ${revisionCode} acknowledged.`,
       bom: formatBom(updated)
     });
   } catch (error) {

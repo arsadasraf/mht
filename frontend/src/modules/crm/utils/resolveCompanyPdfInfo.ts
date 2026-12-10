@@ -53,15 +53,21 @@ export function resolveCompanyPdfInfo(params: {
   const choose = (liveVal?: string, snapVal?: string, fallback = '') =>
     mode === 'LATEST' ? pick(liveVal, snapVal, fallback) : pick(snapVal, liveVal, fallback);
 
-  const logoIconUrl = choose(m.logoIconUrl, s.logoIconUrl || sig.logoIconUrl, '/branding/mh_icon.png');
-  const logoPlateUrl = choose(m.logoPlateUrl, s.logoPlateUrl || sig.logoPlateUrl, '/branding/mh_logo_plate.png');
-  const pdfHeaderBannerUrl = choose(
-    m.pdfHeaderBannerUrl,
-    s.pdfHeaderBannerUrl || sig.pdfHeaderBannerUrl,
-    logoPlateUrl
+  const stripLegacyBranding = (url: string) => {
+    const clean = String(url || '').trim();
+    if (!clean || clean.includes('/branding/mh_logo_plate.png') || clean.includes('/branding/mh_icon.png')) {
+      return '';
+    }
+    return clean;
+  };
+
+  const logoIconUrl = stripLegacyBranding(choose(m.logoIconUrl, s.logoIconUrl || sig.logoIconUrl, ''));
+  const logoPlateUrl = stripLegacyBranding(choose(m.logoPlateUrl, s.logoPlateUrl || sig.logoPlateUrl, ''));
+  const pdfHeaderBannerUrl = stripLegacyBranding(
+    choose(m.pdfHeaderBannerUrl, s.pdfHeaderBannerUrl || sig.pdfHeaderBannerUrl, logoPlateUrl)
   );
 
-  const headerLogoUrl = pick(pdfHeaderBannerUrl, logoPlateUrl, logoIconUrl, '/branding/mh_logo_plate.png');
+  const headerLogoUrl = pick(pdfHeaderBannerUrl, logoPlateUrl, logoIconUrl);
 
   const phone = choose(m.phone, s.phone || sig.companyPhone);
   const signatoryPhone = choose(m.signatoryPhone, s.signatoryPhone || sig.signatoryPhone, phone);

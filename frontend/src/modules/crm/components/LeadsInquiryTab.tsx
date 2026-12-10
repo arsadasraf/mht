@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
+import { printMhHtmlDocument } from '../../../utils/mhPdfEngine';
 import {
   Inbox,
   Search,
@@ -1659,84 +1660,32 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     }
   };
 
-  // Isolated Iframe Print Generator for Pixel-Perfect Multi-Page Quotation PDF
+  // Isolated Iframe Print Generator for Pixel-Perfect Quotation PDF (waits for S3 images)
   const handlePrintQuotation = (quote: any) => {
     const printableElement = document.getElementById('quote-printable-document');
-    if (!printableElement) {
-      window.print();
-      return;
-    }
+    if (!printableElement) return;
 
-    const iframe = document.createElement('iframe');
-    iframe.setAttribute(
-      'style',
-      'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;'
-    );
-    document.body.appendChild(iframe);
-
-    const iframeDoc = iframe.contentWindow?.document || iframe.contentDocument;
-    if (!iframeDoc) {
-      window.print();
-      return;
-    }
-
-    const styles = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))
-      .map((el) => el.outerHTML)
-      .join('\n');
-
-    iframeDoc.open();
-    iframeDoc.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>Quotation_${quote.quoteNumber || 'Quotation'}</title>
-          ${styles}
-          <style>
-            @page {
-              size: A4 portrait;
-              margin: 8mm;
-            }
-            body {
-              background: #ffffff !important;
-              color: #0f172a !important;
-              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-              margin: 0 !important;
-              padding: 0 !important;
-            }
-            .quote-printable-page {
-              width: 100% !important;
-              max-width: 100% !important;
-              box-shadow: none !important;
-              border: 1px solid #cbd5e1 !important;
-              margin-bottom: 0 !important;
-            }
-            .quote-page-break {
-              page-break-before: always;
-              break-before: page;
-              margin-top: 8mm;
-            }
-            * {
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-            }
-          </style>
-        </head>
-        <body>
-          ${printableElement.outerHTML}
-        </body>
-      </html>
-    `);
-    iframeDoc.close();
-
-    setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      setTimeout(() => {
-        document.body.removeChild(iframe);
-      }, 1000);
-    }, 400);
+    printMhHtmlDocument({
+      documentTitle: `MH_Quotation_${quote.quoteNumber || 'Quotation'}`,
+      bodyHtml: printableElement.outerHTML,
+      orientation: 'portrait',
+      marginMm: 8,
+      copyParentStyles: true,
+      extraCss: `
+        .quote-printable-page {
+          width: 100% !important;
+          max-width: 100% !important;
+          box-shadow: none !important;
+          border: 1px solid #cbd5e1 !important;
+          margin-bottom: 0 !important;
+        }
+        .quote-page-break {
+          page-break-before: always;
+          break-before: page;
+          margin-top: 8mm;
+        }
+      `
+    });
   };
 
   return (

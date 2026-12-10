@@ -23,6 +23,7 @@ import { setActiveProjectId, addToast } from '../../../store/uiSlice';
 import WorkOrderExcelButton from './WorkOrderExcelButton';
 import SmartSelect from '../../../components/ui/SmartSelect';
 import WorkOrderRevisionAlertBanner from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from '../../../components/ui/BomRevisionAlertBanner';
 
 export default function MilestonesTab() {
   const dispatch = useAppDispatch();
@@ -139,6 +140,7 @@ export default function MilestonesTab() {
   return (
     <div className="space-y-5">
       <WorkOrderRevisionAlertBanner moduleKey="project-setup" projects={projects} />
+      <BomRevisionAlertBanner moduleKey="project-setup" />
       {/* Top Bar with Project Selector */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">

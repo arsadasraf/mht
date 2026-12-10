@@ -24,8 +24,8 @@ export const DEFAULT_STORE_COMPANY_PROFILE = {
   ifscCode: 'HDFC0001824',
   authorizedSignatory: 'Arshad Asraf',
   signatoryDesignation: 'Managing Director & Plant Head',
-  logoUrl: '/branding/mh_logo_plate.png',
-  iconUrl: '/branding/mh_icon.png',
+  logoUrl: '',
+  iconUrl: '',
   standardDcTerms: [
     '1. Goods dispatched under this Delivery Challan (DC) remain the property of Machine House - Winding Technologies until received and acknowledged.',
     '2. Any discrepancy or damage in transit must be reported in writing within 24 hours of delivery.',

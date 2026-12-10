@@ -1495,9 +1495,21 @@ export const exportCustomerPosExcel = async (req, res, next) => {
       if (proj.workOrderNumber) projectMap.set(proj.workOrderNumber, proj);
     }
 
-    const buffer = await buildCustomerPoExcelBuffer(pos, projectMap, String(filterSummary || ''));
+    const crmMaster = await prisma.crmMasterConfig.findFirst({ orderBy: { createdAt: 'asc' } }).catch(() => null);
+    const companyInfo = crmMaster?.companyBillingInfo && typeof crmMaster.companyBillingInfo === 'object'
+      ? {
+          legalName: crmMaster.companyBillingInfo.companyName,
+          logoUrl: crmMaster.companyBillingInfo.pdfHeaderBannerUrl || crmMaster.companyBillingInfo.logoPlateUrl,
+          address: crmMaster.companyBillingInfo.worksAddress,
+          gstin: crmMaster.companyBillingInfo.gstin,
+          phone: crmMaster.companyBillingInfo.phone,
+          email: crmMaster.companyBillingInfo.email
+        }
+      : {};
+
+    const buffer = await buildCustomerPoExcelBuffer(pos, projectMap, String(filterSummary || ''), companyInfo);
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const fileName = `Customer_PO_Register_${dateStamp}.xlsx`;
+    const fileName = `MH_Customer_PO_Register_${dateStamp}.xlsx`;
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);

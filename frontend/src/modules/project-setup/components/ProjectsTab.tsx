@@ -59,12 +59,15 @@ import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
 import SmartSelect from '../../../components/ui/SmartSelect';
 import WorkOrderTechSpecTab, { resolveS3DocumentHref } from '../../../components/ui/WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from '../../../components/ui/WorkOrderBomChangesTab';
 import {
   getWorkOrderPdfTemplate,
   buildMachineD27Items,
-  buildSparesModZ220Items
+  buildSparesModZ220Items,
+  printWorkOrderPdf
 } from '../utils/workOrderPdfLayout';
 import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
+import { useGetCrmMastersQuery } from '../../crm/api/crmApi';
 
 const PROJECT_ORDER_TYPES = [
   'POWER SECTOR',
@@ -353,7 +356,7 @@ export default function ProjectsTab() {
 
   // Clickable Preview Dossier Modal State (with 7 tabbed views)
   const [previewProject, setPreviewProject] = useState<any | null>(null);
-  const [dossierActiveTab, setDossierActiveTab] = useState<'basic' | 'tech-spec' | 'bom-boq' | 'stages' | 'design-substages' | 'revisions' | 'mom-commissioning'>('basic');
+  const [dossierActiveTab, setDossierActiveTab] = useState<'basic' | 'tech-spec' | 'bom-boq' | 'bom-changes' | 'stages' | 'design-substages' | 'revisions' | 'mom-commissioning'>('basic');
 
   // Keep previewProject synchronized with latest projects query data (so live BOM & BOQ updates show immediately)
   useEffect(() => {
@@ -1386,82 +1389,29 @@ export default function ProjectsTab() {
     }
   };
 
-  // Isolated Single-Page A4 Portrait Print / Download PDF Handler for Work Order Sheet
+  const { data: crmMastersData } = useGetCrmMastersQuery(undefined);
+
+  // Unified Single-Page A4 Landscape Work Order PDF Handler (via mhPdfEngine + live CRM Company Info)
   const handlePrintWorkOrderPdf = () => {
-    const printContent = document.getElementById('wo-printable-document');
-    if (!printContent || !woPdfProject) {
-      window.print();
-      return;
-    }
-
-    const iframe = document.createElement('iframe');
-    iframe.className = 'fixed right-0 bottom-0 w-0 h-0 border-0 opacity-0 pointer-events-none';
-    document.body.appendChild(iframe);
-
-    const doc = iframe.contentWindow?.document;
-    if (!doc) {
-      document.body.removeChild(iframe);
-      return;
-    }
-
-    const styles = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
-      .map((el) => el.outerHTML)
-      .join('\n');
-
-    const safeTitle = `Work_Order_${String(woPdfProject.workOrderNumber || 'WO').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-
-    doc.open();
-    doc.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>${safeTitle}</title>
-          ${styles}
-          <style>
-            @page {
-              size: A4 landscape;
-              margin: 8mm;
-            }
-            html, body {
-              margin: 0 !important;
-              padding: 0 !important;
-              background: #ffffff !important;
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-              color-adjust: exact !important;
-              font-family: 'Times New Roman', Times, serif;
-            }
-            * {
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-              color-adjust: exact !important;
-            }
-            #wo-print-wrapper {
-              width: 100%;
-              max-width: 280mm;
-              margin: 0 auto;
-            }
-          </style>
-        </head>
-        <body>
-          <div id="wo-print-wrapper">
-            ${printContent.innerHTML}
-          </div>
-        </body>
-      </html>
-    `);
-    doc.close();
-
-    setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      setTimeout(() => {
-        if (document.body.contains(iframe)) {
-          document.body.removeChild(iframe);
-        }
-      }, 1500);
-    }, 450);
+    if (!woPdfProject) return;
+    const c = crmMastersData?.masters?.companyBillingInfo;
+    printWorkOrderPdf(
+      woPdfProject,
+      c
+        ? {
+            legalName: c.companyName,
+            tagline: c.tagline,
+            logoUrl: c.pdfHeaderBannerUrl || c.logoPlateUrl,
+            iconUrl: c.logoIconUrl,
+            address: c.worksAddress,
+            phone: c.phone,
+            email: c.email,
+            website: c.website,
+            gstin: c.gstin,
+            pan: c.pan
+          }
+        : null
+    );
   };
 
   const previewDesignSubStages = useMemo(() => {
@@ -3182,6 +3132,19 @@ export default function ProjectsTab() {
 
               <button
                 type="button"
+                onClick={() => setDossierActiveTab('bom-changes')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  dossierActiveTab === 'bom-changes'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>BOM Changes</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setDossierActiveTab('stages')}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
                   dossierActiveTab === 'stages'
@@ -3355,6 +3318,14 @@ export default function ProjectsTab() {
               {/* Tab: Technical Specification Sheet & Revision Details */}
               {dossierActiveTab === 'tech-spec' && (
                 <WorkOrderTechSpecTab project={previewProject} moduleKey="project-setup" />
+              )}
+
+              {/* Tab: BOM Changes & Department Acknowledgements */}
+              {dossierActiveTab === 'bom-changes' && (
+                <WorkOrderBomChangesTab
+                  projectId={previewProject.projectId || previewProject.workOrderNumber}
+                  moduleKey="project-setup"
+                />
               )}
 
               {/* Tab 1: Basic Details & Complete Product Description */}

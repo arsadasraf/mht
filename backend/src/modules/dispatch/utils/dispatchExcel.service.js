@@ -1,12 +1,5 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import ExcelJS from 'exceljs';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const BACKEND_ASSETS_DIR = path.resolve(__dirname, '../../../../assets');
-const FRONTEND_PUBLIC_DIR = path.resolve(__dirname, '../../../../../frontend/public');
+import { loadCompanyLogoFromS3 } from '../../../utils/mhExcelBuilder.js';
 
 // Official Machine House Brand Color Palette (ARGB without #)
 const COLORS = {
@@ -39,38 +32,7 @@ const THIN_BORDER = {
  * Returns { buffer, extension } or null if unavailable.
  */
 async function loadLogoBuffer(logoUrl) {
-  const candidates = [logoUrl, '/branding/mh_logo_plate.png', '/branding/mh_icon.png'].filter(Boolean);
-
-  for (const raw of candidates) {
-    try {
-      const str = String(raw).trim();
-      if (/^https?:\/\//i.test(str)) {
-        const resp = await fetch(str);
-        if (resp.ok) {
-          const arrBuf = await resp.arrayBuffer();
-          const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-          const ext = contentType.includes('jpeg') || contentType.includes('jpg') ? 'jpeg' : 'png';
-          return { buffer: Buffer.from(arrBuf), extension: ext };
-        }
-      } else {
-        const rel = str.replace(/^\/+/, '');
-        const localCandidates = [
-          path.join(BACKEND_ASSETS_DIR, rel),
-          path.join(FRONTEND_PUBLIC_DIR, rel)
-        ];
-        for (const fullPath of localCandidates) {
-          if (fs.existsSync(fullPath)) {
-            const buffer = fs.readFileSync(fullPath);
-            const ext = /\.jpe?g$/i.test(fullPath) ? 'jpeg' : 'png';
-            return { buffer, extension: ext };
-          }
-        }
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  return null;
+  return loadCompanyLogoFromS3(logoUrl);
 }
 
 /**

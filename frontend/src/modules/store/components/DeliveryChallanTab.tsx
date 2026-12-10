@@ -187,8 +187,8 @@ export default function DeliveryChallanTab() {
               <div style="display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 12px; border-bottom: 2px solid #0f172a;">
                 <div>
                   <div style="display: flex; align-items: center; gap: 10px;">
-                    <img src="${companyProfile.logoUrl || '/branding/mh_logo_plate.png'}" alt="Machine House" style="height: 46px; width: auto; object-fit: contain;" />
-                    <img src="${companyProfile.iconUrl || '/branding/mh_icon.png'}" alt="MH Icon" style="height: 36px; width: 36px; object-fit: contain;" />
+                    ${companyProfile.logoUrl && !String(companyProfile.logoUrl).includes('/branding/') ? `<img src="${companyProfile.logoUrl}" alt="Company Logo" style="height: 46px; width: auto; object-fit: contain;" />` : ''}
+                    ${companyProfile.iconUrl && !String(companyProfile.iconUrl).includes('/branding/') ? `<img src="${companyProfile.iconUrl}" alt="Company Icon" style="height: 36px; width: 36px; object-fit: contain;" />` : ''}
                   </div>
                   <div style="font-size: 11px; font-weight: bold; color: #ea580c; font-style: italic; margin-top: 5px;">
                     ${companyProfile.tagline || 'House of Innovations.....'}

@@ -1,3 +1,12 @@
+import {
+  MhPdfCompanyInfo,
+  buildMhPdfFooterHtml,
+  buildMhPdfHeaderHtml,
+  escapePdfHtml,
+  normalizeCompanyPdfProfile,
+  printMhHtmlDocument
+} from '../../../utils/mhPdfEngine';
+
 export type WorkOrderPdfTemplate = 'MACHINE_D27' | 'SPARES_MOD_Z220';
 
 export const getWorkOrderPdfTemplate = (project: any): WorkOrderPdfTemplate => {
@@ -192,4 +201,201 @@ export const buildSparesModZ220Items = (project: any): SparesModZ220Item[] => {
       unit: 'Nos.'
     }
   ];
+};
+
+const formatWoShortDate = (dateStr?: string | null): string => {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = d.toLocaleDateString('en-GB', { month: 'short' });
+  const yr = String(d.getFullYear()).slice(-2);
+  return `${day}-${month}-${yr}`;
+};
+
+/**
+ * Unified, single-source-of-truth Work Order PDF printer (A4 Landscape).
+ * Used by both ProjectsTab and ProjectApprovalPreviewModal — eliminates duplicate HTML templates,
+ * popup blockers, and hardcoded logos/addresses.
+ */
+export const printWorkOrderPdf = (project: any, companyInfo?: MhPdfCompanyInfo | null): void => {
+  if (!project) return;
+  const company = normalizeCompanyPdfProfile(companyInfo);
+  const template = getWorkOrderPdfTemplate(project);
+  const isApproved = project.status !== 'CREATED';
+  const woNo = String(project.workOrderNumber || project.projectId || 'WO').trim();
+  const poNo = String(project.customerPoNumber || project.customerPoRef?.poNumber || '—').trim();
+  const costCenter = String(project.costCenter || project.contractValue?.costCenter || 'Modification').trim();
+  const poReceiptDate = formatWoShortDate(project.poReceiptDate || project.contractValue?.poReceiptDate);
+  const releasedDate = isApproved
+    ? formatWoShortDate(project.approvedAt || project.contractValue?.approvedAt || project.startDate)
+    : 'Pending Approval';
+  const targetDate = formatWoShortDate(project.targetEndDate || project.expectedDispatchDate);
+  const preparedBy = String(project.createdByName || 'Project Lead').trim();
+  const approvedBy = String(project.approvedByName || project.contractValue?.approvedByName || '').trim();
+  const customerLabel =
+    project.customerCode && project.customerName
+      ? `[${project.customerCode}] ${project.customerName}`
+      : project.customerName || project.projectName || '—';
+  const techSpec = String(project.techSpec || project.contractValue?.techSpec || 'NA').trim();
+  const remarks = String(project.notes || project.contractValue?.remarks || '').trim();
+
+  const milestones: any[] = Array.isArray(project.milestones)
+    ? [...project.milestones].sort((a, b) => Number(a.sequenceOrder || 0) - Number(b.sequenceOrder || 0))
+    : [];
+
+  let itemsTableHtml = '';
+  if (template === 'MACHINE_D27') {
+    const items = buildMachineD27Items(project);
+    itemsTableHtml = `
+      <table class="mh-table">
+        <thead>
+          <tr>
+            <th style="width:5%;" class="mh-center">Sl.</th>
+            <th style="width:20%;">Machine / Part ID</th>
+            <th style="width:57%;">Description &amp; Specifications</th>
+            <th style="width:9%;" class="mh-right">Qty</th>
+            <th style="width:9%;" class="mh-center">Unit</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${items
+            .map(
+              (it) => `
+              <tr>
+                <td class="mh-center mh-mono">${escapePdfHtml(it.slNo)}</td>
+                <td class="mh-mono mh-bold">${escapePdfHtml(it.partId || '—')}</td>
+                <td>
+                  ${it.headerLine ? `<div class="mh-bold">${escapePdfHtml(it.headerLine)}</div>` : ''}
+                  ${
+                    it.specLines.length > 0
+                      ? `<div class="mh-muted" style="margin-top:2px;white-space:pre-line;">${it.specLines.map(escapePdfHtml).join('\n')}</div>`
+                      : ''
+                  }
+                </td>
+                <td class="mh-right mh-mono mh-bold">${escapePdfHtml(it.qty)}</td>
+                <td class="mh-center">${escapePdfHtml(it.unit)}</td>
+              </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  } else {
+    const items = buildSparesModZ220Items(project);
+    itemsTableHtml = `
+      <table class="mh-table">
+        <thead>
+          <tr>
+            <th style="width:5%;" class="mh-center">Sl.</th>
+            <th style="width:18%;">Part / Drawing ID</th>
+            <th style="width:8%;" class="mh-center">Rev</th>
+            <th style="width:51%;">Description</th>
+            <th style="width:9%;" class="mh-right">Qty</th>
+            <th style="width:9%;" class="mh-center">Unit</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${items
+            .map(
+              (it) => `
+              <tr>
+                <td class="mh-center mh-mono">${escapePdfHtml(it.slNo)}</td>
+                <td class="mh-mono mh-bold">${escapePdfHtml(it.partId || '—')}</td>
+                <td class="mh-center mh-mono">${escapePdfHtml(it.rev || '—')}</td>
+                <td style="white-space:pre-line;">${escapePdfHtml(it.description || '—')}</td>
+                <td class="mh-right mh-mono mh-bold">${escapePdfHtml(it.qty)}</td>
+                <td class="mh-center">${escapePdfHtml(it.unit)}</td>
+              </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  const timelineHtml =
+    milestones.length > 0
+      ? `
+        <div class="mh-card-title" style="margin-top:6px;">Department Schedule &amp; Target Dates</div>
+        <table class="mh-table">
+          <thead>
+            <tr>
+              ${milestones.map((m) => `<th class="mh-center">${escapePdfHtml(m.title || m.stageCode)}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              ${milestones
+                .map(
+                  (m) => `
+                  <td class="mh-center mh-mono" style="font-size:9px;">
+                    ${escapePdfHtml(formatWoShortDate(m.targetEndDate || m.dueDate))}
+                  </td>`
+                )
+                .join('')}
+            </tr>
+          </tbody>
+        </table>
+      `
+      : '';
+
+  const bodyHtml = `
+    <div class="mh-doc">
+      ${buildMhPdfHeaderHtml({
+        company,
+        documentTitle: 'WORK ORDER',
+        metaRightHtml: `
+          <div class="mh-mono mh-bold" style="font-size:11px;color:#ea580c;">${escapePdfHtml(woNo)}</div>
+          <div class="mh-muted">Cost Center: <b>${escapePdfHtml(costCenter)}</b></div>
+          <div class="mh-muted">Status: <b>${isApproved ? 'Approved' : 'Draft / Pending Approval'}</b></div>
+        `
+      })}
+      <div class="mh-body">
+        <div class="mh-grid-4">
+          <div class="mh-card">
+            <div class="mh-card-title">Customer</div>
+            <div class="mh-bold" style="font-size:10px;">${escapePdfHtml(customerLabel)}</div>
+          </div>
+          <div class="mh-card">
+            <div class="mh-card-title">Customer PO &amp; Date</div>
+            <div class="mh-mono mh-bold">${escapePdfHtml(poNo)}</div>
+            <div class="mh-muted">PO Date: ${escapePdfHtml(poReceiptDate)}</div>
+          </div>
+          <div class="mh-card">
+            <div class="mh-card-title">Release &amp; Dispatch Target</div>
+            <div class="mh-kv-row"><span class="mh-kv-k">Released:</span><span class="mh-kv-v mh-mono">${escapePdfHtml(releasedDate)}</span></div>
+            <div class="mh-kv-row"><span class="mh-kv-k">Target:</span><span class="mh-kv-v mh-mono">${escapePdfHtml(targetDate)}</span></div>
+          </div>
+          <div class="mh-card">
+            <div class="mh-card-title">Ownership &amp; Tech Spec</div>
+            <div class="mh-kv-row"><span class="mh-kv-k">Prepared:</span><span class="mh-kv-v">${escapePdfHtml(preparedBy)}</span></div>
+            <div class="mh-kv-row"><span class="mh-kv-k">Tech Spec:</span><span class="mh-kv-v">${escapePdfHtml(techSpec)}</span></div>
+          </div>
+        </div>
+
+        ${itemsTableHtml}
+        ${timelineHtml}
+
+        ${
+          remarks
+            ? `<div class="mh-note-box"><b>Remarks:</b> ${escapePdfHtml(remarks)}</div>`
+            : ''
+        }
+      </div>
+      ${buildMhPdfFooterHtml({
+        company,
+        documentNumber: woNo,
+        leftSignatoryLabel: `Prepared By: ${preparedBy}`,
+        rightSignatoryLabel: approvedBy ? `Approved By: ${approvedBy}` : 'Approved By (Plant Head)'
+      })}
+    </div>
+  `;
+
+  printMhHtmlDocument({
+    documentTitle: `MH_Work_Order_${woNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    bodyHtml,
+    orientation: 'landscape',
+    marginMm: 7
+  });
 };

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getFgItems,
+  getFgCatalog,
   getFgWhereUsed,
   getFgRevisions,
   createFgItem,
@@ -17,6 +18,7 @@ const router = Router();
 router.use(authenticate, authorizeRouteAccess('/design'));
 
 router.get('/', getFgItems);
+router.get('/catalog', getFgCatalog);
 router.get('/:id/where-used', getFgWhereUsed);
 router.get('/:id/revisions', getFgRevisions);
 router.post('/', createFgItem);

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { exportMhExcelWorkbook } from '../../../utils/mhExcelExport';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -205,7 +206,7 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
 
   const dynamicTotalValuation = dynamicAvailableValuation + dynamicWipValuation;
 
-  // Filter-Based Excel Export Handler
+  // Filter-Based Genuine Excel (.xlsx) Export Handler
   const handleExportExcel = () => {
     if (filteredItems.length === 0) {
       showToast('No items to export in current filtered view.', 'error');
@@ -213,125 +214,108 @@ export default function StoreInventoryTab({ initialSubTab }: StoreInventoryTabPr
     }
 
     const isDrawings = currentSubTab === 'drawings';
-    let csv = '\uFEFF'; // UTF-8 BOM for Microsoft Excel
 
     if (isDrawings) {
-      const headers = [
-        '#',
-        'Drawing Number',
-        'Title',
-        'Revision',
-        'Category',
-        'Project ID',
-        'Design Status',
-        'Storage Location',
-        'Unit Rate (INR)',
-        'Rate Source',
-        'Available Stock (Copies)',
-        'Available Value (INR)',
-        'WIP Stock (Issued to Shopfloor)',
-        'WIP Value (INR)',
-        'Total Valuation (INR)',
-        'In-QC Quarantine',
-        'Created By',
-        'Updated By'
-      ];
-      csv += headers.map((h) => `"${h.replace(/"/g, '""')}"`).join(',') + '\n';
-
-      filteredItems.forEach((dw: any, idx: number) => {
-        const stock = Number(dw.stock ?? dw.acceptedQty ?? 0);
-        const wipStock = Number(dw.wipStock ?? dw.issuedQty ?? 0);
-        const unitRate = Number(dw.unitRate ?? 0);
-        const availVal = dw.availableValue !== undefined ? Number(dw.availableValue) : stock * unitRate;
-        const wipVal = dw.wipValue !== undefined ? Number(dw.wipValue) : wipStock * unitRate;
-        const totalVal = dw.totalValuation !== undefined ? Number(dw.totalValuation) : availVal + wipVal;
-
-        const row = [
-          idx + 1,
-          dw.drawingNumber || '',
-          dw.title || '',
-          dw.revision || 'v1',
-          dw.category || '2D Drawing',
-          dw.projectId || '',
-          dw.status || 'RELEASED',
-          dw.locationName || 'Unassigned',
-          unitRate.toFixed(2),
-          dw.rateSource || 'Standard Base Rate',
-          stock,
-          availVal.toFixed(2),
-          wipStock,
-          wipVal.toFixed(2),
-          totalVal.toFixed(2),
-          dw.inQcQty || 0,
-          dw.createdByName || '',
-          dw.updatedByName || ''
-        ];
-        csv += row.map((val) => `"${String(val ?? '').replace(/"/g, '""')}"`).join(',') + '\n';
+      exportMhExcelWorkbook({
+        filePrefix: 'MH_Inventory_Drawings',
+        sheets: [
+          {
+            name: 'Design Drawings Stock',
+            title: 'Store Inventory — Design Drawings',
+            headers: [
+              '#',
+              'Drawing Number',
+              'Title',
+              'Revision',
+              'Category',
+              'Work Order',
+              'Status',
+              'Location',
+              'Unit Rate (INR)',
+              'Available Qty',
+              'WIP Qty',
+              'In-QC Qty',
+              'Total Valuation (INR)'
+            ],
+            rows: filteredItems.map((dw: any, idx: number) => {
+              const stock = Number(dw.stock ?? dw.acceptedQty ?? 0);
+              const wipStock = Number(dw.wipStock ?? dw.issuedQty ?? 0);
+              const unitRate = Number(dw.unitRate ?? 0);
+              const availVal = dw.availableValue !== undefined ? Number(dw.availableValue) : stock * unitRate;
+              const wipVal = dw.wipValue !== undefined ? Number(dw.wipValue) : wipStock * unitRate;
+              const totalVal = dw.totalValuation !== undefined ? Number(dw.totalValuation) : availVal + wipVal;
+              return [
+                idx + 1,
+                dw.drawingNumber || '',
+                dw.title || '',
+                dw.revision || 'v1',
+                dw.category || '2D Drawing',
+                dw.projectId || '',
+                dw.status || 'RELEASED',
+                dw.locationName || 'Unassigned',
+                Number(unitRate.toFixed(2)),
+                stock,
+                wipStock,
+                dw.inQcQty || 0,
+                Number(totalVal.toFixed(2))
+              ];
+            })
+          }
+        ]
       });
     } else {
-      const headers = [
-        '#',
-        'Item Code',
-        'Item Name',
-        'Description',
-        'Revision',
-        'Make',
-        'Category',
-        'Base UOM',
-        'Storage Location',
-        'Unit Rate (INR)',
-        'Rate Source',
-        'Available Stock',
-        'Available Value (INR)',
-        'WIP Stock (Issued to Production)',
-        'WIP Value (INR)',
-        'Total Valuation (INR)',
-        'In-QC Quarantine'
-      ];
-      csv += headers.map((h) => `"${h.replace(/"/g, '""')}"`).join(',') + '\n';
-
-      filteredItems.forEach((it: any, idx: number) => {
-        const stock = Number(it.stock ?? it.acceptedQty ?? 0);
-        const wipStock = Number(it.wipStock ?? it.issuedQty ?? 0);
-        const unitRate = Number(it.unitRate ?? it.standardRateINR ?? 0);
-        const availVal = it.availableValue !== undefined ? Number(it.availableValue) : stock * unitRate;
-        const wipVal = it.wipValue !== undefined ? Number(it.wipValue) : wipStock * unitRate;
-        const totalVal = it.totalValuation !== undefined ? Number(it.totalValuation) : availVal + wipVal;
-
-        const row = [
-          idx + 1,
-          it.itemCode || '',
-          it.itemName || '',
-          it.description || '',
-          it.revision || 'Rev 1.0',
-          it.make || '',
-          it.category || 'RM',
-          it.baseUom || 'Nos',
-          it.locationName || 'Unassigned',
-          unitRate.toFixed(2),
-          it.rateSource || 'Standard Base Rate',
-          stock,
-          availVal.toFixed(2),
-          wipStock,
-          wipVal.toFixed(2),
-          totalVal.toFixed(2),
-          it.inQcQty || 0
-        ];
-        csv += row.map((val) => `"${String(val ?? '').replace(/"/g, '""')}"`).join(',') + '\n';
+      exportMhExcelWorkbook({
+        filePrefix: 'MH_Inventory_RM_BO',
+        sheets: [
+          {
+            name: 'RM & BO Inventory',
+            title: 'Store Inventory — RM & BO Stock',
+            headers: [
+              '#',
+              'Item Code',
+              'Item Name',
+              'Description',
+              'Revision',
+              'Make',
+              'Category',
+              'UOM',
+              'Location',
+              'Unit Rate (INR)',
+              'Available Qty',
+              'WIP Qty',
+              'In-QC Qty',
+              'Total Valuation (INR)'
+            ],
+            rows: filteredItems.map((it: any, idx: number) => {
+              const stock = Number(it.stock ?? it.acceptedQty ?? 0);
+              const wipStock = Number(it.wipStock ?? it.issuedQty ?? 0);
+              const unitRate = Number(it.unitRate ?? it.standardRateINR ?? 0);
+              const availVal = it.availableValue !== undefined ? Number(it.availableValue) : stock * unitRate;
+              const wipVal = it.wipValue !== undefined ? Number(it.wipValue) : wipStock * unitRate;
+              const totalVal = it.totalValuation !== undefined ? Number(it.totalValuation) : availVal + wipVal;
+              return [
+                idx + 1,
+                it.itemCode || '',
+                it.itemName || '',
+                it.description || '',
+                it.revision || 'Rev 1.0',
+                it.make || '',
+                it.category || 'RM',
+                it.baseUom || 'Nos',
+                it.locationName || 'Unassigned',
+                Number(unitRate.toFixed(2)),
+                stock,
+                wipStock,
+                it.inQcQty || 0,
+                Number(totalVal.toFixed(2))
+              ];
+            })
+          }
+        ]
       });
     }
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    const filename = `MH_${isDrawings ? 'Design_Drawings' : 'RM_BO'}_Inventory_${new Date().toISOString().split('T')[0]}.csv`;
-    link.setAttribute('href', url);
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast(`All set! Exported ${filteredItems.length} items to ${filename}.`);
+    showToast(`All set! Exported ${filteredItems.length} items as Excel (.xlsx).`);
   };
 
   // Open Assign Location Modal

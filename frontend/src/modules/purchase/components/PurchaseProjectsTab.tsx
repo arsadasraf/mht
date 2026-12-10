@@ -62,14 +62,18 @@ import {
   useUpdateVendorPriceAgreementMutation,
   useCreateRfqMutation,
   useCreatePurchaseOrderMutation,
-  useUpdatePurchaseItemMakeMutation
+  useUpdatePurchaseItemMakeMutation,
+  useUpdateMaterialPlanningItemMutation
 } from '../api/purchaseApi';
+import { useGetGrnRecordsQuery } from '../../store/api/storeApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderRevisionAlertBanner, {
   WorkOrderRevisionBadge
 } from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from '../../../components/ui/BomRevisionAlertBanner';
 import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from '../../../components/ui/WorkOrderBomChangesTab';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import OutwardPurchaseOrderModal from './OutwardPurchaseOrderModal';
@@ -111,7 +115,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   // Modals state
   const [selectedProjectForSubStages, setSelectedProjectForSubStages] = useState<any | null>(null);
   const [previewProject, setPreviewProject] = useState<any | null>(null);
-  const [previewTab, setPreviewTab] = useState<'substages' | 'machines' | 'tech-spec'>('substages');
+  const [previewTab, setPreviewTab] = useState<'substages' | 'machines' | 'tech-spec' | 'bom-changes'>('substages');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // New Sub-Stage form state
@@ -126,23 +130,94 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   // Sub-stage deletion confirmation state
   const [deletingSubStageId, setDeletingSubStageId] = useState<string | null>(null);
 
-  // BOM Live Sourcing Command Center State (Unified Design & Drawing Component Categories — Zero RM-BO)
-  const DESIGN_BOM_CATEGORIES = [
-    'Fabrication & Laser cuts Parts',
-    'Bought Out Parts',
-    'Machining Parts'
+  // BOM Live Sourcing Command Center State (Classification Tabs: All / Component / Sub-Assembly / Assembly)
+  const BOM_CLASSIFICATION_TABS = [
+    { key: 'COMPONENT', label: 'Component' },
+    { key: 'SUB_ASSEMBLY', label: 'Sub-Assembly' },
+    { key: 'ASSEMBLY', label: 'Assembly' }
   ] as const;
-  const [activeBomCategoryTab, setActiveBomCategoryTab] = useState<'ALL' | string>('ALL');
+  const [activeBomCategoryTab, setActiveBomCategoryTab] = useState<'ALL' | 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY'>('ALL');
+  const [procurementMode, setProcurementMode] = useState<'ALL' | 'SEPARATE'>('ALL');
+  const [selectedAssemblyScopeId, setSelectedAssemblyScopeId] = useState<string>('');
   const [designDrawingViewMode, setDesignDrawingViewMode] = useState<'tree' | 'flat'>('tree');
   const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
   const [bomSearchTerm, setBomSearchTerm] = useState('');
   const [bomColumnFilters, setBomColumnFilters] = useState<Record<string, string[] | null>>({});
   const [bomSortConfig, setBomSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
 
+  // Reset procurement scope when switching Work Order
+  useEffect(() => {
+    setProcurementMode('ALL');
+    setSelectedAssemblyScopeId('');
+    setSelectedItemKeys({});
+  }, [selectedPlanningProjectId]);
+
+  const buildScopedTrackingCode = (rawCodeOrName: string) => {
+    const clean = String(rawCodeOrName || '').trim();
+    if (procurementMode === 'SEPARATE' && selectedAssemblyScopeId) {
+      return `${selectedAssemblyScopeId.trim()}:::${clean}`;
+    }
+    return clean;
+  };
+
   // Inline Make / Brand editing in BOM & Material Planning
   const [updatePurchaseItemMake, { isLoading: isUpdatingBomMake }] = useUpdatePurchaseItemMakeMutation();
+  const [updateMaterialPlanningItem, { isLoading: isUpdatingPlanningItem }] = useUpdateMaterialPlanningItemMutation();
   const [editingBomMakeKey, setEditingBomMakeKey] = useState<string | null>(null);
   const [editingBomMakeValue, setEditingBomMakeValue] = useState<string>('');
+  const [editingBomNoteKey, setEditingBomNoteKey] = useState<string | null>(null);
+  const [editingBomNoteValue, setEditingBomNoteValue] = useState<string>('');
+
+  const handleStartBomNoteEdit = (key: string, currentNote?: string) => {
+    setEditingBomNoteKey(key);
+    setEditingBomNoteValue(String(currentNote || ''));
+  };
+
+  const handleSaveBomNote = async (
+    item: { itemCode?: string; itemName?: string },
+    projectId?: string
+  ) => {
+    if (!projectId) return;
+    try {
+      const baseCode = item.itemCode || item.itemName || '';
+      const res = await updateMaterialPlanningItem({
+        projectId,
+        itemCode: buildScopedTrackingCode(baseCode),
+        itemName: item.itemName || item.itemCode || '',
+        notes: editingBomNoteValue.trim()
+      }).unwrap();
+      setToastMessage(res.message || 'All set! Note saved.');
+      setTimeout(() => setToastMessage(null), 4000);
+      setEditingBomNoteKey(null);
+      setEditingBomNoteValue('');
+    } catch (err: any) {
+      setToastMessage(err?.data?.message || 'We could not save the note right now.');
+      setTimeout(() => setToastMessage(null), 4000);
+    }
+  };
+
+  const handleChangeProcurementStatus = async (
+    item: { itemCode?: string; itemName?: string; autoRank?: number },
+    nextStatus: 'AUTO' | 'PENDING' | 'RFQ_RAISED' | 'PO_SENT' | 'COMPLETED',
+    projectId?: string
+  ) => {
+    if (!projectId) return;
+    try {
+      const baseCode = item.itemCode || item.itemName || '';
+      const res = await updateMaterialPlanningItem({
+        projectId,
+        itemCode: buildScopedTrackingCode(baseCode),
+        itemName: item.itemName || item.itemCode || '',
+        manualStatus: nextStatus,
+        autoRankAtOverride: item.autoRank ?? 0
+      }).unwrap();
+      setToastMessage(res.message || 'All set! Procurement status updated.');
+      setTimeout(() => setToastMessage(null), 4000);
+    } catch (err: any) {
+      setToastMessage(err?.data?.message || 'We could not update the status right now.');
+      setTimeout(() => setToastMessage(null), 4000);
+    }
+  };
 
   const handleStartBomMakeEdit = (key: string, currentMake?: string) => {
     setEditingBomMakeKey(key);
@@ -224,6 +299,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   const { data: priceAgreementsData } = useGetPriceAgreementsQuery({});
   const { data: rfqsData } = useGetRfqsQuery({});
   const { data: purchaseOrdersData, refetch: refetchPurchaseOrders } = useGetPurchaseOrdersQuery({});
+  const { data: grnRecordsData } = useGetGrnRecordsQuery({});
   const { data: fgItemsData } = useGetFgItemsQuery(undefined);
 
   // Mutations
@@ -242,6 +318,10 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   const priceAgreements = useMemo(() => priceAgreementsData?.priceAgreements || [], [priceAgreementsData]);
   const rfqs = useMemo(() => rfqsData?.rfqs || [], [rfqsData]);
   const purchaseOrders = useMemo(() => purchaseOrdersData?.purchaseOrders || [], [purchaseOrdersData]);
+  const grnRecords = useMemo(
+    () => (Array.isArray(grnRecordsData?.grns) ? grnRecordsData.grns : Array.isArray(grnRecordsData?.data) ? grnRecordsData.data : []),
+    [grnRecordsData]
+  );
   const rmItems = useMemo<any[]>(() => [], []);
   const fgItems = useMemo(() => fgItemsData?.items || [], [fgItemsData]);
 
@@ -648,12 +728,22 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     });
   }, [purchaseProjects]);
 
-  // Sourcing BOM Tree & Two-Tab Data Builder
+  // Sourcing BOM Tree & Consolidated Flat Data Builder
+  interface SourcingBreakdownItem {
+    level: number;
+    parentName: string;
+    pathLabel: string;
+    qty: number;
+    uom: string;
+  }
+
   interface SourcingNode {
     key: string;
     level: number;
     parentKey: string | null;
     parentName: string;
+    path: string[];
+    subAssemblyBreakdown?: SourcingBreakdownItem[];
     itemCode: string;
     itemName: string;
     description: string;
@@ -673,30 +763,70 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     isPreferred: boolean;
     unitPrice: number;
     extendedCost: number;
-    procurementStatus: 'PO_SENT' | 'RFQ_RAISED' | 'PENDING';
+    procurementStatus: 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING';
+    autoStatus: 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING';
+    autoRank: number;
+    isManualStatus: boolean;
     procurementDocNumber: string;
     procurementStatusLabel: string;
+    orderedQty?: number;
+    isPartialPo?: boolean;
+    notes: string;
     isLeaf: boolean;
     children?: SourcingNode[];
   }
 
-  // Lookup map for item-level procurement status (PO Sent, RFQ Raised, Pending)
-  const procurementStatusMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        status: 'PO_SENT' | 'RFQ_RAISED' | 'PENDING';
-        documentNumber: string;
-        vendorName?: string;
-        date?: string;
-      }
-    >();
+  interface RootAssemblyScopeSummary {
+    scopeId: string;
+    itemCode: string;
+    itemName: string;
+    classification: 'ASSEMBLY' | 'SUB_ASSEMBLY' | 'COMPONENT';
+    revision: string;
+    quantity: number;
+    uom: string;
+    totalLeafCount: number;
+    orderedOrCompletedCount: number;
+    completedCount: number;
+  }
 
-    if (!activeTargetProject) return map;
+  // Scope-aware lookup maps for automatic transaction-based procurement status (GRN Completed > PO Raised > RFQ Raised > Pending)
+  const procurementStatusData = useMemo(() => {
+    type ProcEntry = {
+      status: 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING';
+      rank: number;
+      documentNumber: string;
+      vendorName?: string;
+      date?: string;
+    };
+
+    const woWideMap = new Map<string, ProcEntry>();
+    const scopedMap = new Map<string, ProcEntry>();
+    const anyScopeMap = new Map<string, ProcEntry>();
+    const poOrderedQtyMap = new Map<string, number>();
+
+    const setHigherRank = (target: Map<string, ProcEntry>, key: string, next: ProcEntry) => {
+      const prev = target.get(key);
+      if (!prev || next.rank >= prev.rank) {
+        target.set(key, next);
+      }
+    };
+
+    if (!activeTargetProject) {
+      return { woWideMap, scopedMap, anyScopeMap, poOrderedQtyMap };
+    }
 
     const projectKey = (activeTargetProject.workOrderNumber || activeTargetProject.projectId || '').toUpperCase().trim();
+    const projectPoNumbers = new Set<string>();
+    const poScopeByNumber = new Map<string, { scopeIds: string[] }>();
 
-    // 1. Check Outward RFQs for this project (oldest -> newest so latest RFQ shows)
+    const extractScopeKeys = (it: any): string[] => {
+      const keys = [it?.sourceAssemblyId, it?.sourceAssemblyCode]
+        .map((v) => String(v || '').toUpperCase().trim())
+        .filter(Boolean);
+      return Array.from(new Set(keys));
+    };
+
+    // 1. Outward RFQs for this project (oldest -> newest so latest RFQ shows)
     const sortedRfqs = [...rfqs].sort(
       (a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
     );
@@ -708,19 +838,28 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
             const keys = [it.itemCode, it.code, it.itemName]
               .map((v) => String(v || '').toUpperCase().trim())
               .filter(Boolean);
+            const scopeKeys = extractScopeKeys(it);
+            const isSeparate = String(it.procurementScope || '').toUpperCase() === 'SEPARATE' || scopeKeys.length > 0;
+            const entry: ProcEntry = {
+              status: 'RFQ_RAISED',
+              rank: 1,
+              documentNumber: rfq.rfqNumber || 'RFQ-SENT',
+              date: rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString('en-IN') : ''
+            };
             keys.forEach((k) => {
-              map.set(k, {
-                status: 'RFQ_RAISED',
-                documentNumber: rfq.rfqNumber || 'RFQ-SENT',
-                date: rfq.createdAt ? new Date(rfq.createdAt).toLocaleDateString('en-IN') : ''
-              });
+              setHigherRank(anyScopeMap, k, entry);
+              if (isSeparate && scopeKeys.length > 0) {
+                scopeKeys.forEach((sk) => setHigherRank(scopedMap, `${sk}:::${k}`, entry));
+              } else {
+                setHigherRank(woWideMap, k, entry);
+              }
             });
           });
         }
       }
     });
 
-    // 2. Check Purchase Orders for this project (oldest -> newest so NEWEST active PO wins & always overrides RFQ)
+    // 2. Purchase Orders for this project (oldest -> newest; active PO overrides RFQ)
     const sortedPos = [...purchaseOrders]
       .filter((po: any) => String(po.status || '').toUpperCase() !== 'CANCELLED')
       .sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
@@ -728,32 +867,99 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     sortedPos.forEach((po: any) => {
       const poProj = String(po.projectId || '').toUpperCase().trim();
       if (!poProj || poProj === projectKey) {
+        const cleanPoNo = po.poNumber ? String(po.poNumber).toUpperCase().trim() : '';
+        if (cleanPoNo) projectPoNumbers.add(cleanPoNo);
+        const poCollectedScopeIds = new Set<string>();
+
         if (Array.isArray(po.items)) {
           po.items.forEach((it: any) => {
             const keys = [it.itemCode, it.code, it.itemName]
               .map((v) => String(v || '').toUpperCase().trim())
               .filter(Boolean);
-            keys.forEach((k) => {
-              map.set(k, {
-                status: 'PO_SENT',
-                documentNumber: po.poNumber || 'PO-ISSUED',
-                vendorName: po.vendorName || po.vendorId?.name || '',
-                date: po.createdAt ? new Date(po.createdAt).toLocaleDateString('en-IN') : ''
+            const scopeKeys = extractScopeKeys(it);
+            scopeKeys.forEach((sk) => poCollectedScopeIds.add(sk));
+            const isSeparate = String(it.procurementScope || '').toUpperCase() === 'SEPARATE' || scopeKeys.length > 0;
+            const orderedLineQty = Number(it.quantity?.baseQty ?? it.quantity ?? it.qty ?? 0);
+
+            const entry: ProcEntry = {
+              status: 'PO_SENT',
+              rank: 2,
+              documentNumber: po.poNumber || 'PO-ISSUED',
+              vendorName: po.vendorName || po.vendorId?.name || '',
+              date: po.createdAt ? new Date(po.createdAt).toLocaleDateString('en-IN') : ''
+            };
+            const primaryKey = keys[0];
+            if (primaryKey && orderedLineQty > 0) {
+              keys.forEach((k) => {
+                poOrderedQtyMap.set(k, Number(((poOrderedQtyMap.get(k) || 0) + orderedLineQty).toFixed(4)));
               });
+            }
+            keys.forEach((k) => {
+              setHigherRank(anyScopeMap, k, entry);
+              if (isSeparate && scopeKeys.length > 0) {
+                scopeKeys.forEach((sk) => setHigherRank(scopedMap, `${sk}:::${k}`, entry));
+              } else {
+                setHigherRank(woWideMap, k, entry);
+              }
             });
           });
+        }
+        if (cleanPoNo && poCollectedScopeIds.size > 0) {
+          poScopeByNumber.set(cleanPoNo, { scopeIds: Array.from(poCollectedScopeIds) });
         }
       }
     });
 
-    return map;
-  }, [activeTargetProject, rfqs, purchaseOrders]);
+    // 3. Store GRN Records for this project / linked POs (non-rejected GRN marks item COMPLETED)
+    const sortedGrns = [...grnRecords]
+      .filter((g: any) => String(g.qcStatus || '').toUpperCase() !== 'QC_REJECTED')
+      .sort((a: any, b: any) => new Date(a.createdAt || a.receivedDate || 0).getTime() - new Date(b.createdAt || b.receivedDate || 0).getTime());
+
+    sortedGrns.forEach((grn: any) => {
+      const grnProj = String(grn.projectId || '').toUpperCase().trim();
+      const grnPo = String(grn.poNumber || '').toUpperCase().trim();
+      const matchesProject =
+        (grnProj && grnProj === projectKey) || (grnPo && projectPoNumbers.has(grnPo));
+      if (matchesProject && Array.isArray(grn.items)) {
+        const linkedPoScopes = grnPo ? poScopeByNumber.get(grnPo)?.scopeIds || [] : [];
+        grn.items.forEach((it: any) => {
+          const keys = [it.itemCode, it.code, it.itemName, it.partCode, it.drawingNumber]
+            .map((v) => String(v || '').toUpperCase().trim())
+            .filter(Boolean);
+          const itemScopes = extractScopeKeys(it);
+          const effectiveScopes = itemScopes.length > 0 ? itemScopes : linkedPoScopes;
+          const entry: ProcEntry = {
+            status: 'COMPLETED',
+            rank: 3,
+            documentNumber: grn.grnNumber || 'GRN-DONE',
+            vendorName: grn.vendorName || '',
+            date: grn.receivedDate ? new Date(grn.receivedDate).toLocaleDateString('en-IN') : ''
+          };
+          keys.forEach((k) => {
+            setHigherRank(anyScopeMap, k, entry);
+            if (effectiveScopes.length > 0) {
+              effectiveScopes.forEach((sk) => setHigherRank(scopedMap, `${sk}:::${k}`, entry));
+            } else {
+              setHigherRank(woWideMap, k, entry);
+            }
+          });
+        });
+      }
+    });
+
+    return { woWideMap, scopedMap, anyScopeMap, poOrderedQtyMap };
+  }, [activeTargetProject, rfqs, purchaseOrders, grnRecords]);
 
   const sourcingBomData = useMemo(() => {
     if (!activeTargetProject) {
       return {
         tree: [] as SourcingNode[],
         allFlat: [] as SourcingNode[],
+        allTreeFlat: [] as SourcingNode[],
+        consolidatedComponents: [] as SourcingNode[],
+        consolidatedSubAssemblies: [] as SourcingNode[],
+        consolidatedAssemblies: [] as SourcingNode[],
+        classificationCounts: { ALL: 0, COMPONENT: 0, SUB_ASSEMBLY: 0, ASSEMBLY: 0 },
         designDrawingTree: [] as SourcingNode[],
         distinctMakes: [] as string[],
         distinctCategories: [] as string[],
@@ -761,7 +967,9 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         totalCost: 0,
         totalItemsCount: 0,
         pricedCount: 0,
-        unpricedCount: 0
+        unpricedCount: 0,
+        rootAssemblies: [] as RootAssemblyScopeSummary[],
+        activeAssemblyScope: null as RootAssemblyScopeSummary | null
       };
     }
 
@@ -837,52 +1045,119 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       );
     };
 
+    const resolveProcInfo = (
+      itemCode: string,
+      itemName: string,
+      scopeIds: string[] | null
+    ) => {
+      const lookupKeys = [itemCode, itemName]
+        .map((v) => String(v || '').toUpperCase().trim())
+        .filter(Boolean);
+
+      let best: {
+        status: 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING';
+        rank: number;
+        documentNumber: string;
+        vendorName?: string;
+        date?: string;
+      } | undefined;
+
+      const consider = (cand: typeof best) => {
+        if (cand && (!best || cand.rank > best.rank)) {
+          best = cand;
+        }
+      };
+
+      lookupKeys.forEach((k) => {
+        consider(procurementStatusData.woWideMap.get(k));
+        if (scopeIds && scopeIds.length > 0) {
+          scopeIds.forEach((sid) => {
+            consider(procurementStatusData.scopedMap.get(`${sid.toUpperCase().trim()}:::${k}`));
+          });
+        } else {
+          consider(procurementStatusData.anyScopeMap.get(k));
+        }
+      });
+
+      return best;
+    };
+
+    const getOrderedQtyForItem = (itemCode: string, itemName: string): number => {
+      const codeKey = String(itemCode || '').toUpperCase().trim();
+      const nameKey = String(itemName || '').toUpperCase().trim();
+      return (
+        procurementStatusData.poOrderedQtyMap.get(codeKey) ||
+        procurementStatusData.poOrderedQtyMap.get(nameKey) ||
+        0
+      );
+    };
+
     const visitedFg = new Set<string>();
 
     const parseLines = (
       lines: any[],
       parentName: string,
+      parentPath: string[],
       parentQtyMultiplier: number,
       level: number,
-      parentKey: string
+      parentKey: string,
+      useFrozenSnapshot = false,
+      scopeContext: { scopeIds: string[]; primaryScopeId: string } | null = null
     ): SourcingNode[] => {
       if (!Array.isArray(lines)) return [];
 
       return lines.map((line: any, idx: number) => {
-        const itemCode = line.itemCode || line.drawingNumber || line.itemName || `ITEM-${idx + 1}`;
-        const itemName = line.itemName || line.name || line.description || itemCode;
+        const itemCode = String(line.itemCode || line.drawingNumber || line.itemName || `ITEM-${idx + 1}`).trim();
+        const itemName = String(line.itemName || line.name || line.description || itemCode).trim();
         const key = `${parentKey}-L${level}-${idx}-${itemCode}`;
-        const directQty = Number(line.quantityPerMachine || line.baseQty || line.quantity || 1);
-        const effectiveQty = directQty * parentQtyMultiplier;
+        const directQty = Number(line.directQty || line.quantityPerMachine || line.baseQty || line.quantity || 1);
+        const effectiveQty = useFrozenSnapshot
+          ? Number(((Number(line.quantityPerMachine || line.baseQty || line.quantity || 1)) * machineQty).toFixed(4))
+          : Number((directQty * parentQtyMultiplier).toFixed(4));
 
         const childFg = findFg(itemCode) || findFg(itemName);
-        const rawClass = String(childFg?.classification || line.classification || 'COMPONENT').toUpperCase();
+        const rawClass = String(
+          (useFrozenSnapshot ? (line.classification || line.itemType) : (childFg?.classification || line.classification || line.itemType)) ||
+            'COMPONENT'
+        )
+          .toUpperCase()
+          .replace(/[-\s]+/g, '_');
         const classification: 'ASSEMBLY' | 'SUB_ASSEMBLY' | 'COMPONENT' =
-          rawClass === 'ASSEMBLY'
+          rawClass === 'ASSEMBLY' || rawClass === 'FG'
             ? 'ASSEMBLY'
-            : rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUB-ASSEMBLY'
+            : rawClass === 'SUB_ASSEMBLY'
             ? 'SUB_ASSEMBLY'
             : 'COMPONENT';
 
-        const make = childFg?.make?.trim() || line.make?.trim() || 'In-House';
+        const make = (useFrozenSnapshot ? line.make?.trim() : '') || childFg?.make?.trim() || line.make?.trim() || 'In-House';
         const category =
+          (useFrozenSnapshot ? line.category : '') ||
           childFg?.categoryName ||
           childFg?.categoryCode ||
           line.category ||
           'Bought Out Parts';
 
+        const visitKey = (itemCode || itemName).toUpperCase().trim();
+        const displayNodeName = useFrozenSnapshot ? (itemCode || itemName) : (childFg?.name || itemCode || itemName);
+        const nextPath = [...parentPath, displayNodeName];
+
         let nestedChildren: SourcingNode[] = [];
-        const childBomLines = childFg?.bomItems || childFg?.childItems || line.children || [];
-        if (Array.isArray(childBomLines) && childBomLines.length > 0 && !visitedFg.has(itemName)) {
-          visitedFg.add(itemName);
+        const childBomLines = useFrozenSnapshot
+          ? (Array.isArray(line.children) ? line.children : [])
+          : (childFg?.bomItems || childFg?.childItems || line.children || []);
+        if (Array.isArray(childBomLines) && childBomLines.length > 0 && !visitedFg.has(visitKey)) {
+          visitedFg.add(visitKey);
           nestedChildren = parseLines(
             childBomLines,
-            itemName,
+            displayNodeName,
+            nextPath,
             effectiveQty,
             level + 1,
-            key
+            key,
+            useFrozenSnapshot,
+            scopeContext
           );
-          visitedFg.delete(itemName);
+          visitedFg.delete(visitKey);
         }
 
         const itemRevision = childFg?.revision || line.revision || line.revNumber || '';
@@ -904,23 +1179,77 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
 
         const extendedCost = nestedChildren.length > 0 ? childCost : effectiveQty * unitPrice;
 
-        const procInfo =
-          procurementStatusMap.get(itemCode.toUpperCase().trim()) ||
-          procurementStatusMap.get(itemName.toUpperCase().trim());
-        const procurementStatus = procInfo ? procInfo.status : 'PENDING';
+        const procInfo = resolveProcInfo(itemCode, itemName, scopeContext ? scopeContext.scopeIds : null);
+        const autoStatus: 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING' = procInfo ? procInfo.status : 'PENDING';
+        const autoRank = procInfo ? procInfo.rank : 0;
         const procurementDocNumber = procInfo ? procInfo.documentNumber : '';
+
+        const trackingMap =
+          bom?.summary &&
+          typeof bom.summary === 'object' &&
+          bom.summary.materialPlanningTracking &&
+          typeof bom.summary.materialPlanningTracking === 'object'
+            ? bom.summary.materialPlanningTracking
+            : {};
+
+        const scopedTrackingPrefix = scopeContext?.primaryScopeId
+          ? `${scopeContext.primaryScopeId.toUpperCase().trim()}:::`
+          : '';
+        const trackedEntry =
+          (scopedTrackingPrefix &&
+            (trackingMap[`${scopedTrackingPrefix}${itemCode.toUpperCase().trim()}`] ||
+              trackingMap[`${scopedTrackingPrefix}${itemName.toUpperCase().trim()}`])) ||
+          trackingMap[itemCode.toUpperCase().trim()] ||
+          trackingMap[itemName.toUpperCase().trim()] ||
+          null;
+
+        const savedManual = trackedEntry?.manualStatus
+          ? (String(trackedEntry.manualStatus).toUpperCase() as 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING')
+          : null;
+        const overrideRank = Number(trackedEntry?.autoRankAtOverride ?? 0);
+        // Apply manual override unless a newer downstream transaction (higher rank) has occurred since
+        const isManualStatus = Boolean(savedManual && autoRank <= overrideRank);
+        const procurementStatus: 'COMPLETED' | 'PO_SENT' | 'RFQ_RAISED' | 'PENDING' = isManualStatus
+          ? savedManual!
+          : autoStatus;
+
+        const orderedQty = !scopeContext ? getOrderedQtyForItem(itemCode, itemName) : 0;
+        const isPartialPo = Boolean(
+          !scopeContext &&
+            orderedQty > 0 &&
+            orderedQty < effectiveQty &&
+            procurementStatus !== 'COMPLETED'
+        );
+
         const procurementStatusLabel =
-          procurementStatus === 'PO_SENT'
-            ? `PO Sent: ${procurementDocNumber}`
+          procurementStatus === 'COMPLETED'
+            ? 'Completed'
+            : procurementStatus === 'PO_SENT'
+            ? 'PO Raised'
             : procurementStatus === 'RFQ_RAISED'
-            ? `RFQ Raised: ${procurementDocNumber}`
+            ? 'RFQ Raised'
             : 'Pending Sourcing';
+
+        const itemNotes = String(trackedEntry?.notes || '');
+
+        const nodeUom = line.uom || line.baseUom || childFg?.uom || 'Nos';
+        const pathLabel = parentPath.join(' › ');
 
         return {
           key,
           level,
           parentKey,
           parentName,
+          path: parentPath,
+          subAssemblyBreakdown: [
+            {
+              level,
+              parentName,
+              pathLabel,
+              qty: effectiveQty,
+              uom: nodeUom
+            }
+          ],
           itemCode,
           itemName,
           description: line.description || childFg?.description || '',
@@ -933,7 +1262,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           directQty,
           effectiveQty,
           quantity: effectiveQty,
-          uom: line.uom || line.baseUom || childFg?.uom || 'Nos',
+          uom: nodeUom,
           assignedVendorId,
           assignedVendorName,
           assignedVendorCode,
@@ -941,29 +1270,101 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           unitPrice,
           extendedCost,
           procurementStatus,
+          autoStatus,
+          autoRank,
+          isManualStatus,
           procurementDocNumber,
           procurementStatusLabel,
+          orderedQty,
+          isPartialPo,
+          notes: itemNotes,
           isLeaf: nestedChildren.length === 0,
           children: nestedChildren
         };
       });
     };
 
-    let sourceLines = rawItems;
-    if (sourceLines.length === 0 && activeTargetProject.machineModel) {
+    // Determine true root lines:
+    // If BOM is approved/frozen with a saved snapshot in bom.items, reconstruct the frozen tree verbatim
+    // so subsequent edits to Assemblies in Design Masters NEVER leak into already-approved Work Orders.
+    const isFrozenBomSnapshot = Boolean(
+      (bom?.isFrozen || bom?.approvalStatus === 'LOCKED_FREEZE') &&
+        rawItems.length > 0 &&
+        (bom?.summary?.frozenSnapshot ||
+          rawItems.some((it: any) => Boolean(it.attachedDrawingId || it.parentItemCode)))
+    );
+
+    const buildFrozenTreeRoots = (flatItems: any[]): any[] => {
+      // Group items by attachedDrawingId so multiple attachments of similar codes don't collide
+      const groups = new Map<string, any[]>();
+      flatItems.forEach((it, idx) => {
+        const gid = String(it.attachedDrawingId || `__default_${idx}`);
+        const arr = groups.get(gid) || [];
+        arr.push({ ...it, children: [] });
+        groups.set(gid, arr);
+      });
+
+      const roots: any[] = [];
+      groups.forEach((groupNodes) => {
+        const byCodeAndLevel = new Map<string, any>();
+        const byCodeLatest = new Map<string, any>();
+        groupNodes.forEach((n) => {
+          const code = String(n.itemCode || n.drawingNumber || n.itemName || '').toUpperCase().trim();
+          const lvl = Number(n.level || 1);
+          if (code) {
+            byCodeAndLevel.set(`${code}:::${lvl}`, n);
+            if (!byCodeLatest.has(code)) byCodeLatest.set(code, n);
+          }
+        });
+
+        groupNodes.forEach((n) => {
+          const pCode = String(n.parentItemCode || n.parentCode || '').toUpperCase().trim();
+          const lvl = Number(n.level || 1);
+          if (!pCode) {
+            roots.push(n);
+            return;
+          }
+          const parentNode =
+            byCodeAndLevel.get(`${pCode}:::${lvl - 1}`) ||
+            byCodeLatest.get(pCode) ||
+            null;
+          if (parentNode && parentNode !== n) {
+            parentNode.children.push(n);
+          } else {
+            roots.push(n);
+          }
+        });
+      });
+
+      return roots;
+    };
+
+    const attachedDrawingsList: any[] = Array.isArray(bom?.attachedDrawings) ? bom.attachedDrawings : [];
+    let allSourceLines: any[] = [];
+    if (isFrozenBomSnapshot) {
+      allSourceLines = buildFrozenTreeRoots(rawItems);
+    } else if (attachedDrawingsList.length > 0) {
+      allSourceLines = attachedDrawingsList.map((d: any) => ({
+        attachedDrawingId: d.id || d.drawingId || '',
+        itemCode: d.itemCode || d.drawingNumber || d.itemName,
+        itemName: d.itemName || d.itemCode || d.drawingNumber,
+        description: d.description || '',
+        classification: d.classification || d.itemType || 'ASSEMBLY',
+        revision: d.revision || 'Rev 1.0',
+        quantity: Number(d.quantityPerMachine || d.quantity || 1),
+        uom: d.uom || 'Nos'
+      }));
+    } else if (rawItems.length > 0) {
+      const hasParentRefs = rawItems.some((it: any) => Boolean(it.parentItemCode || it.parentCode));
+      allSourceLines = hasParentRefs
+        ? rawItems.filter((it: any) => !it.parentItemCode && !it.parentCode)
+        : rawItems;
+    } else if (activeTargetProject.machineModel) {
       const modelFg = findFg(activeTargetProject.machineModel);
       if (modelFg && Array.isArray(modelFg.bomItems) && modelFg.bomItems.length > 0) {
-        sourceLines = modelFg.bomItems;
+        allSourceLines = modelFg.bomItems;
       }
     }
-
-    const tree = parseLines(
-      sourceLines,
-      activeTargetProject.workOrderNumber || activeTargetProject.projectId,
-      machineQty,
-      1,
-      'root'
-    );
 
     const flattenNodes = (nodes: SourcingNode[]): SourcingNode[] => {
       const list: SourcingNode[] = [];
@@ -976,9 +1377,174 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       return list;
     };
 
-    const allFlat = flattenNodes(tree);
+    const rootLabel = activeTargetProject.workOrderNumber || activeTargetProject.projectId;
 
-    // Distinct Makes, Categories & per-category counts (Unified Design & Drawing Components)
+    // Build per-root Assembly / Line Item summary metadata with live per-assembly procurement progress
+    const taggedRootLines = allSourceLines.map((line: any, idx: number) => {
+      const code = String(line.itemCode || line.drawingNumber || line.itemName || `LINE-${idx + 1}`).trim();
+      const name = String(line.itemName || line.name || code).trim();
+      const scopeId = String(line.attachedDrawingId || line.id || `${code}-${idx}`).trim();
+      const rawClass = String(line.classification || line.itemType || 'ASSEMBLY')
+        .toUpperCase()
+        .replace(/[-\s]+/g, '_');
+      const classification: 'ASSEMBLY' | 'SUB_ASSEMBLY' | 'COMPONENT' =
+        rawClass === 'ASSEMBLY' || rawClass === 'FG'
+          ? 'ASSEMBLY'
+          : rawClass === 'SUB_ASSEMBLY'
+          ? 'SUB_ASSEMBLY'
+          : 'COMPONENT';
+      const scopeIds = Array.from(new Set([scopeId, code].filter(Boolean)));
+      const miniTree = parseLines(
+        [line],
+        rootLabel,
+        [rootLabel],
+        machineQty,
+        1,
+        `scope-${idx}`,
+        isFrozenBomSnapshot,
+        { scopeIds, primaryScopeId: scopeId }
+      );
+      const miniLeaves = flattenNodes(miniTree).filter((n) => n.isLeaf);
+      const uniqueLeaves = new Map<string, SourcingNode>();
+      miniLeaves.forEach((n) => {
+        const uk = `${(n.itemCode || n.itemName).toLowerCase()}:::${(n.revision || '').toLowerCase()}`;
+        if (!uniqueLeaves.has(uk)) uniqueLeaves.set(uk, n);
+      });
+      const leafArr = Array.from(uniqueLeaves.values());
+      const orderedOrCompletedCount = leafArr.filter(
+        (n) => n.procurementStatus === 'PO_SENT' || n.procurementStatus === 'COMPLETED'
+      ).length;
+      const completedCount = leafArr.filter((n) => n.procurementStatus === 'COMPLETED').length;
+
+      const summary: RootAssemblyScopeSummary = {
+        scopeId,
+        itemCode: code,
+        itemName: name,
+        classification,
+        revision: String(line.revision || 'Rev 1.0'),
+        quantity: Number(line.quantityPerMachine || line.quantity || 1) * machineQty,
+        uom: line.uom || line.baseUom || 'Nos',
+        totalLeafCount: leafArr.length,
+        orderedOrCompletedCount,
+        completedCount
+      };
+      return { line, scopeId, scopeIds, summary };
+    });
+
+    const rootAssemblies: RootAssemblyScopeSummary[] = taggedRootLines.map((t) => t.summary);
+
+    // Resolve active scope (ALL vs SEPARATE)
+    const isSeparateActive = procurementMode === 'SEPARATE' && taggedRootLines.length > 1;
+    const matchedScopeEntry = isSeparateActive
+      ? taggedRootLines.find((t) => t.scopeId === selectedAssemblyScopeId) || taggedRootLines[0]
+      : null;
+
+    const activeAssemblyScope: RootAssemblyScopeSummary | null = matchedScopeEntry
+      ? matchedScopeEntry.summary
+      : null;
+
+    const scopedSourceLines = matchedScopeEntry ? [matchedScopeEntry.line] : allSourceLines;
+    const activeScopeContext = matchedScopeEntry
+      ? { scopeIds: matchedScopeEntry.scopeIds, primaryScopeId: matchedScopeEntry.scopeId }
+      : null;
+
+    const tree = parseLines(
+      scopedSourceLines,
+      rootLabel,
+      [rootLabel],
+      machineQty,
+      1,
+      matchedScopeEntry ? `root-${matchedScopeEntry.scopeId}` : 'root',
+      isFrozenBomSnapshot,
+      activeScopeContext
+    );
+
+    const allTreeFlat = flattenNodes(tree);
+
+    // Reusable consolidation helper (deduplicates by code/name + revision, sums qty & builds per-sub-assembly breakdown)
+    const consolidateNodes = (nodes: SourcingNode[], keyPrefix: string): SourcingNode[] => {
+      const map = new Map<string, SourcingNode>();
+
+      nodes.forEach((node) => {
+        const groupKey = `${(node.itemCode || node.itemName).trim().toLowerCase()}:::${(node.revision || '').trim().toLowerCase()}`;
+        const nodePathLabel = node.path.join(' › ');
+        const existing = map.get(groupKey);
+
+        if (!existing) {
+          map.set(groupKey, {
+            ...node,
+            key: `${keyPrefix}-${groupKey}`,
+            subAssemblyBreakdown: [
+              {
+                level: node.level,
+                parentName: node.parentName,
+                pathLabel: nodePathLabel,
+                qty: node.effectiveQty,
+                uom: node.uom
+              }
+            ]
+          });
+        } else {
+          const nextQty = Number((existing.effectiveQty + node.effectiveQty).toFixed(4));
+          const breakdown = [...(existing.subAssemblyBreakdown || [])];
+          const sameBranch = breakdown.find(
+            (b) => b.pathLabel === nodePathLabel && b.level === node.level
+          );
+          if (sameBranch) {
+            sameBranch.qty = Number((sameBranch.qty + node.effectiveQty).toFixed(4));
+          } else {
+            breakdown.push({
+              level: node.level,
+              parentName: node.parentName,
+              pathLabel: nodePathLabel,
+              qty: node.effectiveQty,
+              uom: node.uom
+            });
+          }
+          existing.effectiveQty = nextQty;
+          existing.quantity = nextQty;
+          existing.extendedCost = nextQty * existing.unitPrice;
+          existing.subAssemblyBreakdown = breakdown;
+          if (!activeScopeContext) {
+            const totalOrdered = existing.orderedQty || 0;
+            existing.isPartialPo = Boolean(
+              totalOrdered > 0 &&
+                totalOrdered < nextQty &&
+                existing.procurementStatus !== 'COMPLETED'
+            );
+          }
+        }
+      });
+
+      return Array.from(map.values());
+    };
+
+    // Consolidate Leaf Components (for All Flat view & zero double-counting totals)
+    const leafNodes = allTreeFlat.filter((n) => n.isLeaf);
+    const allFlat = consolidateNodes(leafNodes, 'consolidated');
+
+    // Per-classification consolidated lists for procurement tabs (Component / Sub-Assembly / Assembly)
+    const consolidatedComponents = consolidateNodes(
+      allTreeFlat.filter((n) => n.classification === 'COMPONENT'),
+      'comp'
+    );
+    const consolidatedSubAssemblies = consolidateNodes(
+      allTreeFlat.filter((n) => n.classification === 'SUB_ASSEMBLY'),
+      'subasm'
+    );
+    const consolidatedAssemblies = consolidateNodes(
+      allTreeFlat.filter((n) => n.classification === 'ASSEMBLY'),
+      'asm'
+    );
+
+    const classificationCounts = {
+      ALL: allFlat.length,
+      COMPONENT: consolidatedComponents.length,
+      SUB_ASSEMBLY: consolidatedSubAssemblies.length,
+      ASSEMBLY: consolidatedAssemblies.length
+    };
+
+    // Distinct Makes, Categories & per-category counts (Unified Consolidated Leaf Components)
     const allMakesSet = new Set<string>();
     const allCategoriesSet = new Set<string>();
     const categoryCounts: Record<string, number> = {};
@@ -993,7 +1559,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       }
     });
 
-    const totalCost = allFlat.reduce((sum, it) => sum + (it.isLeaf ? it.extendedCost : 0), 0);
+    const totalCost = allFlat.reduce((sum, it) => sum + it.extendedCost, 0);
 
     let pricedCount = 0;
     let unpricedCount = 0;
@@ -1005,6 +1571,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     return {
       tree,
       allFlat,
+      allTreeFlat,
+      consolidatedComponents,
+      consolidatedSubAssemblies,
+      consolidatedAssemblies,
+      classificationCounts,
       designDrawingTree: tree,
       distinctMakes: Array.from(allMakesSet).sort(),
       distinctCategories: Array.from(allCategoriesSet).sort(),
@@ -1012,17 +1583,25 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       totalCost,
       totalItemsCount: allFlat.length,
       pricedCount,
-      unpricedCount
+      unpricedCount,
+      rootAssemblies,
+      activeAssemblyScope
     };
-  }, [activeTargetProject, fgItems, priceAgreements]);
+  }, [
+    activeTargetProject,
+    fgItems,
+    priceAgreements,
+    procurementStatusData,
+    procurementMode,
+    selectedAssemblyScopeId
+  ]);
 
-  // Current active category tab dataset
+  // Current active classification tab dataset
   const currentTabItems = useMemo(() => {
-    if (activeBomCategoryTab === 'ALL') return sourcingBomData.allFlat;
-    const target = activeBomCategoryTab.trim().toLowerCase();
-    return sourcingBomData.allFlat.filter(
-      (it) => String(it.category || '').trim().toLowerCase() === target
-    );
+    if (activeBomCategoryTab === 'COMPONENT') return sourcingBomData.consolidatedComponents;
+    if (activeBomCategoryTab === 'SUB_ASSEMBLY') return sourcingBomData.consolidatedSubAssemblies;
+    if (activeBomCategoryTab === 'ASSEMBLY') return sourcingBomData.consolidatedAssemblies;
+    return sourcingBomData.allFlat;
   }, [activeBomCategoryTab, sourcingBomData]);
 
   const currentTabSubtotal = useMemo(
@@ -1180,12 +1759,14 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         const matches =
           item.itemCode.toLowerCase().includes(q) ||
           item.itemName.toLowerCase().includes(q) ||
+          (item.description && item.description.toLowerCase().includes(q)) ||
           (item.drawingNumber && item.drawingNumber.toLowerCase().includes(q)) ||
           item.make.toLowerCase().includes(q) ||
           item.category.toLowerCase().includes(q) ||
           item.assignedVendorName.toLowerCase().includes(q) ||
           item.classification.toLowerCase().includes(q) ||
-          item.procurementStatusLabel.toLowerCase().includes(q);
+          item.procurementStatusLabel.toLowerCase().includes(q) ||
+          (item.notes && item.notes.toLowerCase().includes(q));
         if (!matches) return false;
       }
       return true;
@@ -1332,10 +1913,32 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     }));
   };
 
-  // Selected items list across both tabs
+  // Selected items list across tree & all classification tabs
   const selectedItemsList = useMemo(() => {
-    return sourcingBomData.allFlat.filter((it) => selectedItemKeys[it.key]);
-  }, [sourcingBomData.allFlat, selectedItemKeys]);
+    const pools = [
+      ...sourcingBomData.allFlat,
+      ...sourcingBomData.consolidatedComponents,
+      ...sourcingBomData.consolidatedSubAssemblies,
+      ...sourcingBomData.consolidatedAssemblies,
+      ...sourcingBomData.allTreeFlat
+    ];
+    const seen = new Set<string>();
+    const combined: SourcingNode[] = [];
+    pools.forEach((it) => {
+      if (selectedItemKeys[it.key] && !seen.has(it.key)) {
+        seen.add(it.key);
+        combined.push(it);
+      }
+    });
+    return combined;
+  }, [
+    sourcingBomData.allFlat,
+    sourcingBomData.consolidatedComponents,
+    sourcingBomData.consolidatedSubAssemblies,
+    sourcingBomData.consolidatedAssemblies,
+    sourcingBomData.allTreeFlat,
+    selectedItemKeys
+  ]);
 
   const selectedCount = selectedItemsList.length;
   const selectedTotalCost = useMemo(() => {
@@ -1459,8 +2062,12 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   // RFQ Action Handlers
   const handleOpenRfqModal = () => {
     if (selectedItemsList.length === 0) return;
+    const scope = sourcingBomData.activeAssemblyScope;
+    const woRef = activeTargetProject?.workOrderNumber || 'Work Order';
     setRfqTitle(
-      `Sourcing RFQ for ${activeTargetProject?.workOrderNumber || 'Work Order'} - ${selectedItemsList.length} Items`
+      scope
+        ? `Sourcing RFQ for ${woRef} [${scope.itemCode}] - ${selectedItemsList.length} Items`
+        : `Sourcing RFQ for ${woRef} - ${selectedItemsList.length} Items`
     );
 
     const d = new Date();
@@ -1472,7 +2079,9 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       if (it.assignedVendorId) suggestedVendorIds.add(it.assignedVendorId);
     });
     setRfqSelectedVendors(Array.from(suggestedVendorIds));
-    setRfqNotes('');
+    setRfqNotes(
+      scope ? `Assembly / Line Item: ${scope.itemCode}${scope.itemName && scope.itemName !== scope.itemCode ? ` — ${scope.itemName}` : ''}` : ''
+    );
     setIsRfqModalOpen(true);
   };
 
@@ -1505,6 +2114,8 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       return parts.join(' ').trim() || (rev ? `[${rev}]` : '');
     };
 
+    const scope = sourcingBomData.activeAssemblyScope;
+
     try {
       await createRfqMutation({
         title: rfqTitle.trim(),
@@ -1519,7 +2130,14 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           qty: it.effectiveQty,
           uom: it.uom,
           make: it.make,
-          category: it.category
+          category: it.category,
+          procurementScope: scope ? 'SEPARATE' : 'ALL',
+          ...(scope
+            ? {
+                sourceAssemblyId: scope.scopeId,
+                sourceAssemblyCode: scope.itemCode
+              }
+            : {})
         })),
         notes: rfqNotes
       }).unwrap();
@@ -1537,14 +2155,22 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
 
   // PO Action Handlers (Multi-Vendor Split Review)
   const proceedOpenPoModal = () => {
-    setPoNotes(`Procurement for ${activeTargetProject?.workOrderNumber}`);
+    const scope = sourcingBomData.activeAssemblyScope;
+    const woRef = activeTargetProject?.workOrderNumber || activeTargetProject?.projectId || '';
+    setPoNotes(
+      scope
+        ? `Procurement for ${woRef} — Assembly: ${scope.itemCode}${scope.itemName && scope.itemName !== scope.itemCode ? ` (${scope.itemName})` : ''}`
+        : `Procurement for ${woRef}`
+    );
     setUnassignedVendorOverrides({});
     setIsPoModalOpen(true);
   };
 
   const handleOpenPoModal = () => {
     if (selectedItemsList.length === 0) return;
-    const alreadyOrdered = selectedItemsList.filter((it) => it.procurementStatus === 'PO_SENT');
+    const alreadyOrdered = selectedItemsList.filter(
+      (it) => it.procurementStatus === 'PO_SENT' && !it.isPartialPo
+    );
     if (alreadyOrdered.length > 0) {
       setDuplicatePoWarningItems(alreadyOrdered);
       return;
@@ -1591,6 +2217,8 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       return;
     }
 
+    const scope = sourcingBomData.activeAssemblyScope;
+
     try {
       for (const grp of poVendorGroups.groups) {
         await createPurchaseOrderMutation({
@@ -1615,7 +2243,14 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
               quantity: it.effectiveQty,
               uom: it.uom,
               unitPrice: it.unitPrice,
-              totalPrice: it.extendedCost
+              totalPrice: it.extendedCost,
+              procurementScope: scope ? 'SEPARATE' : 'ALL',
+              ...(scope
+                ? {
+                    sourceAssemblyId: scope.scopeId,
+                    sourceAssemblyCode: scope.itemCode
+                  }
+                : {})
             };
           }),
           notes: poNotes
@@ -1652,10 +2287,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
             </td>
 
             {/* Tree Indentation & Item Details */}
-            <td className="py-2.5 px-3 min-w-[220px]">
+            <td className="py-2.5 px-3 min-w-[240px]">
               <div
-                className="flex items-center gap-1.5"
-                style={{ paddingLeft: `${node.level > 1 ? (node.level - 1) * 1.5 : 0}rem` }}
+                className={`flex items-center gap-1.5 ${
+                  ['pl-0', 'pl-5', 'pl-10', 'pl-14', 'pl-20', 'pl-24'][Math.min(Math.max(0, node.level - 1), 5)]
+                }`}
               >
                 {hasChildren ? (
                   <button
@@ -1670,30 +2306,44 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                 )}
 
                 <div className="space-y-0.5">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase border shrink-0 ${
+                        node.classification === 'ASSEMBLY'
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : node.classification === 'SUB_ASSEMBLY'
+                          ? 'bg-purple-50 text-purple-700 border-purple-200'
+                          : 'bg-sky-50 text-sky-700 border-sky-200'
+                      }`}
+                    >
+                      L{node.level} •{' '}
+                      {node.classification === 'ASSEMBLY'
+                        ? 'Assembly'
+                        : node.classification === 'SUB_ASSEMBLY'
+                        ? 'Sub-Assembly'
+                        : 'Component'}
+                    </span>
                     <span className="font-bold text-slate-900 text-xs">{node.itemName}</span>
+                    {hasChildren && (
+                      <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                        {node.children!.length} {node.children!.length === 1 ? 'child' : 'children'}
+                      </span>
+                    )}
                     {node.revision && (
                       <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200">
                         {node.revision}
                       </span>
                     )}
-                    <span
-                      className={`px-1.5 py-0.2 rounded-md text-[9px] font-mono font-bold uppercase ${
-                        node.classification === 'ASSEMBLY'
-                          ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                          : node.classification === 'SUB_ASSEMBLY'
-                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                          : 'bg-slate-100 text-slate-700 border border-slate-200'
-                      }`}
-                    >
-                      {node.classification === 'ASSEMBLY'
-                        ? 'L1 ASM'
-                        : node.classification === 'SUB_ASSEMBLY'
-                        ? 'L2 SUB'
-                        : 'COMPONENT'}
-                    </span>
                   </div>
-                  {node.itemCode !== node.itemName && (
+                  {node.description && (
+                    <div
+                      className="text-[11px] text-slate-500 truncate max-w-[280px]"
+                      title={node.description}
+                    >
+                      {node.description}
+                    </div>
+                  )}
+                  {!node.description && node.itemCode !== node.itemName && (
                     <div className="text-[10px] font-mono text-slate-400">{node.itemCode}</div>
                   )}
                 </div>
@@ -1767,37 +2417,61 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
               </span>
             </td>
 
-            {/* Classification */}
-            <td className="py-2.5 px-3 min-w-[90px]">
-              <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200">
-                {node.classification}
-              </span>
-            </td>
-
             {/* Required Qty & UOM */}
             <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 min-w-[90px]">
               {node.effectiveQty}{' '}
               <span className="text-[10px] text-slate-500 font-normal">{node.uom}</span>
             </td>
 
-            {/* Procurement Status */}
-            <td className="py-2.5 px-3 min-w-[150px]">
-              {node.procurementStatus === 'PO_SENT' ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs">
-                  <Receipt size={12} className="text-emerald-600 shrink-0" />
-                  <span>{node.procurementStatusLabel}</span>
-                </span>
-              ) : node.procurementStatus === 'RFQ_RAISED' ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-extrabold bg-sky-50 text-sky-800 border border-sky-300 shadow-2xs">
-                  <Send size={12} className="text-sky-600 shrink-0" />
-                  <span>{node.procurementStatusLabel}</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
-                  <Clock size={10} className="text-slate-400 shrink-0" />
-                  <span>Pending Sourcing</span>
-                </span>
-              )}
+            {/* Procurement Status (Auto + Manual Dropdown) */}
+            <td className="py-2.5 px-3 min-w-[170px]" onClick={(e) => e.stopPropagation()}>
+              <div className="space-y-1">
+                <SmartSelect
+                  value={node.procurementStatus}
+                  disabled={isUpdatingPlanningItem}
+                  onChange={(e) =>
+                    handleChangeProcurementStatus(
+                      node,
+                      e.target.value as 'AUTO' | 'PENDING' | 'RFQ_RAISED' | 'PO_SENT' | 'COMPLETED',
+                      activePlanningProject?.workOrderNumber || activePlanningProject?.projectId
+                    )
+                  }
+                  className={`text-[11px] font-bold py-1 px-2 rounded-xl border ${
+                    node.procurementStatus === 'COMPLETED'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : node.procurementStatus === 'PO_SENT'
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                      : node.procurementStatus === 'RFQ_RAISED'
+                      ? 'bg-sky-50 text-sky-800 border-sky-300'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <option value="PENDING">Pending Sourcing</option>
+                  <option value="RFQ_RAISED">RFQ Raised</option>
+                  <option value="PO_SENT">PO Raised</option>
+                  <option value="COMPLETED">Completed</option>
+                  {node.isManualStatus && <option value="AUTO">Reset to Auto (Transaction)</option>}
+                </SmartSelect>
+                <div className="flex items-center gap-1 text-[10px] font-mono text-slate-500 pl-0.5">
+                  {node.isManualStatus ? (
+                    <span className="text-amber-700 font-semibold">Manual</span>
+                  ) : node.procurementDocNumber ? (
+                    <span className="truncate max-w-[155px]" title={node.procurementDocNumber}>
+                      Auto: {node.procurementDocNumber}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">Auto</span>
+                  )}
+                  {node.isPartialPo && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold shrink-0"
+                      title={`Ordered ${node.orderedQty} of ${node.effectiveQty} ${node.uom}`}
+                    >
+                      Partial {node.orderedQty}/{node.effectiveQty}
+                    </span>
+                  )}
+                </div>
+              </div>
             </td>
 
             {/* Assigned Vendor */}
@@ -1826,9 +2500,69 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
               )}
             </td>
 
-            {/* Extended Cost */}
-            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 min-w-[110px]">
-              ₹{node.extendedCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            {/* Notes (Inline Editable) */}
+            <td className="py-2.5 px-3 min-w-[180px]" onClick={(e) => e.stopPropagation()}>
+              {editingBomNoteKey === `tree-${node.key}` ? (
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={editingBomNoteValue}
+                    onChange={(e) => setEditingBomNoteValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveBomNote(
+                          node,
+                          activePlanningProject?.workOrderNumber || activePlanningProject?.projectId
+                        );
+                      } else if (e.key === 'Escape') {
+                        setEditingBomNoteKey(null);
+                      }
+                    }}
+                    placeholder="Add note..."
+                    className="w-full px-2 py-1 text-[11px] bg-white border border-orange-400 rounded-lg focus:outline-none text-slate-900 font-medium"
+                  />
+                  <button
+                    type="button"
+                    disabled={isUpdatingPlanningItem}
+                    onClick={() =>
+                      handleSaveBomNote(
+                        node,
+                        activePlanningProject?.workOrderNumber || activePlanningProject?.projectId
+                      )
+                    }
+                    className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                    title="Save Note"
+                  >
+                    <Check size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingBomNoteKey(null)}
+                    className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                    title="Cancel"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleStartBomNoteEdit(`tree-${node.key}`, node.notes)}
+                  className="group w-full text-left px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer flex items-center justify-between gap-1.5"
+                  title={node.notes || 'Click to add note'}
+                >
+                  <span
+                    className={`text-[11px] truncate max-w-[155px] ${
+                      node.notes ? 'text-slate-700 font-medium' : 'text-slate-400 italic'
+                    }`}
+                  >
+                    {node.notes || '+ Add note'}
+                  </span>
+                  <Edit2 size={11} className="text-slate-300 group-hover:text-orange-500 shrink-0" />
+                </button>
+              )}
             </td>
 
             {/* Action: Global Price List Modal Icon Button */}
@@ -2065,7 +2799,174 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                   ) : (
                     /* BOM LIVE: UNIFIED DESIGN & DRAWING COMPONENT CATEGORIES (ZERO RM-BO) */
                     <div className="space-y-4">
-                      {/* BUTTON-TYPE CATEGORY TABS MATCHING DESIGN TAB */}
+                      {/* PROCUREMENT MODE & PER-ASSEMBLY / LINE-ITEM SCOPE BAR (Multi-Assembly Work Orders) */}
+                      {sourcingBomData.rootAssemblies.length > 1 && (
+                        <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                                Procurement Mode
+                              </span>
+                              <div className="inline-flex items-center gap-1 p-1 bg-white rounded-xl border border-slate-200 shadow-2xs">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProcurementMode('ALL');
+                                    setSelectedItemKeys({});
+                                    setBomColumnFilters({});
+                                  }}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    procurementMode === 'ALL'
+                                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  All at Once ({sourcingBomData.rootAssemblies.length} Lines)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setProcurementMode('SEPARATE');
+                                    if (
+                                      !selectedAssemblyScopeId ||
+                                      !sourcingBomData.rootAssemblies.some(
+                                        (a) => a.scopeId === selectedAssemblyScopeId
+                                      )
+                                    ) {
+                                      setSelectedAssemblyScopeId(
+                                        sourcingBomData.rootAssemblies[0]?.scopeId || ''
+                                      );
+                                    }
+                                    setSelectedItemKeys({});
+                                    setBomColumnFilters({});
+                                  }}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    procurementMode === 'SEPARATE'
+                                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  Separate by Assembly / Line
+                                </button>
+                              </div>
+                            </div>
+
+                            {procurementMode === 'SEPARATE' && sourcingBomData.activeAssemblyScope && (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-orange-50 text-orange-800 border border-orange-200 text-[11px] font-bold">
+                                <span>Active Scope:</span>
+                                <span className="font-mono font-extrabold">
+                                  {sourcingBomData.activeAssemblyScope.itemCode}
+                                </span>
+                                {sourcingBomData.activeAssemblyScope.itemName &&
+                                  sourcingBomData.activeAssemblyScope.itemName !==
+                                    sourcingBomData.activeAssemblyScope.itemCode && (
+                                    <span className="truncate max-w-[200px] font-medium text-orange-700">
+                                      — {sourcingBomData.activeAssemblyScope.itemName}
+                                    </span>
+                                  )}
+                              </span>
+                            )}
+                          </div>
+
+                          {procurementMode === 'SEPARATE' && (
+                            <div className="pt-2 border-t border-slate-200/80">
+                              {sourcingBomData.rootAssemblies.length > 8 ? (
+                                <div className="max-w-md">
+                                  <SearchableSelect
+                                    label="Assembly / Line Item"
+                                    placeholder="Search assembly or line item..."
+                                    value={sourcingBomData.activeAssemblyScope?.scopeId || ''}
+                                    options={sourcingBomData.rootAssemblies.map((asm) => ({
+                                      value: asm.scopeId,
+                                      label: `${asm.itemCode}${asm.itemName && asm.itemName !== asm.itemCode ? ` — ${asm.itemName}` : ''} (×${asm.quantity} ${asm.uom}) [${asm.orderedOrCompletedCount}/${asm.totalLeafCount} PO]`
+                                    }))}
+                                    onChange={(val) => {
+                                      setSelectedAssemblyScopeId(val);
+                                      setSelectedItemKeys({});
+                                      setBomColumnFilters({});
+                                    }}
+                                  />
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {sourcingBomData.rootAssemblies.map((asm) => {
+                                    const isActiveScope =
+                                      sourcingBomData.activeAssemblyScope?.scopeId === asm.scopeId;
+                                    const allDone =
+                                      asm.totalLeafCount > 0 &&
+                                      asm.completedCount >= asm.totalLeafCount;
+                                    const allPo =
+                                      asm.totalLeafCount > 0 &&
+                                      asm.orderedOrCompletedCount >= asm.totalLeafCount;
+
+                                    return (
+                                      <button
+                                        key={asm.scopeId}
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedAssemblyScopeId(asm.scopeId);
+                                          setSelectedItemKeys({});
+                                          setBomColumnFilters({});
+                                        }}
+                                        className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                                          isActiveScope
+                                            ? 'bg-white text-orange-700 border-orange-400 shadow-xs ring-1 ring-orange-200'
+                                            : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-white hover:border-slate-300'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono font-extrabold uppercase border ${
+                                            asm.classification === 'ASSEMBLY'
+                                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                              : asm.classification === 'SUB_ASSEMBLY'
+                                              ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                              : 'bg-sky-50 text-sky-700 border-sky-200'
+                                          }`}
+                                        >
+                                          {asm.classification === 'ASSEMBLY'
+                                            ? 'ASM'
+                                            : asm.classification === 'SUB_ASSEMBLY'
+                                            ? 'SUB'
+                                            : 'COMP'}
+                                        </span>
+                                        <span className="font-mono font-extrabold text-slate-900">
+                                          {asm.itemCode}
+                                        </span>
+                                        {asm.itemName && asm.itemName !== asm.itemCode && (
+                                          <span className="text-[11px] font-medium text-slate-500 truncate max-w-[140px]">
+                                            {asm.itemName}
+                                          </span>
+                                        )}
+                                        <span className="text-[10px] font-mono text-slate-500">
+                                          ×{asm.quantity}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                                            allDone
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              : allPo
+                                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                              : asm.orderedOrCompletedCount > 0
+                                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                                          }`}
+                                          title={`${asm.orderedOrCompletedCount} of ${asm.totalLeafCount} items have PO/GRN`}
+                                        >
+                                          {allDone
+                                            ? `${asm.completedCount}/${asm.totalLeafCount} Done`
+                                            : `${asm.orderedOrCompletedCount}/${asm.totalLeafCount} PO`}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* BUTTON-TYPE CLASSIFICATION TABS (ALL / COMPONENT / SUB-ASSEMBLY / ASSEMBLY) */}
                       <div className="flex items-center gap-1.5 p-1.5 bg-slate-100 rounded-2xl border border-slate-200 flex-wrap w-fit">
                         <button
                           type="button"
@@ -2081,7 +2982,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                           }`}
                         >
                           <Layers size={14} />
-                          <span>All Components</span>
+                          <span>All</span>
                           <span
                             className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                               activeBomCategoryTab === 'ALL'
@@ -2089,19 +2990,19 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                 : 'bg-white text-slate-700 border border-slate-200'
                             }`}
                           >
-                            {sourcingBomData.allFlat.length}
+                            {sourcingBomData.classificationCounts.ALL}
                           </span>
                         </button>
 
-                        {DESIGN_BOM_CATEGORIES.map((cat) => {
-                          const isActive = activeBomCategoryTab === cat;
-                          const count = sourcingBomData.categoryCounts[cat.toLowerCase()] || 0;
+                        {BOM_CLASSIFICATION_TABS.map((tab) => {
+                          const isActive = activeBomCategoryTab === tab.key;
+                          const count = sourcingBomData.classificationCounts[tab.key] || 0;
                           return (
                             <button
-                              key={cat}
+                              key={tab.key}
                               type="button"
                               onClick={() => {
-                                setActiveBomCategoryTab(cat);
+                                setActiveBomCategoryTab(tab.key);
                                 setBomColumnFilters({});
                                 setBomSortConfig(null);
                               }}
@@ -2111,7 +3012,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                               }`}
                             >
-                              <span>{cat}</span>
+                              <span>{tab.label}</span>
                               <span
                                 className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                                   isActive
@@ -2136,8 +3037,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                               type="text"
                               placeholder={
                                 activeBomCategoryTab === 'ALL'
-                                  ? 'Search components by name, category, make...'
-                                  : `Search in ${activeBomCategoryTab}...`
+                                  ? 'Search all items by name, category, make...'
+                                  : `Search in ${
+                                      BOM_CLASSIFICATION_TABS.find((t) => t.key === activeBomCategoryTab)?.label ||
+                                      activeBomCategoryTab
+                                    }...`
                               }
                               value={bomSearchTerm}
                               onChange={(e) => setBomSearchTerm(e.target.value)}
@@ -2349,25 +3253,9 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                     }}
                                   />
                                 </th>
-                                <th className="py-2.5 px-3 min-w-[120px]">
-                                  <ExcelColumnFilter
-                                    title="Classification"
-                                    columnKey="classification"
-                                    distinctValues={distinctBomClassifications}
-                                    selectedValues={bomColumnFilters.classification}
-                                    onFilterChange={(selected) =>
-                                      setBomColumnFilters((prev) => ({ ...prev, classification: selected }))
-                                    }
-                                    currentSortField={bomSortConfig?.key}
-                                    currentSortDirection={bomSortConfig?.direction}
-                                    onSortChange={(k, d) => {
-                                      setBomSortConfig({ key: k, direction: d });
-                                      if (activeBomCategoryTab === 'ALL' && designDrawingViewMode === 'tree') {
-                                        setDesignDrawingViewMode('flat');
-                                      }
-                                    }}
-                                  />
-                                </th>
+                                {!(activeBomCategoryTab === 'ALL' && designDrawingViewMode === 'tree') && (
+                                  <th className="py-2.5 px-3 min-w-[220px]">Sub-Assembly Breakdown</th>
+                                )}
                                 <th className="py-2.5 px-3 min-w-[110px]">
                                   <ExcelColumnFilter
                                     title="Required Qty"
@@ -2444,25 +3332,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                     }}
                                   />
                                 </th>
-                                <th className="py-2.5 px-3 min-w-[120px]">
-                                  <ExcelColumnFilter
-                                    title="Extended Total"
-                                    columnKey="extendedCost"
-                                    distinctValues={distinctBomTotals}
-                                    selectedValues={bomColumnFilters.extendedCost}
-                                    onFilterChange={(selected) =>
-                                      setBomColumnFilters((prev) => ({ ...prev, extendedCost: selected }))
-                                    }
-                                    currentSortField={bomSortConfig?.key}
-                                    currentSortDirection={bomSortConfig?.direction}
-                                    onSortChange={(k, d) => {
-                                      setBomSortConfig({ key: k, direction: d });
-                                      if (activeBomCategoryTab === 'ALL' && designDrawingViewMode === 'tree') {
-                                        setDesignDrawingViewMode('flat');
-                                      }
-                                    }}
-                                  />
-                                </th>
+                                <th className="py-2.5 px-3 min-w-[180px]">Notes</th>
                                 <th className="py-2.5 px-3 text-center min-w-[100px]">Price &amp; Vendor</th>
                               </tr>
                             </thead>
@@ -2470,7 +3340,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                               {activeBomCategoryTab === 'ALL' && designDrawingViewMode === 'tree' ? (
                                 filteredDesignDrawingTree.length === 0 ? (
                                   <tr>
-                                    <td colSpan={11} className="py-12 text-center text-slate-400">
+                                    <td colSpan={10} className="py-12 text-center text-slate-400">
                                       No design drawings match your active filters.
                                     </td>
                                   </tr>
@@ -2510,7 +3380,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                       </td>
 
                                       {/* Item Description, Revision & Code */}
-                                      <td className="py-2.5 px-3 min-w-[190px]">
+                                      <td className="py-2.5 px-3 min-w-[210px]">
                                         <div className="flex items-center gap-1.5 flex-wrap">
                                           <span className="font-bold text-slate-900 text-xs">{item.itemName}</span>
                                           {item.revision && (
@@ -2519,15 +3389,18 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                             </span>
                                           )}
                                         </div>
-                                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono mt-0.5">
-                                          {item.itemCode && item.itemCode !== item.itemName && (
-                                            <span>{item.itemCode}</span>
-                                          )}
-                                          {item.parentName &&
-                                            item.parentName !== p.workOrderNumber && (
-                                              <span className="text-slate-500">• In: {item.parentName}</span>
-                                            )}
-                                        </div>
+                                        {item.description ? (
+                                          <div
+                                            className="text-[11px] text-slate-500 mt-0.5 truncate max-w-[260px]"
+                                            title={item.description}
+                                          >
+                                            {item.description}
+                                          </div>
+                                        ) : item.itemCode && item.itemCode !== item.itemName ? (
+                                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                            {item.itemCode}
+                                          </div>
+                                        ) : null}
                                       </td>
 
                                       {/* Make / Brand (Inline Editable) */}
@@ -2597,23 +3470,36 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                         </span>
                                       </td>
 
-                                      {/* Classification */}
-                                      <td className="py-2.5 px-3 min-w-[90px]">
-                                        <span
-                                          className={`px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase border ${
-                                            item.classification === 'ASSEMBLY'
-                                              ? 'bg-orange-50 text-orange-700 border-orange-200'
-                                              : item.classification === 'SUB_ASSEMBLY'
-                                              ? 'bg-purple-50 text-purple-700 border-purple-200'
-                                              : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                          }`}
-                                        >
-                                          {item.classification === 'ASSEMBLY'
-                                            ? 'Assembly'
-                                            : item.classification === 'SUB_ASSEMBLY'
-                                            ? 'Sub-Assembly'
-                                            : 'Component'}
-                                        </span>
+                                      {/* Sub-Assembly Breakdown (Consolidated Qty per Sub-Assembly) */}
+                                      <td className="py-2.5 px-3 min-w-[220px]">
+                                        <div className="flex flex-col gap-1">
+                                          {(item.subAssemblyBreakdown && item.subAssemblyBreakdown.length > 0
+                                            ? item.subAssemblyBreakdown
+                                            : [
+                                                {
+                                                  level: item.level,
+                                                  parentName: item.parentName || p.workOrderNumber,
+                                                  pathLabel: item.parentName || p.workOrderNumber,
+                                                  qty: item.effectiveQty,
+                                                  uom: item.uom
+                                                }
+                                              ]
+                                          ).map((entry, bIdx) => (
+                                            <div
+                                              key={`${entry.pathLabel}-${bIdx}`}
+                                              title={entry.pathLabel}
+                                              className="inline-flex items-center justify-between gap-2 px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 text-slate-700 border border-slate-200 max-w-[250px]"
+                                            >
+                                              <span className="truncate">
+                                                <span className="font-extrabold text-purple-700">L{entry.level}</span>{' '}
+                                                {entry.parentName}
+                                              </span>
+                                              <span className="font-extrabold text-slate-900 shrink-0">
+                                                {Number(entry.qty.toFixed(3))} {entry.uom}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
                                       </td>
 
                                       {/* Required Qty & UOM */}
@@ -2622,24 +3508,65 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                         <span className="text-[10px] text-slate-500 font-normal">{item.uom}</span>
                                       </td>
 
-                                      {/* Procurement Status */}
-                                      <td className="py-2.5 px-3 min-w-[150px]">
-                                        {item.procurementStatus === 'PO_SENT' ? (
-                                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs">
-                                            <Receipt size={12} className="text-emerald-600 shrink-0" />
-                                            <span>{item.procurementStatusLabel}</span>
-                                          </span>
-                                        ) : item.procurementStatus === 'RFQ_RAISED' ? (
-                                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-extrabold bg-sky-50 text-sky-800 border border-sky-300 shadow-2xs">
-                                            <Send size={12} className="text-sky-600 shrink-0" />
-                                            <span>{item.procurementStatusLabel}</span>
-                                          </span>
-                                        ) : (
-                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
-                                            <Clock size={10} className="text-slate-400 shrink-0" />
-                                            <span>Pending Sourcing</span>
-                                          </span>
-                                        )}
+                                      {/* Procurement Status (Auto + Manual Dropdown) */}
+                                      <td className="py-2.5 px-3 min-w-[170px]" onClick={(e) => e.stopPropagation()}>
+                                        <div className="space-y-1">
+                                          <SmartSelect
+                                            value={item.procurementStatus}
+                                            disabled={isUpdatingPlanningItem}
+                                            onChange={(e) =>
+                                              handleChangeProcurementStatus(
+                                                item,
+                                                e.target.value as
+                                                  | 'AUTO'
+                                                  | 'PENDING'
+                                                  | 'RFQ_RAISED'
+                                                  | 'PO_SENT'
+                                                  | 'COMPLETED',
+                                                p?.workOrderNumber || p?.projectId
+                                              )
+                                            }
+                                            className={`text-[11px] font-bold py-1 px-2 rounded-xl border ${
+                                              item.procurementStatus === 'COMPLETED'
+                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                                : item.procurementStatus === 'PO_SENT'
+                                                ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                                                : item.procurementStatus === 'RFQ_RAISED'
+                                                ? 'bg-sky-50 text-sky-800 border-sky-300'
+                                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                                            }`}
+                                          >
+                                            <option value="PENDING">Pending Sourcing</option>
+                                            <option value="RFQ_RAISED">RFQ Raised</option>
+                                            <option value="PO_SENT">PO Raised</option>
+                                            <option value="COMPLETED">Completed</option>
+                                            {item.isManualStatus && (
+                                              <option value="AUTO">Reset to Auto (Transaction)</option>
+                                            )}
+                                          </SmartSelect>
+                                          <div className="flex items-center gap-1 text-[10px] font-mono text-slate-500 pl-0.5">
+                                            {item.isManualStatus ? (
+                                              <span className="text-amber-700 font-semibold">Manual</span>
+                                            ) : item.procurementDocNumber ? (
+                                              <span
+                                                className="truncate max-w-[155px]"
+                                                title={item.procurementDocNumber}
+                                              >
+                                                Auto: {item.procurementDocNumber}
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-400">Auto</span>
+                                            )}
+                                            {item.isPartialPo && (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold shrink-0"
+                                                title={`Ordered ${item.orderedQty} of ${item.effectiveQty} ${item.uom}`}
+                                              >
+                                                Partial {item.orderedQty}/{item.effectiveQty}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
                                       </td>
 
                                       {/* Assigned Vendor */}
@@ -2670,9 +3597,66 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                                         )}
                                       </td>
 
-                                      {/* Extended Total */}
-                                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 min-w-[110px]">
-                                        ₹{item.extendedCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                      {/* Notes (Inline Editable) */}
+                                      <td className="py-2.5 px-3 min-w-[180px]" onClick={(e) => e.stopPropagation()}>
+                                        {editingBomNoteKey === `flat-${item.key}` ? (
+                                          <div className="flex items-center gap-1">
+                                            <input
+                                              type="text"
+                                              autoFocus
+                                              value={editingBomNoteValue}
+                                              onChange={(e) => setEditingBomNoteValue(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                  e.preventDefault();
+                                                  handleSaveBomNote(item, p?.workOrderNumber || p?.projectId);
+                                                } else if (e.key === 'Escape') {
+                                                  setEditingBomNoteKey(null);
+                                                }
+                                              }}
+                                              placeholder="Add note..."
+                                              className="w-full px-2 py-1 text-[11px] bg-white border border-orange-400 rounded-lg focus:outline-none text-slate-900 font-medium"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={isUpdatingPlanningItem}
+                                              onClick={() =>
+                                                handleSaveBomNote(item, p?.workOrderNumber || p?.projectId)
+                                              }
+                                              className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                                              title="Save Note"
+                                            >
+                                              <Check size={12} />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingBomNoteKey(null)}
+                                              className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                                              title="Cancel"
+                                            >
+                                              <X size={12} />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartBomNoteEdit(`flat-${item.key}`, item.notes)}
+                                            className="group w-full text-left px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer flex items-center justify-between gap-1.5"
+                                            title={item.notes || 'Click to add note'}
+                                          >
+                                            <span
+                                              className={`text-[11px] truncate max-w-[155px] ${
+                                                item.notes ? 'text-slate-700 font-medium' : 'text-slate-400 italic'
+                                              }`}
+                                            >
+                                              {item.notes || '+ Add note'}
+                                            </span>
+                                            <Edit2
+                                              size={11}
+                                              className="text-slate-300 group-hover:text-orange-500 shrink-0"
+                                            />
+                                          </button>
+                                        )}
                                       </td>
 
                                       {/* Action: Global Price List Modal Icon Button */}
@@ -2706,6 +3690,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   return (
     <div className="space-y-4">
       <WorkOrderRevisionAlertBanner moduleKey="purchase" projects={purchaseProjects} />
+      <BomRevisionAlertBanner moduleKey="purchase" />
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 px-4 py-3 bg-slate-900 text-white text-xs font-semibold rounded-2xl shadow-2xl flex items-center gap-2 border border-slate-700 animate-in fade-in slide-in-from-bottom-3 duration-200">
@@ -3610,12 +4595,41 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                   </span>
                 )}
               </button>
+
+              <button
+                type="button"
+                onClick={() => setPreviewTab('bom-changes')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  previewTab === 'bom-changes'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <Layers size={14} />
+                <span>BOM Changes</span>
+                {(activePreviewProject.bom?.summary?.bomRevisions?.length || 0) > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
+                      previewTab === 'bom-changes' ? 'bg-white text-orange-600' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {activePreviewProject.bom?.summary?.bomRevisions?.length}
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* Scrollable Dossier Body */}
             <div className="flex-1 overflow-y-auto p-6 lg:p-8 space-y-6">
               {previewTab === 'tech-spec' && (
                 <WorkOrderTechSpecTab project={activePreviewProject} moduleKey="purchase" />
+              )}
+              {previewTab === 'bom-changes' && (
+                <WorkOrderBomChangesTab
+                  projectId={activePreviewProject.projectId}
+                  moduleKey="purchase"
+                  bom={activePreviewProject.bom}
+                />
               )}
               {/* TAB 1: SUB-STAGES PROGRESS */}
               {previewTab === 'substages' && (

@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   FolderGit2,
   Search,
@@ -50,19 +51,25 @@ import {
   useAttachDrawingToProjectMutation,
   useRemoveAttachedDrawingMutation,
   useApproveBomMutation,
-  useRejectBomMutation
+  useRejectBomMutation,
+  useRequestFrozenBomChangeMutation,
+  useApproveFrozenBomChangeMutation,
+  useRejectFrozenBomChangeMutation
 } from '../api/designApi';
 import ExcelColumnFilter, { DistinctValueItem } from '../../../components/ui/ExcelColumnFilter';
 import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderRevisionAlertBanner, {
   WorkOrderRevisionBadge
 } from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from '../../../components/ui/BomRevisionAlertBanner';
 import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from '../../../components/ui/WorkOrderBomChangesTab';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
 import ConfirmModal from '../../../components/ui/ConfirmModal';
 import SmartSelect from '../../../components/ui/SmartSelect';
 
 export default function DesignProjectsTab() {
+  const router = useRouter();
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -74,8 +81,8 @@ export default function DesignProjectsTab() {
   const [selectedProjectForDrawing, setSelectedProjectForDrawing] = useState<any | null>(null);
   const [previewProject, setPreviewProject] = useState<any | null>(null);
   const [returnToPreviewProject, setReturnToPreviewProject] = useState<any | null>(null);
-  const [previewTab, setPreviewTab] = useState<'substages' | 'bom-boq' | 'machines' | 'tech-spec'>('substages');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [previewTab, setPreviewTab] = useState<'substages' | 'bom-boq' | 'bom-changes' | 'machines' | 'tech-spec'>('substages');
+  const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const getBarWidthClass = (pct: number): string => {
     if (pct >= 98) return 'w-full';
@@ -219,6 +226,77 @@ export default function DesignProjectsTab() {
   const [removeDrawing, { isLoading: isRemovingDrawing }] = useRemoveAttachedDrawingMutation();
   const [approveBom, { isLoading: isApprovingBom }] = useApproveBomMutation();
   const [rejectBom, { isLoading: isRejectingBom }] = useRejectBomMutation();
+  const [requestFrozenBomChange, { isLoading: isRequestingBomChange }] = useRequestFrozenBomChangeMutation();
+  const [approveFrozenBomChange, { isLoading: isApprovingBomChange }] = useApproveFrozenBomChangeMutation();
+  const [rejectFrozenBomChange, { isLoading: isRejectingBomChange }] = useRejectFrozenBomChangeMutation();
+
+  // Frozen BOM Change Request states (Add / Remove with mandatory Note)
+  const [frozenAddNote, setFrozenAddNote] = useState('');
+  const [frozenRemoveTarget, setFrozenRemoveTarget] = useState<{ drawingId?: string; itemCode: string } | null>(null);
+  const [frozenRemoveNote, setFrozenRemoveNote] = useState('');
+
+  const handleRequestFrozenAdd = async () => {
+    if (!activeDrawingProject || !selectedDrawingCode) return;
+    if (!frozenAddNote.trim()) {
+      showToast('Please enter a change note before requesting an addition to a frozen BOM.', 'error');
+      return;
+    }
+    try {
+      const res: any = await requestFrozenBomChange({
+        projectId: activeDrawingProject.projectId,
+        action: 'ADD',
+        itemCode: selectedDrawingCode,
+        quantity: machineQty,
+        note: frozenAddNote.trim()
+      }).unwrap();
+      showToast(res?.message || 'Addition request submitted for Design approval.', 'success');
+      setSelectedDrawingCode('');
+      setMachineQty(1);
+      setFrozenAddNote('');
+    } catch (err: any) {
+      showToast(err?.data?.message || 'Could not submit addition request.', 'error');
+    }
+  };
+
+  const handleRequestFrozenRemove = async () => {
+    if (!activeDrawingProject || !frozenRemoveTarget) return;
+    if (!frozenRemoveNote.trim()) {
+      showToast('Please enter a removal note before submitting.', 'error');
+      return;
+    }
+    try {
+      const res: any = await requestFrozenBomChange({
+        projectId: activeDrawingProject.projectId,
+        action: 'REMOVE',
+        drawingId: frozenRemoveTarget.drawingId,
+        itemCode: frozenRemoveTarget.itemCode,
+        note: frozenRemoveNote.trim()
+      }).unwrap();
+      showToast(res?.message || 'Removal request submitted for Design approval.', 'success');
+      setFrozenRemoveTarget(null);
+      setFrozenRemoveNote('');
+    } catch (err: any) {
+      showToast(err?.data?.message || 'Could not submit removal request.', 'error');
+    }
+  };
+
+  const handleApproveFrozenChange = async (projectId: string, requestId: string) => {
+    try {
+      const res: any = await approveFrozenBomChange({ projectId, requestId }).unwrap();
+      showToast(res?.message || 'BOM change approved and all modules alerted.', 'success');
+    } catch (err: any) {
+      showToast(err?.data?.message || 'Could not approve BOM change request.', 'error');
+    }
+  };
+
+  const handleRejectFrozenChange = async (projectId: string, requestId: string) => {
+    try {
+      const res: any = await rejectFrozenBomChange({ projectId, requestId }).unwrap();
+      showToast(res?.message || 'BOM change request rejected.', 'success');
+    } catch (err: any) {
+      showToast(err?.data?.message || 'Could not reject BOM change request.', 'error');
+    }
+  };
 
   const rawProjects = useMemo(() => projectsData?.projects || [], [projectsData]);
   const subStageMasters = useMemo(() => subStageMastersData?.subStages || [], [subStageMastersData]);
@@ -338,7 +416,9 @@ export default function DesignProjectsTab() {
             (attachedDrawings.length > 0 || rawBom.attachedAssemblyCode || (rawBom.items && rawBom.items.length > 0))
         );
         const approvalStatus = rawBom?.approvalStatus || (rawBom?.isFrozen ? 'LOCKED_FREEZE' : hasBom ? 'DRAFT' : 'NO_DRAWING');
-        const isBomLocked = Boolean(rawBom?.isFrozen || approvalStatus === 'LOCKED_FREEZE');
+        const isBomLocked = Boolean(
+          rawBom?.isFrozen || approvalStatus === 'LOCKED_FREEZE' || approvalStatus === 'APPROVED'
+        );
 
         let drawingBadgeStyle = 'bg-slate-100 text-slate-600 border-slate-200';
         let drawingStatusLabel = 'No Drawing';
@@ -589,9 +669,9 @@ export default function DesignProjectsTab() {
     setSortConfig(null);
   };
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4500);
+  const showToast = (msg: string, type: 'success' | 'error' = 'success') => {
+    setToastMessage({ text: msg, type });
+    setTimeout(() => setToastMessage(null), 5000);
   };
 
   // Open Drawing Modal
@@ -817,12 +897,29 @@ export default function DesignProjectsTab() {
   return (
     <div className="space-y-4">
       <WorkOrderRevisionAlertBanner moduleKey="design" projects={designProjects} />
-      {/* Toast Notification */}
+      <BomRevisionAlertBanner moduleKey="design" />
+      {/* Top Floating Toast Notification (Always visible on top of modals) */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3 duration-200">
-          <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
-          <button onClick={() => setToastMessage(null)} className="ml-2 text-slate-400 hover:text-white">
+        <div
+          className={`fixed top-5 left-1/2 -translate-x-1/2 z-[100] max-w-xl w-[calc(100%-2rem)] text-white text-xs sm:text-sm font-semibold px-4 py-3 rounded-2xl shadow-2xl flex items-center justify-between gap-3 border animate-in fade-in slide-in-from-top-3 duration-200 ${
+            toastMessage.type === 'error'
+              ? 'bg-red-600 border-red-500'
+              : 'bg-emerald-600 border-emerald-500'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {toastMessage.type === 'error' ? (
+              <AlertTriangle size={16} className="text-white shrink-0" />
+            ) : (
+              <CheckCircle2 size={16} className="text-white shrink-0" />
+            )}
+            <span className="leading-snug">{toastMessage.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
+          >
             <X size={14} />
           </button>
         </div>
@@ -1197,64 +1294,81 @@ export default function DesignProjectsTab() {
 
             {/* Modal Scrollable Body (with pb-44 bottom clearance so dropdowns are never hidden) */}
             <div className="p-6 lg:p-8 space-y-6 overflow-y-auto flex-1 pb-44">
-              {/* TOP SECTION: ATTACH DESIGN DRAWING FROM MASTER (KEYWORD SEARCHABLE SELECTOR WITH CATEGORY TABS) */}
-              {!activeDrawingProject.isBomLocked && (
-                <div className="bg-slate-50/80 rounded-2xl border border-slate-200 p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                      <Plus size={15} className="text-orange-600" />
-                      <span>Add Design Drawing from Master to Work Order</span>
-                    </h4>
-
-                    {/* Button-Type Segmented Tabs with Category Counts (Zero Underline Tabs - AGENTS.md mandate) */}
-                    <div className="inline-flex p-1 bg-slate-200/70 rounded-xl border border-slate-300/60 shrink-0">
-                      {(['ALL', 'ASSEMBLY', 'SUB_ASSEMBLY', 'COMPONENT'] as const).map((tier) => (
-                        <button
-                          key={tier}
-                          type="button"
-                          onClick={() => {
-                            setDrawingTierTab(tier);
-                            setSelectedDrawingCode('');
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                            drawingTierTab === tier
-                              ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
-                          }`}
-                        >
-                          {tier === 'ALL'
-                            ? `All (${drawingCounts.all})`
-                            : tier === 'ASSEMBLY'
-                            ? `Assemblies (${drawingCounts.asm})`
-                            : tier === 'SUB_ASSEMBLY'
-                            ? `Sub-Assemblies (${drawingCounts.sub})`
-                            : `Components (${drawingCounts.cmp})`}
-                        </button>
-                      ))}
+              {/* Frozen BOM Governance Notice when Approved/Locked */}
+              {activeDrawingProject.isBomLocked && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-3">
+                  <Lock size={16} className="text-amber-700 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-900 space-y-0.5">
+                    <div className="font-extrabold">Approved &amp; Frozen BOM Snapshot</div>
+                    <div className="text-[11px] text-amber-800">
+                      Master edits will not affect this frozen Work Order. To remove an outdated assembly or attach a latest/additional item, submit a change request with a mandatory note for Design Approver sign-off.
                     </div>
                   </div>
+                </div>
+              )}
 
-                  {/* Searchable Select (Full-width, Keyword Searchable) */}
-                  <div className="space-y-4">
-                    <div className="relative z-30">
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Select Master Design Drawing
-                      </label>
-                      <SearchableSelect
-                        label="Master Drawing"
-                        value={selectedDrawingCode}
-                        onChange={(val) => setSelectedDrawingCode(val)}
-                        options={drawingSelectOptions}
-                        allOptionLabel="-- Select Master Drawing --"
-                        placeholder="Type drawing name, code, model (e.g. COIL, RRO, Flyer)..."
-                        icon={FileCode2}
-                        className="w-full"
-                      />
-                    </div>
+              {/* TOP SECTION: ATTACH DESIGN DRAWING FROM MASTER (DIRECT WHEN DRAFT, CHANGE REQUEST WHEN FROZEN) */}
+              <div className="bg-slate-50/80 rounded-2xl border border-slate-200 p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <Plus size={15} className="text-orange-600" />
+                    <span>
+                      {activeDrawingProject.isBomLocked
+                        ? 'Request Addition of Assembly / Item (Approval Required)'
+                        : 'Add Design Drawing from Master to Work Order'}
+                    </span>
+                  </h4>
 
-                    {/* Selected Drawing Action Card (When Selected) */}
-                    {selectedDrawingMaster && (
-                      <div className="p-4 bg-orange-50/70 rounded-xl border border-orange-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-150">
+                  {/* Button-Type Segmented Tabs with Category Counts */}
+                  <div className="inline-flex p-1 bg-slate-200/70 rounded-xl border border-slate-300/60 shrink-0">
+                    {(['ALL', 'ASSEMBLY', 'SUB_ASSEMBLY', 'COMPONENT'] as const).map((tier) => (
+                      <button
+                        key={tier}
+                        type="button"
+                        onClick={() => {
+                          setDrawingTierTab(tier);
+                          setSelectedDrawingCode('');
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                          drawingTierTab === tier
+                            ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
+                        }`}
+                      >
+                        {tier === 'ALL'
+                          ? `All (${drawingCounts.all})`
+                          : tier === 'ASSEMBLY'
+                          ? `Assemblies (${drawingCounts.asm})`
+                          : tier === 'SUB_ASSEMBLY'
+                          ? `Sub-Assemblies (${drawingCounts.sub})`
+                          : `Components (${drawingCounts.cmp})`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Searchable Select (Full-width, Keyword Searchable) */}
+                <div className="space-y-4">
+                  <div className="relative z-30">
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Select Master Design Drawing
+                    </label>
+                    <SearchableSelect
+                      label="Master Drawing"
+                      value={selectedDrawingCode}
+                      onChange={(val) => setSelectedDrawingCode(val)}
+                      options={drawingSelectOptions}
+                      allOptionLabel="-- Select Master Drawing --"
+                      placeholder="Type drawing name, code, model (e.g. COIL, RRO, Flyer)..."
+                      icon={FileCode2}
+                      className="w-full"
+                    />
+                  </div>
+
+                  {/* Selected Drawing Action Card (When Selected) */}
+                  {selectedDrawingMaster && (
+                    <div className="p-4 bg-orange-50/70 rounded-xl border border-orange-200 space-y-3 animate-in fade-in duration-150">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-orange-100 text-orange-800 border border-orange-200">
@@ -1285,7 +1399,7 @@ export default function DesignProjectsTab() {
                           )}
                         </div>
 
-                        {/* Quantity and Add Button */}
+                        {/* Quantity and Add / Request Add Button */}
                         <div className="flex items-center gap-3">
                           <div className="space-y-0.5">
                             <label className="text-[10px] font-bold text-slate-600 block">Quantity</label>
@@ -1298,23 +1412,59 @@ export default function DesignProjectsTab() {
                             />
                           </div>
 
-                          <div className="pt-4">
-                            <button
-                              type="button"
-                              onClick={handleAttachDrawingSubmit}
-                              disabled={isAttachingDrawing}
-                              className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-xs shadow-orange-500/20 transition-all flex items-center gap-1.5"
-                            >
-                              <Plus size={15} />
-                              <span>{isAttachingDrawing ? 'Adding...' : 'Add to Work Order'}</span>
-                            </button>
-                          </div>
+                          {!activeDrawingProject.isBomLocked && (
+                            <div className="pt-4">
+                              <button
+                                type="button"
+                                onClick={handleAttachDrawingSubmit}
+                                disabled={isAttachingDrawing}
+                                className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-xs shadow-orange-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Plus size={15} />
+                                <span>{isAttachingDrawing ? 'Adding...' : 'Add to Work Order'}</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
-                    )}
-                  </div>
+
+                      {activeDrawingProject.isBomLocked && (
+                        <div className="flex flex-col sm:flex-row sm:items-end gap-3 pt-2 border-t border-orange-200/70">
+                          <div className="flex-1">
+                            <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                              Change Note / Reason<span className="text-red-500 font-bold ml-0.5">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              value={frozenAddNote}
+                              onChange={(e) => setFrozenAddNote(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleRequestFrozenAdd();
+                                }
+                              }}
+                              placeholder="Enter reason for adding this assembly/item to frozen BOM..."
+                              className={`w-full px-3 py-2 rounded-xl text-xs font-medium bg-white border focus:outline-none focus:border-orange-500 ${
+                                !frozenAddNote.trim() ? 'border-slate-300 border-l-2 border-l-red-400' : 'border-slate-300'
+                              }`}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleRequestFrozenAdd}
+                            disabled={isRequestingBomChange}
+                            className="px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-xs shadow-orange-500/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <Plus size={14} />
+                            <span>{isRequestingBomChange ? 'Submitting...' : 'Request Add (Approval)'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
 
               {/* BOTTOM SECTION: ATTACHED DESIGN DRAWINGS LIST TABLE & APPROVAL */}
               <div className="space-y-3">
@@ -1394,15 +1544,24 @@ export default function DesignProjectsTab() {
                                   type="button"
                                   onClick={() => handleRemoveDrawingAction(drg.drawingId, drg.itemCode)}
                                   disabled={isRemovingDrawing}
-                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                                   title="Remove drawing from Work Order"
                                 >
                                   <Trash2 size={13} />
                                 </button>
                               ) : (
-                                <span className="text-slate-400" title="Locked">
-                                  <Lock size={12} />
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFrozenRemoveTarget({ drawingId: drg.drawingId, itemCode: drg.itemCode });
+                                    setFrozenRemoveNote('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 transition-colors cursor-pointer"
+                                  title="Request removal (requires Design approval)"
+                                >
+                                  <Trash2 size={11} />
+                                  <span>Request Remove</span>
+                                </button>
                               )}
                             </td>
                           </tr>
@@ -1411,6 +1570,128 @@ export default function DesignProjectsTab() {
                     </table>
                   </div>
                 )}
+
+                {/* Inline Mandatory Note Box for Frozen Removal Request */}
+                {activeDrawingProject.isBomLocked && frozenRemoveTarget && (
+                  <div className="p-4 rounded-xl bg-red-50/70 border border-red-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-red-900">
+                        Request Removal of <span className="font-mono">{frozenRemoveTarget.itemCode}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFrozenRemoveTarget(null);
+                          setFrozenRemoveNote('');
+                        }}
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-red-900 mb-1">
+                        Removal Note / Reason<span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={frozenRemoveNote}
+                        onChange={(e) => setFrozenRemoveNote(e.target.value)}
+                        placeholder="Why should this assembly/item be removed from the frozen BOM?"
+                        className="w-full px-3 py-2 rounded-xl text-xs font-medium bg-white border border-red-300 focus:outline-none focus:border-red-500"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFrozenRemoveTarget(null);
+                          setFrozenRemoveNote('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRequestingBomChange || !frozenRemoveNote.trim()}
+                        onClick={handleRequestFrozenRemove}
+                        className="px-4 py-1.5 rounded-lg text-xs font-bold text-white bg-red-600 hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                      >
+                        {isRequestingBomChange ? 'Submitting...' : 'Submit Removal Request'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Pending Frozen BOM Change Requests (Approve / Reject by Design Approver) */}
+                {Array.isArray(activeDrawingProject.bom?.summary?.pendingChangeRequests) &&
+                  activeDrawingProject.bom.summary.pendingChangeRequests.length > 0 && (
+                    <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-300 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                          <AlertTriangle size={14} className="text-amber-600" />
+                          <span>
+                            Pending BOM Change Requests ({activeDrawingProject.bom.summary.pendingChangeRequests.length})
+                          </span>
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {activeDrawingProject.bom.summary.pendingChangeRequests.map((req: any) => (
+                          <div
+                            key={req.id}
+                            className="p-3 rounded-xl bg-white border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase border ${
+                                    req.action === 'REMOVE'
+                                      ? 'bg-red-50 text-red-700 border-red-200'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  }`}
+                                >
+                                  {req.action === 'REMOVE' ? 'Remove Request' : 'Add Request'}
+                                </span>
+                                <span className="font-mono text-xs font-extrabold text-slate-900">
+                                  {req.itemCode}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  ({req.classification} • Qty {req.quantity || 1})
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-700 font-medium">
+                                <span className="font-bold text-slate-900">Note:</span> {req.note}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                Requested by {req.requestedByName || 'Engineer'} •{' '}
+                                {formatAuditTimestamp(req.requestedAt)}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isApprovingBomChange || isRejectingBomChange}
+                                onClick={() => handleApproveFrozenChange(activeDrawingProject.projectId, req.id)}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isApprovingBomChange || isRejectingBomChange}
+                                onClick={() => handleRejectFrozenChange(activeDrawingProject.projectId, req.id)}
+                                className="px-3 py-1.5 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                 {/* Precomputed KPI Summary Cards if drawings exist */}
                 {activeDrawingProject.bom && (
@@ -2119,6 +2400,30 @@ export default function DesignProjectsTab() {
                     </span>
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('bom-changes')}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+                    previewTab === 'bom-changes'
+                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
+                  }`}
+                >
+                  <AlertTriangle size={14} />
+                  <span>BOM Changes</span>
+                  {((activePreviewProject.bom?.summary?.bomRevisions?.length || 0) +
+                    (activePreviewProject.bom?.summary?.pendingChangeRequests?.length || 0)) > 0 && (
+                    <span
+                      className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                        previewTab === 'bom-changes' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {(activePreviewProject.bom?.summary?.bomRevisions?.length || 0) +
+                        (activePreviewProject.bom?.summary?.pendingChangeRequests?.length || 0)}
+                    </span>
+                  )}
+                </button>
               </div>
             </div>
 
@@ -2126,6 +2431,13 @@ export default function DesignProjectsTab() {
             <div className="p-6 lg:p-8 space-y-6 overflow-y-auto flex-1">
               {previewTab === 'tech-spec' && (
                 <WorkOrderTechSpecTab project={activePreviewProject} moduleKey="design" />
+              )}
+              {previewTab === 'bom-changes' && (
+                <WorkOrderBomChangesTab
+                  projectId={activePreviewProject.projectId}
+                  moduleKey="design"
+                  bom={activePreviewProject.bom}
+                />
               )}
               {/* TAB 1: SUB-STAGES PROGRESS */}
               {previewTab === 'substages' && (
@@ -2494,108 +2806,81 @@ export default function DesignProjectsTab() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {activePreviewProject.attachedDrawings.map((drg: any, dIdx: number) => (
-                              <tr key={drg.drawingId || dIdx} className="hover:bg-slate-50/70 transition-colors">
-                                <td className="py-2.5 px-3 font-mono font-bold text-slate-400">#{dIdx + 1}</td>
-                                <td className="py-2.5 px-3">
-                                  <div className="font-mono font-extrabold text-slate-900">{drg.itemCode}</div>
-                                  {drg.description && (
-                                    <div className="text-[10px] text-slate-500 line-clamp-1">{drg.description}</div>
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-3">
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                                    {drg.classification || 'COMPONENT'}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 px-3 font-mono text-slate-600">{drg.revision || 'Rev 1.0'}</td>
-                                <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
-                                  {drg.quantity || 1}
-                                </td>
-                                <td className="py-2.5 px-3">
-                                  <div className="font-bold text-slate-800">{drg.attachedByName || '—'}</div>
-                                  <div className="text-[10px] font-mono text-slate-400">
-                                    {formatAuditTimestamp(drg.attachedAt)}
-                                  </div>
-                                </td>
-                                <td className="py-2.5 px-3">
-                                  {drg.pdfUrl ? (
-                                    <a
-                                      href={drg.pdfUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:underline"
+                            {activePreviewProject.attachedDrawings.map((drg: any, dIdx: number) => {
+                              const masterPreviewHref = `/design/masters/fg?preview=${encodeURIComponent(
+                                drg.itemCode || ''
+                              )}`;
+                              return (
+                                <tr
+                                  key={drg.drawingId || dIdx}
+                                  onClick={() => {
+                                    if (!drg.itemCode) return;
+                                    setPreviewProject(null);
+                                    router.push(masterPreviewHref);
+                                  }}
+                                  title="Click to open Master Preview"
+                                  className="hover:bg-orange-50/50 transition-colors cursor-pointer group"
+                                >
+                                  <td className="py-2.5 px-3 font-mono font-bold text-slate-400">#{dIdx + 1}</td>
+                                  <td className="py-2.5 px-3">
+                                    <Link
+                                      href={masterPreviewHref}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setPreviewProject(null);
+                                      }}
+                                      className="inline-flex items-center gap-1.5 font-mono font-extrabold text-slate-900 group-hover:text-orange-600 underline decoration-slate-300 group-hover:decoration-orange-500 underline-offset-2 transition-colors"
                                     >
-                                      <ExternalLink size={12} />
-                                      <span>See PDF</span>
-                                    </a>
-                                  ) : (
-                                    <span className="text-slate-400 italic text-[11px]">No file</span>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
+                                      <span>{drg.itemCode}</span>
+                                      <ExternalLink
+                                        size={11}
+                                        className="text-slate-400 group-hover:text-orange-500 shrink-0"
+                                      />
+                                    </Link>
+                                    {drg.description && (
+                                      <div className="text-[10px] text-slate-500 line-clamp-1 mt-0.5">
+                                        {drg.description}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                                      {drg.classification || 'COMPONENT'}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-slate-600">{drg.revision || 'Rev 1.0'}</td>
+                                  <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
+                                    {drg.quantity || 1}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="font-bold text-slate-800">{drg.attachedByName || '—'}</div>
+                                    <div className="text-[10px] font-mono text-slate-400">
+                                      {formatAuditTimestamp(drg.attachedAt)}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                                    {drg.pdfUrl ? (
+                                      <a
+                                        href={drg.pdfUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:underline"
+                                      >
+                                        <ExternalLink size={12} />
+                                        <span>See PDF</span>
+                                      </a>
+                                    ) : (
+                                      <span className="text-slate-400 italic text-[11px]">No file</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
                     )}
                   </div>
-
-                  {/* Hierarchical BOM & BOQ Tree Items */}
-                  {activePreviewProject.bom?.items && activePreviewProject.bom.items.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                        <Cpu size={14} className="text-orange-600" />
-                        <span>BOM / BOQ Node Items ({activePreviewProject.bom.items.length})</span>
-                      </h4>
-                      <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs max-h-64 overflow-y-auto">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold text-[11px] sticky top-0 z-10">
-                            <tr>
-                              <th className="py-2 px-3 text-left">Level</th>
-                              <th className="py-2 px-3 text-left">Item Code</th>
-                              <th className="py-2 px-3 text-left">Description</th>
-                              <th className="py-2 px-3 text-center">Qty</th>
-                              <th className="py-2 px-3 text-left">UOM</th>
-                              <th className="py-2 px-3 text-left">Make/Buy</th>
-                              <th className="py-2 px-3 text-right">Unit Rate</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {activePreviewProject.bom.items.map((node: any, nIdx: number) => (
-                              <tr key={node.id || nIdx} className="hover:bg-slate-50/70 transition-colors">
-                                <td className="py-2 px-3 font-mono font-bold text-slate-500">
-                                  {'—'.repeat(node.itemLevel || 0)} L{node.itemLevel || 0}
-                                </td>
-                                <td className="py-2 px-3 font-mono font-bold text-slate-900">{node.itemCode}</td>
-                                <td className="py-2 px-3 text-slate-700 truncate max-w-[200px]">
-                                  {node.itemName || node.description}
-                                </td>
-                                <td className="py-2 px-3 text-center font-mono font-bold text-slate-900">
-                                  {node.quantity || 1}
-                                </td>
-                                <td className="py-2 px-3 font-mono text-slate-600">{node.uom || 'NOS'}</td>
-                                <td className="py-2 px-3">
-                                  <span
-                                    className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
-                                      node.itemType === 'MAKE' || node.classification === 'ASSEMBLY'
-                                        ? 'bg-orange-50 text-orange-700 border-orange-200'
-                                        : 'bg-blue-50 text-blue-700 border-blue-200'
-                                    }`}
-                                  >
-                                    {node.itemType || (node.classification === 'ASSEMBLY' ? 'MAKE' : 'BUY')}
-                                  </span>
-                                </td>
-                                <td className="py-2 px-3 text-right font-mono text-slate-700">
-                                  {node.unitCostINR ? `₹${Number(node.unitCostINR).toLocaleString('en-IN')}` : '-'}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
 

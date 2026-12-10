@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { exportMhExcelWorkbook } from '../../../utils/mhExcelExport';
 import {
   Building2,
   Plus,
@@ -654,96 +655,79 @@ export default function CustomerMasterSubTab() {
     }
   };
 
-  // Export to Excel / CSV
+  // Export to concise 2-sheet Excel (.xlsx) workbook via unified mhExcelExport
   const handleExportCsv = () => {
     if (filteredCustomers.length === 0) {
       showToast('No customer data to export.', 'info');
       return;
     }
 
-    const headers = [
-      'Customer Code',
-      'Company Name',
-      'Brief About Customer Business',
-      'Any Other Information',
-      'Currency',
-      'GSTIN',
-      'PAN',
-      'CIN',
-      'TAN',
-      'MSME Reg No',
-      'Primary Contact Person',
-      'Contact Designation',
-      'Department',
-      'Mobile',
-      'Phone',
-      'Email',
-      'Billing Address Line 1',
-      'Billing Address Line 2',
-      'Billing City',
-      'Billing State',
-      'Billing PIN',
-      'Country',
-      'Shipping Consignee',
-      'Shipping Address Line 1',
-      'Shipping City',
-      'Shipping State',
-      'Shipping PIN',
-      'Bank Name',
-      'Account Number',
-      'IFSC Code',
-      'Branch Name',
-      'Payment Terms',
-      'Credit Days',
-      'Credit Limit INR'
-    ];
-
-    const rows = filteredCustomers.map(c => [
-      `"${c.customerCode || ''}"`,
-      `"${(c.companyName || '').replace(/"/g, '""')}"`,
-      `"${(c.briefAboutCustomerBusiness || '').replace(/"/g, '""')}"`,
-      `"${(c.anyOtherInformation || '').replace(/"/g, '""')}"`,
-      `"${c.currency || 'INR'}"`,
-      `"${c.gstin || ''}"`,
-      `"${c.pan || ''}"`,
-      `"${c.cin || ''}"`,
-      `"${c.tan || ''}"`,
-      `"${c.msmeRegistrationNo || ''}"`,
-      `"${(c.primaryContact?.name || '').replace(/"/g, '""')}"`,
-      `"${(c.primaryContact?.designation || '').replace(/"/g, '""')}"`,
-      `"${(c.primaryContact?.department || '').replace(/"/g, '""')}"`,
-      `"${c.primaryContact?.mobile || ''}"`,
-      `"${c.primaryContact?.phone || ''}"`,
-      `"${c.primaryContact?.email || ''}"`,
-      `"${(c.billingAddress?.addressLine1 || '').replace(/"/g, '""')}"`,
-      `"${(c.billingAddress?.addressLine2 || '').replace(/"/g, '""')}"`,
-      `"${c.billingAddress?.city || ''}"`,
-      `"${c.billingAddress?.state || ''}"`,
-      `"${c.billingAddress?.pincode || ''}"`,
-      `"${c.billingAddress?.country || 'India'}"`,
-      `"${(c.shippingAddress?.consigneeName || '').replace(/"/g, '""')}"`,
-      `"${(c.shippingAddress?.addressLine1 || '').replace(/"/g, '""')}"`,
-      `"${c.shippingAddress?.city || ''}"`,
-      `"${c.shippingAddress?.state || ''}"`,
-      `"${c.shippingAddress?.pincode || ''}"`,
-      `"${c.bankDetails?.bankName || ''}"`,
-      `"${c.bankDetails?.accountNumber || ''}"`,
-      `"${c.bankDetails?.ifscCode || ''}"`,
-      `"${c.bankDetails?.branchName || ''}"`,
-      `"${(c.paymentTerms || '').replace(/"/g, '""')}"`,
-      c.creditPeriodDays ?? 30,
-      c.creditLimitINR ?? 0
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `MH_Customers_Master_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast(`Exported ${filteredCustomers.length} customers to CSV successfully!`, 'success');
+    exportMhExcelWorkbook({
+      filePrefix: 'MH_Customers_Master',
+      sheets: [
+        {
+          name: 'Customers Summary',
+          title: 'Customer Master Register',
+          headers: [
+            '#',
+            'Customer Code',
+            'Company Name',
+            'Primary Contact',
+            'Mobile',
+            'Email',
+            'City / State',
+            'GSTIN',
+            'PAN',
+            'Currency',
+            'Payment Terms',
+            'Credit Days'
+          ],
+          rows: filteredCustomers.map((c, idx) => [
+            idx + 1,
+            c.customerCode || '',
+            c.companyName || '',
+            c.primaryContact?.name || '',
+            c.primaryContact?.mobile || c.primaryContact?.phone || '',
+            c.primaryContact?.email || '',
+            [c.billingAddress?.city, c.billingAddress?.state].filter(Boolean).join(', '),
+            c.gstin || '',
+            c.pan || '',
+            c.currency || 'INR',
+            c.paymentTerms || '',
+            c.creditPeriodDays ?? 30
+          ])
+        },
+        {
+          name: 'Addresses & Bank',
+          title: 'Customer Billing, Shipping & Bank Details',
+          headers: [
+            'Customer Code',
+            'Company Name',
+            'Billing Address',
+            'Billing PIN',
+            'Shipping Consignee',
+            'Shipping Address',
+            'Bank Name',
+            'Account Number',
+            'IFSC Code',
+            'MSME / CIN'
+          ],
+          rows: filteredCustomers.map((c) => [
+            c.customerCode || '',
+            c.companyName || '',
+            [c.billingAddress?.addressLine1, c.billingAddress?.addressLine2, c.billingAddress?.city, c.billingAddress?.state].filter(Boolean).join(', '),
+            c.billingAddress?.pincode || '',
+            c.shippingAddress?.consigneeName || '',
+            [c.shippingAddress?.addressLine1, c.shippingAddress?.city, c.shippingAddress?.state, c.shippingAddress?.pincode].filter(Boolean).join(', '),
+            c.bankDetails?.bankName || '',
+            c.bankDetails?.accountNumber || '',
+            c.bankDetails?.ifscCode || '',
+            [c.msmeRegistrationNo, c.cin].filter(Boolean).join(' / ')
+          ])
+        }
+      ]
+    });
+    showToast(`All set! Exported ${filteredCustomers.length} customers as Excel (.xlsx).`, 'success');
   };
 
   // Download official CSV import template

@@ -84,7 +84,8 @@ export default function DispatchCompanyInfoSection() {
       const base64Data = await base64Promise;
 
       const cleanName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-      const key = `dispatch/branding/${type}_${Date.now()}_${cleanName}`;
+      const folder = type === 'logo' ? 'logos' : 'icons';
+      const key = `dispatch/company/branding/${folder}/${Date.now()}_${cleanName}`;
 
       const res = await uploadDirectToS3({
         key,
@@ -92,24 +93,60 @@ export default function DispatchCompanyInfoSection() {
         base64Data
       }).unwrap();
 
-      const uploadedUrl = res.permanentUrl || res.url || res.s3Url || `/uploads/${key}`;
+      const uploadedUrl = res.permanentUrl || res.url || res.s3Url;
+      if (!uploadedUrl) {
+        throw new Error('S3 upload did not return a valid file URL.');
+      }
 
-      setForm((prev: any) => ({
-        ...prev,
+      const nextForm = {
+        ...form,
         [type === 'logo' ? 'logoPlateUrl' : 'logoIconUrl']: uploadedUrl
-      }));
+      };
+      setForm(nextForm);
+      await updateCompanyInfo({ companyInfo: nextForm }).unwrap();
 
       dispatch(
         addToast({
           type: 'success',
-          message: `All set! ${type === 'logo' ? 'Corporate Logo' : 'Brand Icon'} uploaded.`
+          message: `All set! ${type === 'logo' ? 'Corporate Logo' : 'Brand Icon'} uploaded to S3 and saved.`
         })
       );
-    } catch {
+    } catch (err: any) {
       dispatch(
         addToast({
           type: 'error',
-          message: "We couldn't upload that image right now. Please try again."
+          message: err?.data?.message || err?.message || "We couldn't upload that image to S3 right now. Please try again."
+        })
+      );
+    } finally {
+      if (type === 'logo') setIsUploadingLogo(false);
+      else setIsUploadingIcon(false);
+    }
+  };
+
+  const handleDeleteBrandingImage = async (type: 'logo' | 'icon') => {
+    try {
+      if (type === 'logo') setIsUploadingLogo(true);
+      else setIsUploadingIcon(true);
+
+      const nextForm = {
+        ...form,
+        [type === 'logo' ? 'logoPlateUrl' : 'logoIconUrl']: ''
+      };
+      setForm(nextForm);
+      await updateCompanyInfo({ companyInfo: nextForm }).unwrap();
+
+      dispatch(
+        addToast({
+          type: 'success',
+          message: `All set! ${type === 'logo' ? 'Corporate Logo' : 'Brand Icon'} removed.`
+        })
+      );
+    } catch (err: any) {
+      dispatch(
+        addToast({
+          type: 'error',
+          message: err?.data?.message || "We couldn't remove that image right now. Please try again."
         })
       );
     } finally {
@@ -236,14 +273,19 @@ export default function DispatchCompanyInfoSection() {
                 {isUploadingLogo ? (
                   <div className="flex flex-col items-center gap-1 text-orange-600">
                     <Loader2 size={22} className="animate-spin" />
-                    <span className="text-[10px] font-bold">Uploading...</span>
+                    <span className="text-[10px] font-bold">Saving...</span>
                   </div>
-                ) : (
+                ) : form.logoPlateUrl ? (
                   <img
-                    src={form.logoPlateUrl || '/branding/mh_logo_plate.png'}
+                    src={form.logoPlateUrl}
                     alt="Corporate Logo"
                     className="max-h-16 w-auto object-contain"
                   />
+                ) : (
+                  <div className="flex flex-col items-center gap-1 text-slate-400">
+                    <ImageIcon size={20} />
+                    <span className="text-[10px] font-semibold">No logo uploaded</span>
+                  </div>
                 )}
               </div>
               <input
@@ -257,15 +299,29 @@ export default function DispatchCompanyInfoSection() {
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                onClick={() => logoInputRef.current?.click()}
-                disabled={isUploadingLogo}
-                className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-              >
-                {isUploadingLogo ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
-                <span>Upload Logo</span>
-              </button>
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => logoInputRef.current?.click()}
+                  disabled={isUploadingLogo}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isUploadingLogo ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                  <span>{isUploadingLogo ? 'Saving...' : form.logoPlateUrl ? 'Edit Logo' : 'Upload Logo'}</span>
+                </button>
+                {form.logoPlateUrl && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBrandingImage('logo')}
+                    disabled={isUploadingLogo}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white text-red-600 hover:bg-red-50 border border-slate-200 hover:border-red-300 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                    title="Delete Corporate Logo"
+                  >
+                    <Trash2 size={13} />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Circular Icon */}
@@ -276,12 +332,17 @@ export default function DispatchCompanyInfoSection() {
               <div className="w-20 h-20 p-2 bg-white rounded-xl border border-slate-200 flex items-center justify-center shadow-2xs">
                 {isUploadingIcon ? (
                   <Loader2 size={20} className="animate-spin text-orange-600" />
-                ) : (
+                ) : form.logoIconUrl ? (
                   <img
-                    src={form.logoIconUrl || '/branding/mh_icon.png'}
+                    src={form.logoIconUrl}
                     alt="Brand Icon"
                     className="max-h-14 w-auto object-contain"
                   />
+                ) : (
+                  <div className="flex flex-col items-center gap-1 text-slate-400">
+                    <ImageIcon size={18} />
+                    <span className="text-[9px] font-semibold">No icon</span>
+                  </div>
                 )}
               </div>
               <input
@@ -295,15 +356,29 @@ export default function DispatchCompanyInfoSection() {
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                onClick={() => iconInputRef.current?.click()}
-                disabled={isUploadingIcon}
-                className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-              >
-                {isUploadingIcon ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
-                <span>Upload Icon</span>
-              </button>
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => iconInputRef.current?.click()}
+                  disabled={isUploadingIcon}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-orange-50 text-orange-600 hover:bg-orange-100 border border-orange-200 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isUploadingIcon ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                  <span>{isUploadingIcon ? 'Saving...' : form.logoIconUrl ? 'Edit Icon' : 'Upload Icon'}</span>
+                </button>
+                {form.logoIconUrl && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBrandingImage('icon')}
+                    disabled={isUploadingIcon}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white text-red-600 hover:bg-red-50 border border-slate-200 hover:border-red-300 shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+                    title="Delete Brand Icon"
+                  >
+                    <Trash2 size={13} />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

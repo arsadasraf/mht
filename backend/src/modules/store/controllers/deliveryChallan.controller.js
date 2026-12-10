@@ -248,6 +248,7 @@ export const createDeliveryChallan = async (req, res, next) => {
         if (shortfalls.length > 0) {
           const err = new Error(`Not enough Store stock to create this Delivery Challan: ${shortfalls.join('; ')}.`);
           err.statusCode = 400;
+          err.isOperational = true;
           throw err;
         }
 
@@ -320,7 +321,7 @@ export const createDeliveryChallan = async (req, res, next) => {
       challan: formatDc(created)
     });
   } catch (error) {
-    if (error.statusCode) {
+    if (error?.isOperational && error?.statusCode) {
       return res.status(error.statusCode).json({ success: false, message: error.message });
     }
     next(error);
@@ -393,6 +394,7 @@ export const markDcReturned = async (req, res, next) => {
       if (totalReturnedNow <= 0) {
         const err = new Error('Please enter a return quantity greater than 0 for at least one item.');
         err.statusCode = 400;
+        err.isOperational = true;
         throw err;
       }
 
@@ -468,7 +470,7 @@ export const markDcReturned = async (req, res, next) => {
       challan: formatDc(result)
     });
   } catch (error) {
-    if (error.statusCode) {
+    if (error?.isOperational && error?.statusCode) {
       return res.status(error.statusCode).json({ success: false, message: error.message });
     }
     next(error);

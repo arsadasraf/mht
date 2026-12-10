@@ -42,7 +42,9 @@ import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderRevisionAlertBanner, {
   WorkOrderRevisionBadge
 } from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from '../../../components/ui/BomRevisionAlertBanner';
 import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from '../../../components/ui/WorkOrderBomChangesTab';
 import SmartSelect from '../../../components/ui/SmartSelect';
 
 export type ProductionProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
@@ -121,7 +123,7 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
 
   // Parallel Flow Configurator Modal State
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
-  const [modalTab, setModalTab] = useState<'flow' | 'tech-spec'>('flow');
+  const [modalTab, setModalTab] = useState<'flow' | 'tech-spec' | 'bom-changes'>('flow');
   const [activeLineFilter, setActiveLineFilter] = useState<'ALL' | ProductionLineKey>('ALL');
 
   // Attach Sub-Stage Modal State
@@ -371,6 +373,7 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
   return (
     <div className="space-y-4">
       <WorkOrderRevisionAlertBanner moduleKey="production-trial" projects={projectsList} />
+      <BomRevisionAlertBanner moduleKey="production-trial" />
       {/* Top Sub-Tab Navigation Bar (Pure Button-Type Tabs) */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
         <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl overflow-x-auto">
@@ -838,12 +841,28 @@ export default function ProductionProjectsTab({ initialSubTab }: ProductionProje
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('bom-changes')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'bom-changes'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <span>BOM Changes</span>
+              </button>
             </div>
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto flex-1 bg-slate-50/50 space-y-4">
               {modalTab === 'tech-spec' ? (
                 <WorkOrderTechSpecTab project={selectedProject} moduleKey="production-trial" />
+              ) : modalTab === 'bom-changes' ? (
+                <WorkOrderBomChangesTab
+                  projectId={selectedProject.projectId || selectedProject.workOrderNumber}
+                  moduleKey="production-trial"
+                />
               ) : (
               <div
                 className={`grid gap-4 ${

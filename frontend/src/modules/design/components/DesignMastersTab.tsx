@@ -7,11 +7,20 @@ import * as XLSX from 'xlsx';
 import FgBulkImportModal from './FgBulkImportModal';
 import FgBomEditorPanel, { BomLineItem } from './FgBomEditorPanel';
 import FgEcnHistoryTab from './FgEcnHistoryTab';
+import { smartMatch } from '../../../utils/smartSearch';
 import {
-  DESIGN_COMPONENT_CATEGORIES,
   downloadFgTemplateExcel,
   exportFgItemsExcel
 } from '../utils/designExcelTemplates';
+import { exportMhExcelWorkbook } from '../../../utils/mhExcelExport';
+import {
+  buildMhPdfFooterHtml,
+  buildMhPdfHeaderHtml,
+  escapePdfHtml,
+  normalizeCompanyPdfProfile,
+  printMhHtmlDocument
+} from '../../../utils/mhPdfEngine';
+import { useGetCrmMastersQuery } from '../../crm/api/crmApi';
 import {
   Layers,
   Package,
@@ -66,8 +75,10 @@ import {
   useCreateDesignCategoryMutation,
   useUpdateDesignCategoryMutation,
   useDeleteDesignCategoryMutation,
+  useGetDesignComponentCategoriesQuery,
   useUpdateDesignMasterConfigMutation,
   useGetFgItemsQuery,
+  useGetFgCatalogQuery,
   useCreateFgItemMutation,
   useUpdateFgItemMutation,
   useCreateFgRevisionMutation,
@@ -86,6 +97,7 @@ import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/
 import SmartSelect from '../../../components/ui/SmartSelect';
 import TablePagination from '../../../components/ui/TablePagination';
 import DesignTeamSubTab from './DesignTeamSubTab';
+import DesignComponentCategorySubTab from './DesignComponentCategorySubTab';
 
 export type DesignMasterSubTab = 'fg' | 'belongs-to' | 'categories' | 'sub-stages' | 'prefix-policy' | 'settings' | 'team';
 
@@ -113,15 +125,14 @@ export default function DesignMastersTab({
     if (pathname?.includes('/design/masters/team')) return 'team';
     if (pathname?.includes('/design/masters/settings') || pathname?.includes('/design/masters/prefix-policy')) return 'settings';
     if (pathname?.includes('/design/masters/sub-stages')) return 'sub-stages';
-    if (
-      pathname?.includes('/design/masters/belongs-to') ||
-      pathname?.includes('/design/masters/categories') ||
-      pathname?.includes('/design/masters/category')
-    ) {
+    if (pathname?.includes('/design/masters/categories') || pathname?.includes('/design/masters/category')) {
+      return 'categories';
+    }
+    if (pathname?.includes('/design/masters/belongs-to')) {
       return 'belongs-to';
     }
     if (pathname?.includes('/design/masters/fg')) return 'fg';
-    return initialSubTab === 'categories' ? 'belongs-to' : initialSubTab;
+    return initialSubTab;
   }, [pathname, initialSubTab]);
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -139,6 +150,19 @@ export default function DesignMastersTab({
     item?: any;
   } | null>(null);
   const [previewFgItem, setPreviewFgItem] = useState<any | null>(null);
+  const [isFgBulkImportOpen, setIsFgBulkImportOpen] = useState(false);
+  const [deepLinkPreviewCode, setDeepLinkPreviewCode] = useState<string>('');
+  const handledDeepLinkRef = useRef<string>('');
+
+  // Detect ?preview=<itemCode> deep link (e.g. from Work Order Preview -> Attached Drawings)
+  useEffect(() => {
+    if (typeof window === 'undefined' || currentSubTab !== 'fg') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get('preview') || '').trim();
+    if (code && handledDeepLinkRef.current !== code) {
+      setDeepLinkPreviewCode(code);
+    }
+  }, [pathname, currentSubTab]);
 
   // 1. Fetch Design & Drawing Components from fg_item_masters API (Server-Side Pagination, Default 50/page)
   const rmItems: any[] = [];
@@ -146,38 +170,7 @@ export default function DesignMastersTab({
   const [debouncedFgSearch, setDebouncedFgSearch] = useState('');
   const [fgPage, setFgPage] = useState(1);
   const [fgPageSize, setFgPageSize] = useState(50);
-
-  useEffect(() => {
-    const t = setTimeout(() => {
-      setDebouncedFgSearch(fgSearch.trim());
-    }, 300);
-    return () => clearTimeout(t);
-  }, [fgSearch]);
-
-  useEffect(() => {
-    setFgPage(1);
-  }, [debouncedFgSearch, fgPageSize]);
-
-  const {
-    data: fgData,
-    isLoading: isFgLoading,
-    isFetching: isFgFetching,
-    refetch: refetchFg
-  } = useGetFgItemsQuery(
-    {
-      page: fgPage,
-      limit: fgPageSize,
-      ...(debouncedFgSearch ? { search: debouncedFgSearch } : {})
-    },
-    { skip: currentSubTab !== 'fg' }
-  );
-
-  const fgItems = fgData?.items || [];
-  const fgTotalCount = fgData?.total ?? fgItems.length;
-  const [createFgItem, { isLoading: isCreatingFg }] = useCreateFgItemMutation();
-  const [updateFgItem, { isLoading: isUpdatingFg }] = useUpdateFgItemMutation();
-  const [createFgRevision, { isLoading: isCreatingFgRevision }] = useCreateFgRevisionMutation();
-  const [deleteFgItem] = useDeleteFgItemMutation();
+  const [fgClassificationFilter, setFgClassificationFilter] = useState<'ALL' | 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY'>('ALL');
 
   // FG Column-Based Excel Filter States
   const [fgExcelFilters, setFgExcelFilters] = useState<{
@@ -207,7 +200,74 @@ export default function DesignMastersTab({
   const handleFgSortChange = (field: string, direction: 'asc' | 'desc') => {
     setFgSortField(field);
     setFgSortDirection(direction);
+    setFgPage(1);
   };
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedFgSearch(fgSearch.trim());
+    }, 300);
+    return () => clearTimeout(t);
+  }, [fgSearch]);
+
+  const effectiveClassificationParam = useMemo(() => {
+    if (fgExcelFilters.classification && fgExcelFilters.classification.length > 0) {
+      return fgExcelFilters.classification.join(',');
+    }
+    if (fgClassificationFilter !== 'ALL') {
+      return fgClassificationFilter;
+    }
+    return undefined;
+  }, [fgExcelFilters.classification, fgClassificationFilter]);
+
+  useEffect(() => {
+    setFgPage(1);
+  }, [debouncedFgSearch, fgPageSize, effectiveClassificationParam]);
+
+  const {
+    data: fgData,
+    isLoading: isFgLoading,
+    isFetching: isFgFetching,
+    refetch: refetchFg
+  } = useGetFgItemsQuery(
+    {
+      page: fgPage,
+      limit: fgPageSize,
+      sortField: fgSortField,
+      sortDirection: fgSortDirection,
+      ...(debouncedFgSearch ? { search: debouncedFgSearch } : {}),
+      ...(effectiveClassificationParam ? { classification: effectiveClassificationParam } : {})
+    },
+    { skip: currentSubTab !== 'fg' }
+  );
+
+  const fgItems = fgData?.items || [];
+  const fgTotalCount = fgData?.total ?? fgItems.length;
+  const fgClassificationCounts = fgData?.classificationCounts || {
+    ALL: fgTotalCount,
+    COMPONENT: fgItems.filter((i: any) => !i.classification || i.classification === 'COMPONENT').length,
+    SUB_ASSEMBLY: fgItems.filter((i: any) => i.classification === 'SUB_ASSEMBLY').length,
+    ASSEMBLY: fgItems.filter((i: any) => i.classification === 'ASSEMBLY').length
+  };
+
+  // On-demand lightweight full catalog (all Components, Sub-Assemblies & Assemblies) for BOM Editor, Preview Explosion, Bulk Import & Deep-Link Preview
+  const needsFullFgCatalog = Boolean(fgModal || previewFgItem || isFgBulkImportOpen || deepLinkPreviewCode);
+  const {
+    data: fgCatalogData,
+    isLoading: isFgCatalogLoading,
+    isFetching: isFgCatalogFetching
+  } = useGetFgCatalogQuery(undefined, {
+    skip: !needsFullFgCatalog
+  });
+  const catalogFgItems = useMemo(
+    () => (fgCatalogData?.items && fgCatalogData.items.length > 0 ? fgCatalogData.items : fgItems),
+    [fgCatalogData, fgItems]
+  );
+
+  const [createFgItem, { isLoading: isCreatingFg }] = useCreateFgItemMutation();
+  const [updateFgItem, { isLoading: isUpdatingFg }] = useUpdateFgItemMutation();
+  const [createFgRevision, { isLoading: isCreatingFgRevision }] = useCreateFgRevisionMutation();
+  const [deleteFgItem] = useDeleteFgItemMutation();
 
   const [activeFgPreviewTab, setActiveFgPreviewTab] = useState<'details' | 'bom' | 'ecn'>('details');
   const [fgEcnForm, setFgEcnForm] = useState({
@@ -234,8 +294,8 @@ export default function DesignMastersTab({
   const [fgForm, setFgForm] = useState({
     name: '',
     classification: 'COMPONENT' as 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY',
-    categoryCode: DESIGN_COMPONENT_CATEGORIES[0] as string,
-    categoryName: DESIGN_COMPONENT_CATEGORIES[0] as string,
+    categoryCode: '',
+    categoryName: '',
     belongsTo: [] as string[],
     revision: 'Rev 1.0',
     description: '',
@@ -296,6 +356,21 @@ export default function DesignMastersTab({
     {
       skip: currentSubTab !== 'belongs-to' && !fgModal?.isOpen
     }
+  );
+
+  const {
+    data: componentCategoriesData
+  } = useGetDesignComponentCategoriesQuery(
+    { includeInactive: true },
+    { skip: currentSubTab !== 'categories' && currentSubTab !== 'fg' && !fgModal?.isOpen }
+  );
+  const componentCategories = useMemo(
+    () => componentCategoriesData?.categories || [],
+    [componentCategoriesData]
+  );
+  const activeComponentCategories = useMemo(
+    () => componentCategories.filter((c: any) => c.isActive !== false),
+    [componentCategories]
   );
 
   const [createCategory, { isLoading: isCreatingCategory }] = useCreateDesignCategoryMutation();
@@ -484,8 +559,16 @@ export default function DesignMastersTab({
     });
   };
 
-  // Distinct FG values for Excel column filters
+  // Distinct FG values for Excel column filters (Classification uses full-database counts)
   const distinctFgClassifications = useMemo<DistinctValueItem[]>(() => {
+    if (fgData?.classificationCounts) {
+      const counts = fgData.classificationCounts;
+      const list: DistinctValueItem[] = [];
+      if (counts.ASSEMBLY > 0) list.push({ value: 'ASSEMBLY', count: counts.ASSEMBLY });
+      if (counts.COMPONENT > 0) list.push({ value: 'COMPONENT', count: counts.COMPONENT });
+      if (counts.SUB_ASSEMBLY > 0) list.push({ value: 'SUB_ASSEMBLY', count: counts.SUB_ASSEMBLY });
+      return list;
+    }
     const map = new Map<string, number>();
     fgItems.forEach((it: any) => {
       const val = it.classification || 'COMPONENT';
@@ -494,7 +577,7 @@ export default function DesignMastersTab({
     return Array.from(map.entries())
       .map(([value, count]) => ({ value, count }))
       .sort((a, b) => a.value.localeCompare(b.value));
-  }, [fgItems]);
+  }, [fgData?.classificationCounts, fgItems]);
 
   const distinctFgNames = useMemo<DistinctValueItem[]>(() => {
     const map = new Map<string, number>();
@@ -580,17 +663,25 @@ export default function DesignMastersTab({
     let result = [...fgItems];
 
     if (fgSearch.trim()) {
-      const q = fgSearch.toLowerCase().trim();
-      result = result.filter(
-        (it: any) =>
-          it.name?.toLowerCase().includes(q) ||
-          it.description?.toLowerCase().includes(q) ||
-          it.make?.toLowerCase().includes(q) ||
-          it.categoryName?.toLowerCase().includes(q) ||
-          it.revision?.toLowerCase().includes(q) ||
-          it.classification?.toLowerCase().includes(q) ||
-          it.hsnCode?.toLowerCase().includes(q)
-      );
+      const q = fgSearch.trim();
+      result = result.filter((it: any) => {
+        const clsLabel =
+          it.classification === 'ASSEMBLY'
+            ? 'ASSEMBLY Assembly'
+            : it.classification === 'SUB_ASSEMBLY'
+              ? 'SUB_ASSEMBLY Sub-Assembly SubAssembly'
+              : 'COMPONENT Component';
+        return smartMatch(
+          q,
+          it.name,
+          it.description,
+          it.make,
+          it.categoryName,
+          it.revision,
+          clsLabel,
+          it.hsnCode
+        );
+      });
     }
 
     if (fgExcelFilters.classification && fgExcelFilters.classification.length > 0) {
@@ -644,6 +735,7 @@ export default function DesignMastersTab({
   const hasActiveFgFilters = useMemo(() => {
     return (
       Boolean(fgSearch.trim()) ||
+      fgClassificationFilter !== 'ALL' ||
       fgExcelFilters.classification !== null ||
       fgExcelFilters.name !== null ||
       fgExcelFilters.revision !== null ||
@@ -652,10 +744,11 @@ export default function DesignMastersTab({
       fgExcelFilters.hsnCode !== null ||
       fgExcelFilters.status !== null
     );
-  }, [fgSearch, fgExcelFilters]);
+  }, [fgSearch, fgClassificationFilter, fgExcelFilters]);
 
   const handleResetFgFilters = () => {
     setFgSearch('');
+    setFgClassificationFilter('ALL');
     setFgExcelFilters({
       classification: null,
       name: null,
@@ -668,11 +761,11 @@ export default function DesignMastersTab({
     });
     setFgSortField('name');
     setFgSortDirection('asc');
+    setFgPage(1);
   };
 
-  // Excel Actions Dropdown and Bulk Import Modal
+  // Excel Actions Dropdown
   const [isFgExcelMenuOpen, setIsFgExcelMenuOpen] = useState(false);
-  const [isFgBulkImportOpen, setIsFgBulkImportOpen] = useState(false);
   const fgExcelMenuRef = useRef<HTMLDivElement>(null);
 
   // Click outside to close excel dropdown menu
@@ -845,8 +938,8 @@ export default function DesignMastersTab({
     setFgForm({
       name: it.name || '',
       classification: it.classification || 'COMPONENT',
-      categoryCode: it.categoryCode || it.categoryName || DESIGN_COMPONENT_CATEGORIES[0],
-      categoryName: it.categoryName || it.categoryCode || DESIGN_COMPONENT_CATEGORIES[0],
+      categoryCode: it.categoryCode || it.categoryName || '',
+      categoryName: it.categoryName || it.categoryCode || '',
       belongsTo: initialBelongsTo,
       revision: it.revision || 'Rev 1.0',
       description: it.description || '',
@@ -884,8 +977,8 @@ export default function DesignMastersTab({
     setFgForm({
       name: it.name || '',
       classification: it.classification || 'COMPONENT',
-      categoryCode: it.categoryCode || it.categoryName || DESIGN_COMPONENT_CATEGORIES[0],
-      categoryName: it.categoryName || it.categoryCode || DESIGN_COMPONENT_CATEGORIES[0],
+      categoryCode: it.categoryCode || it.categoryName || '',
+      categoryName: it.categoryName || it.categoryCode || '',
       belongsTo: initialBelongsTo,
       revision: nextRev,
       description: it.description || '',
@@ -1107,17 +1200,47 @@ export default function DesignMastersTab({
     setBomSortDirection('asc');
   };
 
+  // Auto-open Master Preview Dossier when navigated via ?preview=<itemCode>
+  useEffect(() => {
+    if (!deepLinkPreviewCode || currentSubTab !== 'fg') return;
+    const targetNorm = deepLinkPreviewCode.trim().toLowerCase();
+    const pool = [...fgItems, ...(fgCatalogData?.items || [])];
+    const matched = pool.find(
+      (it: any) => String(it?.name || '').trim().toLowerCase() === targetNorm
+    );
+    if (matched) {
+      handledDeepLinkRef.current = deepLinkPreviewCode;
+      handleOpenPreviewFg(matched);
+      setDeepLinkPreviewCode('');
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('preview');
+        window.history.replaceState({}, '', url.pathname + url.search);
+      }
+    }
+  }, [deepLinkPreviewCode, currentSubTab, fgItems, fgCatalogData]);
+
+  interface SubAssemblyBreakdownItem {
+    level: number;
+    parentName: string;
+    pathLabel: string;
+    qty: number;
+    uom: string;
+  }
+
   interface BomLineNode {
     key: string;
     level: number;
     rawType: 'FG';
-    itemType: 'COMPONENT' | 'SUB_ASSEMBLY';
+    itemType: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY';
     name: string;
     description: string;
     category: string;
     make: string;
     parentName: string;
     parentUsage: string;
+    path: string[];
+    subAssemblyBreakdown?: SubAssemblyBreakdownItem[];
     quantity: number;
     directQuantity: number;
     uom: string;
@@ -1129,12 +1252,14 @@ export default function DesignMastersTab({
     children?: BomLineNode[];
   }
 
-  // Recursive Multi-Level BOM & Costing Calculator (Components & Sub-Assemblies Only)
+  // Recursive Multi-Level BOM & Costing Calculator (Arbitrary Depth L1/L2/L3... + Leaf Consolidation)
   const multiLevelBomData = useMemo(() => {
     if (!previewFgItem) {
       return {
         tree: [] as BomLineNode[],
         consolidated: [] as BomLineNode[],
+        expandableKeys: [] as string[],
+        maxDepth: 0,
         totalCost: 0,
         totalPartsQty: 0,
         pricedCount: 0,
@@ -1146,10 +1271,13 @@ export default function DesignMastersTab({
     }
 
     const visitedFg = new Set<string>();
+    const expandableKeys: string[] = [];
+    let maxDepth = 0;
 
     const parseChildren = (
       lines: any[],
       parentName: string,
+      parentPath: string[],
       parentQtyMultiplier: number,
       level: number,
       parentKey: string
@@ -1159,16 +1287,24 @@ export default function DesignMastersTab({
       return lines.map((line, idx) => {
         const key = `${parentKey}-${level}-${idx}-${line.itemName || idx}`;
         const directQty = Number(line.quantity || 0);
-        const effectiveQty = directQty * parentQtyMultiplier;
+        const effectiveQty = Number((directQty * parentQtyMultiplier).toFixed(4));
+        if (level > maxDepth) maxDepth = level;
 
-        const childFg = fgItems.find(
+        const childFg = catalogFgItems.find(
           (f: any) =>
             (line.itemId && (f.id === line.itemId || f._id === line.itemId)) ||
             f.name?.toLowerCase().trim() === line.itemName?.toLowerCase().trim()
         );
-        const rawClass = String(childFg?.classification || 'COMPONENT').toUpperCase();
-        const classification: 'COMPONENT' | 'SUB_ASSEMBLY' =
-          rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUB-ASSEMBLY' ? 'SUB_ASSEMBLY' : 'COMPONENT';
+        const rawClass = String(childFg?.classification || 'COMPONENT').toUpperCase().replace(/[-\s]+/g, '_');
+        const classification: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY' =
+          rawClass === 'ASSEMBLY'
+            ? 'ASSEMBLY'
+            : rawClass === 'SUB_ASSEMBLY'
+              ? 'SUB_ASSEMBLY'
+              : 'COMPONENT';
+
+        const nodeName = line.itemName || childFg?.name || 'Component';
+        const nodeUom = line.uom || childFg?.uom || 'NOS';
 
         let nestedChildren: BomLineNode[] = [];
         if (
@@ -1181,11 +1317,16 @@ export default function DesignMastersTab({
           nestedChildren = parseChildren(
             childFg.bomItems,
             childFg.name,
+            [...parentPath, childFg.name],
             effectiveQty,
             level + 1,
             key
           );
           visitedFg.delete(childFg.name);
+        }
+
+        if (nestedChildren.length > 0) {
+          expandableKeys.push(key);
         }
 
         const nestedCost = nestedChildren.reduce((sum, c) => sum + c.extendedCost, 0);
@@ -1199,24 +1340,39 @@ export default function DesignMastersTab({
         const extendedCost =
           nestedChildren.length > 0 ? nestedCost : effectiveQty * ownUnitRate;
         const itemMake = String(childFg?.make || '').trim();
+        const pathLabel = parentPath.join(' › ');
 
         return {
           key,
           level,
           rawType: 'FG',
           itemType: classification,
-          name: line.itemName || childFg?.name || 'Component',
+          name: nodeName,
           description: line.description || childFg?.description || '',
           category:
             childFg?.categoryName ||
             childFg?.categoryCode ||
-            (classification === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component'),
+            (classification === 'ASSEMBLY'
+              ? 'Assembly'
+              : classification === 'SUB_ASSEMBLY'
+                ? 'Sub-Assembly'
+                : 'Component'),
           make: itemMake || '—',
           parentName,
-          parentUsage: `L${level} ${parentName}: ${directQty} ${line.uom || childFg?.uom || 'NOS'}`,
+          parentUsage: `L${level} ${parentName}: ${effectiveQty} ${nodeUom}`,
+          path: parentPath,
+          subAssemblyBreakdown: [
+            {
+              level,
+              parentName,
+              pathLabel,
+              qty: effectiveQty,
+              uom: nodeUom
+            }
+          ],
           quantity: effectiveQty,
           directQuantity: directQty,
-          uom: line.uom || childFg?.uom || 'NOS',
+          uom: nodeUom,
           unitRate,
           extendedCost,
           hasRate: unitRate > 0,
@@ -1227,7 +1383,14 @@ export default function DesignMastersTab({
       });
     };
 
-    const tree = parseChildren(previewFgItem.bomItems || [], previewFgItem.name, 1, 1, 'root');
+    const tree = parseChildren(
+      previewFgItem.bomItems || [],
+      previewFgItem.name,
+      [previewFgItem.name],
+      1,
+      1,
+      'root'
+    );
 
     const flattenNodes = (nodes: BomLineNode[]): BomLineNode[] => {
       const list: BomLineNode[] = [];
@@ -1246,8 +1409,57 @@ export default function DesignMastersTab({
     if (fgCostingMode === 'L2') {
       consolidated = tree;
     } else {
-      // Exploded leaf Components across the entire assembly tree
-      consolidated = allFlat.filter((n) => !n.children || n.children.length === 0);
+      // Consolidate Leaf Components across the entire nested tree (sum qty + per-sub-assembly breakdown)
+      const leafNodes = allFlat.filter((n) => !n.children || n.children.length === 0);
+      const groupedMap = new Map<string, BomLineNode>();
+
+      leafNodes.forEach((leaf) => {
+        const groupKey = leaf.name.trim().toLowerCase();
+        const leafPathLabel = leaf.path.join(' › ');
+        const existing = groupedMap.get(groupKey);
+
+        if (!existing) {
+          groupedMap.set(groupKey, {
+            ...leaf,
+            key: `consolidated-${groupKey}`,
+            subAssemblyBreakdown: [
+              {
+                level: leaf.level,
+                parentName: leaf.parentName,
+                pathLabel: leafPathLabel,
+                qty: leaf.quantity,
+                uom: leaf.uom
+              }
+            ]
+          });
+        } else {
+          const nextQty = Number((existing.quantity + leaf.quantity).toFixed(4));
+          const nextCost = existing.extendedCost + leaf.extendedCost;
+          const breakdown = [...(existing.subAssemblyBreakdown || [])];
+          const sameBranch = breakdown.find(
+            (b) => b.pathLabel === leafPathLabel && b.level === leaf.level
+          );
+          if (sameBranch) {
+            sameBranch.qty = Number((sameBranch.qty + leaf.quantity).toFixed(4));
+          } else {
+            breakdown.push({
+              level: leaf.level,
+              parentName: leaf.parentName,
+              pathLabel: leafPathLabel,
+              qty: leaf.quantity,
+              uom: leaf.uom
+            });
+          }
+          existing.quantity = nextQty;
+          existing.extendedCost = nextCost;
+          existing.subAssemblyBreakdown = breakdown;
+          existing.parentUsage = breakdown
+            .map((b) => `L${b.level} ${b.parentName}: ${b.qty} ${b.uom}`)
+            .join(' | ');
+        }
+      });
+
+      consolidated = Array.from(groupedMap.values());
     }
 
     let totalCost = 0;
@@ -1273,6 +1485,8 @@ export default function DesignMastersTab({
     return {
       tree,
       consolidated,
+      expandableKeys,
+      maxDepth,
       totalCost,
       totalPartsQty: Number(totalPartsQty.toFixed(2)),
       pricedCount,
@@ -1281,7 +1495,7 @@ export default function DesignMastersTab({
       componentCost,
       subAssemblyCost
     };
-  }, [previewFgItem, fgItems, fgCostingMode]);
+  }, [previewFgItem, catalogFgItems, fgCostingMode]);
 
   // BOM Excel-Style Column Filters State
   const [bomExcelFilters, setBomExcelFilters] = useState<{
@@ -1342,8 +1556,14 @@ export default function DesignMastersTab({
   const distinctBomParentUsages = useMemo<DistinctValueItem[]>(() => {
     const map = new Map<string, number>();
     multiLevelBomData.consolidated.forEach((p) => {
-      const val = p.parentUsage?.trim() || 'Direct L2';
-      map.set(val, (map.get(val) || 0) + 1);
+      const entries =
+        p.subAssemblyBreakdown && p.subAssemblyBreakdown.length > 0
+          ? p.subAssemblyBreakdown
+          : [{ parentName: p.parentName || 'Direct' }];
+      const uniqueParents = new Set(entries.map((e) => e.parentName?.trim() || 'Direct'));
+      uniqueParents.forEach((val) => {
+        map.set(val, (map.get(val) || 0) + 1);
+      });
     });
     return Array.from(map.entries())
       .map(([value, count]) => ({ value, count }))
@@ -1368,13 +1588,9 @@ export default function DesignMastersTab({
     let result = [...multiLevelBomData.consolidated];
 
     if (fgBomSearch.trim()) {
-      const q = fgBomSearch.toLowerCase().trim();
-      result = result.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          p.makeOrVendor.toLowerCase().includes(q)
+      const q = fgBomSearch.trim();
+      result = result.filter((p) =>
+        smartMatch(q, p.name, p.description, p.category, p.makeOrVendor, p.parentUsage, p.parentName)
       );
     }
 
@@ -1402,7 +1618,13 @@ export default function DesignMastersTab({
       });
     }
     if (bomExcelFilters.parentUsage && bomExcelFilters.parentUsage.length > 0) {
-      result = result.filter((p) => bomExcelFilters.parentUsage!.includes(p.parentUsage?.trim() || 'Direct L2'));
+      result = result.filter((p) => {
+        const entries =
+          p.subAssemblyBreakdown && p.subAssemblyBreakdown.length > 0
+            ? p.subAssemblyBreakdown
+            : [{ parentName: p.parentName || 'Direct' }];
+        return entries.some((e) => bomExcelFilters.parentUsage!.includes(e.parentName?.trim() || 'Direct'));
+      });
     }
     if (bomExcelFilters.vendorStatus && bomExcelFilters.vendorStatus.length > 0) {
       result = result.filter((p) => {
@@ -1475,44 +1697,154 @@ export default function DesignMastersTab({
     return counts;
   }, [multiLevelBomData.consolidated]);
 
-  // Export BOM to Excel (CSV)
+  const { data: crmMastersData } = useGetCrmMastersQuery(undefined);
+  const designCompanyProfile = useMemo(() => {
+    const c = crmMastersData?.masters?.companyBillingInfo;
+    return normalizeCompanyPdfProfile(
+      c
+        ? {
+            legalName: c.companyName,
+            tagline: c.tagline,
+            logoUrl: c.pdfHeaderBannerUrl || c.logoPlateUrl,
+            iconUrl: c.logoIconUrl,
+            address: c.worksAddress,
+            phone: c.phone,
+            email: c.email,
+            website: c.website,
+            gstin: c.gstin,
+            pan: c.pan
+          }
+        : undefined
+    );
+  }, [crmMastersData]);
+
+  // Export BOM to genuine .xlsx workbook (unified mhExcelExport)
   const handleExportBomExcel = () => {
     if (!previewFgItem) return;
     const parts = multiLevelBomData.consolidated;
-    const headers = [
-      '#',
-      'Component / Item Name',
-      'Description',
-      'Classification',
-      'Category',
-      'Parent Usage',
-      'Total Qty',
-      'UOM',
-      'Unit Rate (INR)',
-      'Extended Cost (INR)'
-    ];
-    const rows = parts.map((p, idx) => [
-      idx + 1,
-      `"${p.name.replace(/"/g, '""')}"`,
-      `"${(p.description || '').replace(/"/g, '""')}"`,
-      p.itemType,
-      `"${(p.category || '').replace(/"/g, '""')}"`,
-      `"${(p.parentUsage || '').replace(/"/g, '""')}"`,
-      p.quantity,
-      p.uom,
-      p.unitRate.toFixed(2),
-      p.extendedCost.toFixed(2)
-    ]);
-    const csvContent =
-      'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${previewFgItem.name}_BOM_Costing_${fgCostingMode}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast('BOM Costing exported to CSV.', 'success');
+    exportMhExcelWorkbook({
+      filePrefix: `MH_BOM_${previewFgItem.name || 'Assembly'}_${fgCostingMode}`,
+      companyName: designCompanyProfile.legalName,
+      sheets: [
+        {
+          name: 'Consolidated BOM',
+          title: `Bill of Materials — ${previewFgItem.name} (${previewFgItem.revision || 'Rev 1.0'})`,
+          subtitle: `Classification: ${previewFgItem.classification || 'ASSEMBLY'} • Costing: ${fgCostingMode}`,
+          headers: [
+            '#',
+            'Component / Drawing No.',
+            'Description',
+            'Classification',
+            'Category',
+            'Sub-Assembly Usage',
+            'Total Qty',
+            'UOM',
+            'Unit Rate (INR)',
+            'Extended Cost (INR)'
+          ],
+          rows: parts.map((p, idx) => [
+            idx + 1,
+            p.name,
+            p.description || '',
+            p.itemType,
+            p.category || '',
+            p.parentUsage || '',
+            Number(p.quantity || 0),
+            p.uom || 'Nos',
+            Number((p.unitRate || 0).toFixed(2)),
+            Number((p.extendedCost || 0).toFixed(2))
+          ])
+        }
+      ]
+    });
+    showToast('All set! BOM exported as Excel (.xlsx).', 'success');
+  };
+
+  // Unified crisp corporate BOM PDF generator (replaces raw window.print())
+  const handlePrintBomPdf = () => {
+    if (!previewFgItem) return;
+    const parts = multiLevelBomData.consolidated;
+    const totalCost = parts.reduce((sum, p) => sum + Number(p.extendedCost || 0), 0);
+    const bodyHtml = `
+      <div class="mh-doc">
+        ${buildMhPdfHeaderHtml({
+          company: designCompanyProfile,
+          documentTitle: 'BILL OF MATERIALS (BOM)',
+          metaRightHtml: `
+            <div class="mh-mono mh-bold" style="color:#ea580c;">${escapePdfHtml(previewFgItem.name)}</div>
+            <div class="mh-muted">Revision: <b>${escapePdfHtml(previewFgItem.revision || 'Rev 1.0')}</b></div>
+          `
+        })}
+        <div class="mh-body">
+          <div class="mh-grid-3">
+            <div class="mh-card">
+              <div class="mh-card-title">Assembly / Part</div>
+              <div class="mh-mono mh-bold">${escapePdfHtml(previewFgItem.name)}</div>
+              ${previewFgItem.description ? `<div class="mh-muted">${escapePdfHtml(previewFgItem.description)}</div>` : ''}
+            </div>
+            <div class="mh-card">
+              <div class="mh-card-title">Classification &amp; Category</div>
+              <div class="mh-bold">${escapePdfHtml(previewFgItem.classification || 'ASSEMBLY')}</div>
+              <div class="mh-muted">${escapePdfHtml(previewFgItem.categoryName || previewFgItem.categoryCode || '—')}</div>
+            </div>
+            <div class="mh-card">
+              <div class="mh-card-title">Summary</div>
+              <div class="mh-kv-row"><span class="mh-kv-k">Total Items:</span><span class="mh-kv-v mh-mono">${parts.length}</span></div>
+              <div class="mh-kv-row"><span class="mh-kv-k">Est. Cost:</span><span class="mh-kv-v mh-mono">₹${totalCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span></div>
+            </div>
+          </div>
+
+          <table class="mh-table">
+            <thead>
+              <tr>
+                <th style="width:5%;" class="mh-center">#</th>
+                <th style="width:24%;">Component / Drawing</th>
+                <th style="width:14%;">Type</th>
+                <th style="width:27%;">Sub-Assembly Usage</th>
+                <th style="width:10%;" class="mh-right">Qty</th>
+                <th style="width:10%;" class="mh-right">Rate (₹)</th>
+                <th style="width:10%;" class="mh-right">Amount (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                parts.length === 0
+                  ? '<tr><td colspan="7" class="mh-center mh-muted">No BOM items attached.</td></tr>'
+                  : parts
+                      .map(
+                        (p, idx) => `
+                      <tr>
+                        <td class="mh-center mh-mono">${idx + 1}</td>
+                        <td>
+                          <div class="mh-bold">${escapePdfHtml(p.name)}</div>
+                          ${p.description ? `<div class="mh-muted">${escapePdfHtml(p.description)}</div>` : ''}
+                        </td>
+                        <td class="mh-mono">${escapePdfHtml(p.itemType)}</td>
+                        <td class="mh-muted">${escapePdfHtml(p.parentUsage || '—')}</td>
+                        <td class="mh-right mh-mono mh-bold">${escapePdfHtml(p.quantity)} ${escapePdfHtml(p.uom)}</td>
+                        <td class="mh-right mh-mono">${Number(p.unitRate || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</td>
+                        <td class="mh-right mh-mono mh-bold">${Number(p.extendedCost || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</td>
+                      </tr>`
+                      )
+                      .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+        ${buildMhPdfFooterHtml({
+          company: designCompanyProfile,
+          documentNumber: `${previewFgItem.name} (${previewFgItem.revision || 'Rev 1.0'})`,
+          leftSignatoryLabel: 'Prepared By (Design)',
+          rightSignatoryLabel: 'Approved By (Engineering)'
+        })}
+      </div>
+    `;
+    printMhHtmlDocument({
+      documentTitle: `MH_BOM_${previewFgItem.name || 'Assembly'}`,
+      bodyHtml,
+      orientation: 'portrait',
+      marginMm: 8
+    });
   };
 
   // Toggle tree node expansion
@@ -1929,6 +2261,26 @@ export default function DesignMastersTab({
             )}
           </Link>
 
+          {/* Category Master Sub-Tab */}
+          <Link
+            href="/design/masters/categories"
+            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'categories'
+              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
+              }`}
+          >
+            <Layers size={14} />
+            <span>Category</span>
+            {componentCategories.length > 0 && (
+              <span
+                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${currentSubTab === 'categories' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
+                  }`}
+              >
+                {componentCategories.length}
+              </span>
+            )}
+          </Link>
+
           {/* Belongs To */}
           <Link
             href="/design/masters/belongs-to"
@@ -2025,6 +2377,48 @@ export default function DesignMastersTab({
       {/* SUB-TAB 2: FG ITEMS */}
       {currentSubTab === 'fg' && (
         <div className="space-y-4">
+          {/* Quick Classification Filter Pills (All / Components / Sub-Assemblies / Assemblies with Live DB Counts) */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { key: 'ALL', label: 'All Items', count: fgClassificationCounts.ALL },
+                { key: 'COMPONENT', label: 'Components', count: fgClassificationCounts.COMPONENT },
+                { key: 'SUB_ASSEMBLY', label: 'Sub-Assemblies', count: fgClassificationCounts.SUB_ASSEMBLY },
+                { key: 'ASSEMBLY', label: 'Assemblies', count: fgClassificationCounts.ASSEMBLY }
+              ] as const
+            ).map((pill) => {
+              const isActive =
+                fgExcelFilters.classification && fgExcelFilters.classification.length > 0
+                  ? fgExcelFilters.classification.length === 1 && fgExcelFilters.classification[0] === pill.key
+                  : fgClassificationFilter === pill.key;
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => {
+                    setFgClassificationFilter(pill.key);
+                    setFgExcelFilters((prev) => ({ ...prev, classification: null }));
+                    setFgPage(1);
+                  }}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    isActive
+                      ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{pill.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    {pill.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Dedicated In-Line Table Action Toolbar (Search on Left, Add New & Reset on Right) */}
           <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
             {/* Left: Dedicated In-Line Search Bar */}
@@ -2032,7 +2426,7 @@ export default function DesignMastersTab({
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search design drawings by name, classification, revision, category, HSN..."
+                placeholder="Search components, sub-assemblies, assemblies by name, code, category, HSN..."
                 value={fgSearch}
                 onChange={(e) => setFgSearch(e.target.value)}
                 className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-hidden focus:bg-white focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 font-medium transition-all"
@@ -2155,7 +2549,15 @@ export default function DesignMastersTab({
                         columnKey="classification"
                         distinctValues={distinctFgClassifications}
                         selectedValues={fgExcelFilters.classification}
-                        onFilterChange={(selected) => setFgExcelFilters((prev) => ({ ...prev, classification: selected }))}
+                        onFilterChange={(selected) => {
+                          setFgExcelFilters((prev) => ({ ...prev, classification: selected }));
+                          if (selected && selected.length === 1 && (selected[0] === 'COMPONENT' || selected[0] === 'SUB_ASSEMBLY' || selected[0] === 'ASSEMBLY')) {
+                            setFgClassificationFilter(selected[0]);
+                          } else {
+                            setFgClassificationFilter('ALL');
+                          }
+                          setFgPage(1);
+                        }}
                         currentSortField={fgSortField}
                         currentSortDirection={fgSortDirection}
                         onSortChange={handleFgSortChange}
@@ -2548,6 +2950,11 @@ export default function DesignMastersTab({
             />
           </div>
         </div>
+      )}
+
+      {/* SUB-TAB: CUSTOM CATEGORY MASTER */}
+      {currentSubTab === 'categories' && (
+        <DesignComponentCategorySubTab onToast={showToast} />
       )}
 
       {/* SUB-TAB 3: BELONGS TO */}
@@ -3093,10 +3500,10 @@ export default function DesignMastersTab({
                           </SmartSelect>
                         </div>
 
-                        {/* Category (Compulsory) */}
+                        {/* Category (Compulsory — Live from Design Category Master) */}
                         <div>
                           <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                            Category *
+                            Category<span className="text-red-500 font-bold ml-0.5">*</span>
                           </label>
                           <SmartSelect
                             required
@@ -3108,12 +3515,24 @@ export default function DesignMastersTab({
                                 categoryName: e.target.value
                               });
                             }}
-                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500 truncate"
+                            className={`w-full px-2.5 py-2 bg-slate-50 border rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:border-orange-500 truncate ${
+                              !fgForm.categoryName ? 'border-slate-200 border-l-2 border-l-red-400' : 'border-slate-200'
+                            }`}
                           >
-                            <option value="">Select Category...</option>
-                            {DESIGN_COMPONENT_CATEGORIES.map((cat) => (
-                              <option key={cat} value={cat}>
-                                {cat}
+                            <option value="">
+                              {activeComponentCategories.length === 0
+                                ? 'No categories yet — add in Masters > Category'
+                                : 'Select Category...'}
+                            </option>
+                            {fgForm.categoryName &&
+                              !activeComponentCategories.some(
+                                (c: any) => c.name.toLowerCase() === fgForm.categoryName.toLowerCase()
+                              ) && (
+                                <option value={fgForm.categoryName}>{fgForm.categoryName}</option>
+                              )}
+                            {activeComponentCategories.map((cat: any) => (
+                              <option key={cat.id || cat.name} value={cat.name}>
+                                {cat.name}
                               </option>
                             ))}
                           </SmartSelect>
@@ -3514,7 +3933,8 @@ export default function DesignMastersTab({
                       parentDrawingName={fgForm.name}
                       bomItems={fgForm.bomItems}
                       rmItems={rmItems}
-                      fgItems={fgItems}
+                      fgItems={catalogFgItems}
+                      isCatalogLoading={isFgCatalogLoading || isFgCatalogFetching}
                       onAddBomItem={handleAddBomItem}
                       onRemoveBomItem={handleRemoveBomItem}
                       onUpdateBomItem={handleUpdateBomItem}
@@ -3609,7 +4029,7 @@ export default function DesignMastersTab({
                     if (previewFgItem.pdfUrl) {
                       window.open(previewFgItem.pdfUrl, '_blank');
                     } else {
-                      window.print();
+                      handlePrintBomPdf();
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 transition-colors cursor-pointer"
@@ -3802,7 +4222,7 @@ export default function DesignMastersTab({
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {previewFgItem.bomItems.map((bItem: any, bIdx: number) => {
-                              const matchedChild = fgItems.find(
+                              const matchedChild = catalogFgItems.find(
                                 (f: any) =>
                                   (bItem.itemId && (f.id === bItem.itemId || f._id === bItem.itemId)) ||
                                   f.name?.toLowerCase().trim() === bItem.itemName?.toLowerCase().trim()
@@ -3971,79 +4391,6 @@ export default function DesignMastersTab({
                       />
                       <span>{previewFgItem.isActive ? 'Active Design' : 'Deactivated'}</span>
                     </span>
-                  </div>
-
-                  {/* Where-Used / BOM Attachments & Transaction Footprint */}
-                  <div className="pt-2">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-2.5 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <Layers size={14} className="text-orange-500" />
-                        <span>Where-Used &amp; BOM Attachments</span>
-                      </span>
-                      {fgWhereUsedData?.bomCheck && (
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${fgWhereUsedData.bomCheck.isAttached
-                            ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            }`}
-                        >
-                          {fgWhereUsedData.bomCheck.isAttached
-                            ? `Attached to ${fgWhereUsedData.bomCheck.count} BOM(s)`
-                            : 'Zero BOM Attachments'}
-                        </span>
-                      )}
-                    </span>
-
-                    <div className="space-y-2.5">
-                      {isFgWhereUsedFetching ? (
-                        <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-center text-xs text-slate-500 font-medium">
-                          Loading BOM attachment references...
-                        </div>
-                      ) : fgWhereUsedData?.bomCheck?.isAttached ? (
-                        <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs">
-                          <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-700">
-                            <span>Attached Higher-Level Assembly / Project BOM</span>
-                            <span>Quantity Required</span>
-                          </div>
-                          <div className="divide-y divide-slate-100 max-h-36 overflow-y-auto text-xs">
-                            {fgWhereUsedData.bomCheck.attachments.map((att: any, aIdx: number) => (
-                              <div key={aIdx} className="px-3.5 py-2 flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <span className="px-1.5 py-0.5 bg-slate-100 rounded text-[10px] font-bold text-slate-600">
-                                    {att.classification || att.type}
-                                  </span>
-                                  <span className="font-bold text-slate-900">{att.name || att.assemblyName}</span>
-                                </div>
-                                <span className="font-semibold text-slate-700 text-[11px]">
-                                  {att.quantity} {att.uom || 'Nos'}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-medium flex items-center gap-2">
-                          <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                          <span>Not attached to any higher-level BOM. (Safe to delete if no past transactions exist).</span>
-                        </div>
-                      )}
-
-                      {fgWhereUsedData?.txCheck && (
-                        <div
-                          className={`p-3 rounded-xl border text-xs font-medium flex items-center justify-between ${fgWhereUsedData.txCheck.hasTransactions
-                            ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                            : 'bg-slate-50 border-slate-200 text-slate-600'
-                            }`}
-                        >
-                          <span className="font-bold">Transaction History:</span>
-                          <span className="text-[11px]">
-                            {fgWhereUsedData.txCheck.hasTransactions
-                              ? `${fgWhereUsedData.txCheck.summary} (Deactivation only)`
-                              : 'No past transactions (Clean record)'}
-                          </span>
-                        </div>
-                      )}
-                    </div>
                   </div>
 
                   {/* Record Audit & Universal Action Tracking Trail */}
@@ -4482,10 +4829,10 @@ export default function DesignMastersTab({
                                 />
                               </th>
 
-                              {/* Parent Usages Column with Excel Filter */}
-                              <th className="py-2.5 px-3 min-w-[180px]">
+                              {/* Sub-Assembly Breakdown Column with Excel Filter */}
+                              <th className="py-2.5 px-3 min-w-[230px]">
                                 <ExcelColumnFilter
-                                  title="Parent Usages"
+                                  title="Sub-Assembly Breakdown"
                                   columnKey="parentUsage"
                                   distinctValues={distinctBomParentUsages}
                                   selectedValues={bomExcelFilters.parentUsage}
@@ -4603,9 +4950,34 @@ export default function DesignMastersTab({
                                     </span>
                                   </td>
                                   <td className="py-2.5 px-3">
-                                    <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 text-slate-700 border border-slate-200">
-                                      {part.parentUsage || `L${part.level} ${part.parentName}`}
-                                    </span>
+                                    <div className="flex flex-col gap-1">
+                                      {(part.subAssemblyBreakdown && part.subAssemblyBreakdown.length > 0
+                                        ? part.subAssemblyBreakdown
+                                        : [
+                                            {
+                                              level: part.level,
+                                              parentName: part.parentName,
+                                              pathLabel: part.parentName,
+                                              qty: part.quantity,
+                                              uom: part.uom
+                                            }
+                                          ]
+                                      ).map((entry, bIdx) => (
+                                        <div
+                                          key={`${entry.pathLabel}-${bIdx}`}
+                                          title={entry.pathLabel}
+                                          className="inline-flex items-center justify-between gap-2 px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 text-slate-700 border border-slate-200 max-w-[260px]"
+                                        >
+                                          <span className="truncate">
+                                            <span className="font-extrabold text-purple-700">L{entry.level}</span>{' '}
+                                            {entry.parentName}
+                                          </span>
+                                          <span className="font-extrabold text-slate-900 shrink-0">
+                                            {Number(entry.qty.toFixed(3))} {entry.uom}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
                                   </td>
                                   <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
                                     {part.quantity} {part.uom}
@@ -4650,51 +5022,108 @@ export default function DesignMastersTab({
 
                     {/* VIEW 2: HIERARCHICAL TREE VIEW */}
                     {fgBomViewMode === 'tree' && (
-                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2.5">
+                        {multiLevelBomData.tree.length > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                            <div className="flex items-center gap-2 text-[11px] font-bold text-slate-600">
+                              <span className="px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 font-mono">
+                                Depth: L1 – L{Math.max(1, multiLevelBomData.maxDepth)}
+                              </span>
+                              <span>Nested Assembly &amp; Sub-Assembly Hierarchy</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedTreeNodes({})}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white text-slate-700 border border-slate-200 hover:bg-slate-100 cursor-pointer transition-colors"
+                              >
+                                Expand All
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const collapsed: Record<string, boolean> = {};
+                                  multiLevelBomData.expandableKeys.forEach((k) => {
+                                    collapsed[k] = false;
+                                  });
+                                  setExpandedTreeNodes(collapsed);
+                                }}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white text-slate-700 border border-slate-200 hover:bg-slate-100 cursor-pointer transition-colors"
+                              >
+                                Collapse All
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         {multiLevelBomData.tree.length === 0 ? (
                           <div className="py-6 text-center text-xs text-slate-400">
                             No tree nodes to display.
                           </div>
                         ) : (
                           (() => {
+                            const depthIndentClasses = [
+                              'ml-0',
+                              'ml-5 border-l-2 border-l-purple-300',
+                              'ml-10 border-l-2 border-l-sky-300',
+                              'ml-14 border-l-2 border-l-emerald-300',
+                              'ml-20 border-l-2 border-l-amber-300',
+                              'ml-24 border-l-2 border-l-slate-300'
+                            ];
+
                             const renderNode = (node: BomLineNode, depth: number = 0) => {
-                              const hasChildren = node.children && node.children.length > 0;
+                              const hasChildren = Boolean(node.children && node.children.length > 0);
                               const isExpanded = expandedTreeNodes[node.key] !== false; // default open
+                              const indentClass = depthIndentClasses[Math.min(depth, depthIndentClasses.length - 1)];
 
                               return (
                                 <div key={node.key} className="space-y-1">
                                   <div
-                                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${depth === 0
-                                      ? 'bg-white border-slate-200 shadow-2xs'
-                                      : 'bg-white/80 border-slate-200'
-                                      }`}
-                                    style={{ marginLeft: `${depth * 20}px` }}
+                                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${indentClass} ${
+                                      depth === 0
+                                        ? 'bg-white border-slate-200 shadow-2xs'
+                                        : 'bg-white/90 border-slate-200'
+                                    }`}
                                   >
                                     <div className="flex items-center gap-2 min-w-0">
                                       {hasChildren ? (
                                         <button
                                           type="button"
                                           onClick={() => toggleTreeNode(node.key)}
-                                          className="p-1 rounded-md text-slate-400 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
+                                          className="p-1 rounded-md text-slate-400 hover:text-slate-800 hover:bg-slate-100 cursor-pointer shrink-0"
                                         >
                                           {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                                         </button>
                                       ) : (
-                                        <div className="w-5.5" />
+                                        <div className="w-5 shrink-0" />
                                       )}
 
                                       <span
-                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${node.itemType === 'SUB_ASSEMBLY'
-                                          ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                          : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                          }`}
+                                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase border shrink-0 ${
+                                          node.itemType === 'ASSEMBLY'
+                                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                            : node.itemType === 'SUB_ASSEMBLY'
+                                              ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                              : 'bg-sky-50 text-sky-700 border-sky-200'
+                                        }`}
                                       >
-                                        L{node.level} • {node.itemType === 'SUB_ASSEMBLY' ? 'Sub-Assembly' : 'Component'}
+                                        L{node.level} •{' '}
+                                        {node.itemType === 'ASSEMBLY'
+                                          ? 'Assembly'
+                                          : node.itemType === 'SUB_ASSEMBLY'
+                                            ? 'Sub-Assembly'
+                                            : 'Component'}
                                       </span>
 
                                       <span className="font-bold text-xs text-slate-900 truncate">
                                         {node.name}
                                       </span>
+
+                                      {hasChildren && (
+                                        <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                                          {node.children!.length} {node.children!.length === 1 ? 'child' : 'children'}
+                                        </span>
+                                      )}
 
                                       {node.category && (
                                         <span className="text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 hidden md:inline truncate max-w-[160px]">
@@ -4716,9 +5145,16 @@ export default function DesignMastersTab({
                                     </div>
 
                                     <div className="flex items-center gap-4 shrink-0 font-mono text-xs">
-                                      <span className="text-slate-700 font-semibold">
-                                        Qty: <strong className="text-slate-900">{node.quantity}</strong> {node.uom}
-                                      </span>
+                                      <div className="text-right">
+                                        <span className="text-slate-700 font-semibold">
+                                          Qty: <strong className="text-slate-900">{node.quantity}</strong> {node.uom}
+                                        </span>
+                                        {node.level > 1 && node.directQuantity !== node.quantity && (
+                                          <div className="text-[9px] text-slate-400">
+                                            ({node.directQuantity}/parent)
+                                          </div>
+                                        )}
+                                      </div>
 
                                       <span className="text-slate-700 hidden sm:inline">
                                         Rate: {node.hasRate ? `₹${node.unitRate.toFixed(2)}` : 'No Rate'}
@@ -5356,7 +5792,7 @@ export default function DesignMastersTab({
       <FgBulkImportModal
         isOpen={isFgBulkImportOpen}
         onClose={() => setIsFgBulkImportOpen(false)}
-        existingItems={fgItems}
+        existingItems={catalogFgItems}
         onSuccess={() => {
           refetchFg();
           refetchCategories();

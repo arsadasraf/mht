@@ -576,7 +576,7 @@ export const downloadIqcReportExcel = async (req, res, next) => {
 
     const safeGrn = grnNumber.replace(/[^A-Za-z0-9_-]/g, '_');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="IQC_Report_${safeGrn}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="MH_IQC_Report_${safeGrn}.xlsx"`);
     return res.send(Buffer.from(buffer));
   } catch (error) {
     next(error);

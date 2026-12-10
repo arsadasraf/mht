@@ -635,6 +635,204 @@ export const deleteDesignCategory = async (req, res, next) => {
   }
 };
 
+// =========================================================================
+// DESIGN COMPONENT CATEGORIES (CUSTOM CATEGORY MASTER — ZERO HARDCODING)
+// =========================================================================
+export const getDesignComponentCategories = async (req, res, next) => {
+  try {
+    const { search, includeInactive } = req.query;
+    const where = {};
+
+    if (includeInactive !== 'true' && includeInactive !== true) {
+      where.isActive = true;
+    }
+
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      where.OR = [
+        { name: { contains: q, mode: 'insensitive' } },
+        { description: { contains: q, mode: 'insensitive' } }
+      ];
+    }
+
+    const categories = await prisma.designComponentCategory.findMany({
+      where,
+      orderBy: [{ name: 'asc' }]
+    });
+
+    res.status(200).json({
+      success: true,
+      count: categories.length,
+      categories: categories.map((c) => ({ ...c, _id: c.id }))
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createDesignComponentCategory = async (req, res, next) => {
+  try {
+    const { name, description, isActive } = req.body;
+    const actorName = getActorName(req.user);
+
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category Name is compulsory.'
+      });
+    }
+
+    const existing = await prisma.designComponentCategory.findFirst({
+      where: { name: { equals: cleanName, mode: 'insensitive' } }
+    });
+
+    if (existing) {
+      return res.status(400).json({
+        success: false,
+        message: `Category "${existing.name}" already exists. Please enter a unique name.`
+      });
+    }
+
+    const created = await prisma.designComponentCategory.create({
+      data: {
+        name: cleanName,
+        description: String(description || '').trim(),
+        isActive: isActive !== undefined ? Boolean(isActive) : true,
+        createdById: req.user?.id || null,
+        createdByName: actorName,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'CREATE_DESIGN_COMPONENT_CATEGORY',
+      module: 'design',
+      entity: 'DesignComponentCategory',
+      entityId: created.id,
+      notes: `Created Design Category "${created.name}"`
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `All set! Category "${created.name}" created.`,
+      category: { ...created, _id: created.id }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateDesignComponentCategory = async (req, res, next) => {
+  try {
+    const id = req.params.id || req.body.id;
+    const { name, description, isActive } = req.body;
+    const actorName = getActorName(req.user);
+
+    const existing = await prisma.designComponentCategory.findUnique({
+      where: { id }
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found.'
+      });
+    }
+
+    const cleanName = name !== undefined ? String(name).trim() : existing.name;
+    if (!cleanName) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category Name cannot be empty.'
+      });
+    }
+
+    if (cleanName.toLowerCase() !== existing.name.toLowerCase()) {
+      const duplicate = await prisma.designComponentCategory.findFirst({
+        where: {
+          name: { equals: cleanName, mode: 'insensitive' },
+          id: { not: id }
+        }
+      });
+      if (duplicate) {
+        return res.status(400).json({
+          success: false,
+          message: `Category "${duplicate.name}" already exists. Please choose a different name.`
+        });
+      }
+    }
+
+    const updated = await prisma.designComponentCategory.update({
+      where: { id },
+      data: {
+        name: cleanName,
+        description: description !== undefined ? String(description).trim() : existing.description,
+        isActive: isActive !== undefined ? Boolean(isActive) : existing.isActive,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'UPDATE_DESIGN_COMPONENT_CATEGORY',
+      module: 'design',
+      entity: 'DesignComponentCategory',
+      entityId: updated.id,
+      notes: `Updated Design Category "${updated.name}"`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Great! Category "${updated.name}" updated.`,
+      category: { ...updated, _id: updated.id }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteDesignComponentCategory = async (req, res, next) => {
+  try {
+    const id = req.params.id || req.body.id;
+    const actorName = getActorName(req.user);
+
+    const existing = await prisma.designComponentCategory.findUnique({
+      where: { id }
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Category not found.'
+      });
+    }
+
+    await prisma.designComponentCategory.delete({
+      where: { id }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'DELETE_DESIGN_COMPONENT_CATEGORY',
+      module: 'design',
+      entity: 'DesignComponentCategory',
+      entityId: id,
+      notes: `Deleted Design Category "${existing.name}" by ${actorName}`
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Category "${existing.name}" deleted.`
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const createOrUpdateDesignItem = async (req, res, next) => {
   try {
     const body = req.body;

@@ -13,6 +13,7 @@ import {
   X,
   Sparkles,
   Upload,
+  Trash2,
   Image as ImageIcon,
   Users,
   Sliders,
@@ -24,9 +25,9 @@ import CategoriesMasterSubTab from './CategoriesMasterSubTab';
 import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/ui/ModuleGovernanceSettings';
 import {
   useGetCrmMastersQuery,
-  useUpdateCrmMastersMutation,
-  useLazyGetS3PresignedUploadQuery
+  useUpdateCrmMastersMutation
 } from '../api/crmApi';
+import { useUploadDirectToS3Mutation } from '../../purchase/api/purchaseApi';
 
 export default function CrmMastersTab({
   initialSubTab,
@@ -64,7 +65,7 @@ export default function CrmMastersTab({
     skip: activeSubTab === 'customers' || activeSubTab === 'categories'
   });
   const [updateCrmMasters, { isLoading: isSaving }] = useUpdateCrmMastersMutation();
-  const [triggerGetUploadUrl] = useLazyGetS3PresignedUploadQuery();
+  const [uploadDirectToS3] = useUploadDirectToS3Mutation();
 
   const [isUploadingLogoS3, setIsUploadingLogoS3] = useState<string | null>(null);
   const [isPdfPreviewOpen, setIsPdfPreviewOpen] = useState(false);
@@ -158,9 +159,9 @@ export default function CrmMastersTab({
           authorizedSignatory: cbi.authorizedSignatory ?? '',
           signatoryPhone: cbi.signatoryPhone ?? cbi.phone ?? '',
           standardTerms: cbi.standardTerms ?? '',
-          logoIconUrl: cbi.logoIconUrl || '/branding/mh_icon.png',
-          logoPlateUrl: cbi.logoPlateUrl || '/branding/mh_logo_plate.png',
-          pdfHeaderBannerUrl: cbi.pdfHeaderBannerUrl || cbi.logoPlateUrl || '/branding/mh_logo_plate.png',
+          logoIconUrl: cbi.logoIconUrl !== undefined ? cbi.logoIconUrl : '',
+          logoPlateUrl: cbi.logoPlateUrl !== undefined ? cbi.logoPlateUrl : '',
+          pdfHeaderBannerUrl: cbi.pdfHeaderBannerUrl !== undefined ? cbi.pdfHeaderBannerUrl : (cbi.logoPlateUrl ?? ''),
           pdfPhotos: Array.isArray(cbi.pdfPhotos)
             ? cbi.pdfPhotos
             : Array.isArray(cbi.pdfBannerPhotos)
@@ -247,7 +248,7 @@ export default function CrmMastersTab({
     });
   };
 
-  // Upload Company Logo / Branding Directly to S3 Bucket
+  // Upload Company Logo / Branding Strictly to S3 Bucket & Auto-Persist
   const handleUploadCompanyLogo = async (
     e: React.ChangeEvent<HTMLInputElement>,
     field: 'logoPlateUrl' | 'logoIconUrl'
@@ -257,62 +258,86 @@ export default function CrmMastersTab({
 
     if (!file.type.startsWith('image/')) {
       showToast('Please select a valid image file (PNG, JPG, SVG, WebP).', 'error');
+      e.target.value = '';
       return;
     }
 
     setIsUploadingLogoS3(field);
     try {
-      // 1. Instant high-quality preview
-      const dataUrl = await readFileAsDataURL(file);
-      setMasters((prev: any) => ({
-        ...prev,
-        companyBillingInfo: {
-          ...prev.companyBillingInfo,
-          [field]: dataUrl,
-          ...(field === 'logoPlateUrl' ? { pdfHeaderBannerUrl: dataUrl } : {})
-        }
-      }));
-
-      // 2. Upload to AWS S3 bucket
+      const base64Data = await readFileAsDataURL(file);
       const sanitizedName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const s3Key = `crm/branding/${field}_${Date.now()}_${sanitizedName}`;
+      const folder = field === 'logoPlateUrl' ? 'logos' : 'icons';
+      const s3Key = `crm/company/branding/${folder}/${Date.now()}_${sanitizedName}`;
 
-      let finalUrl = dataUrl;
-      try {
-        const res = await triggerGetUploadUrl({
-          key: s3Key,
-          contentType: file.type || 'image/png'
-        }).unwrap();
+      const uploadRes = await uploadDirectToS3({
+        key: s3Key,
+        contentType: file.type || 'image/png',
+        base64Data
+      }).unwrap();
 
-        if (res?.url && !(res as any).isMock && !res.url.startsWith('/api/')) {
-          const putRes = await fetch(res.url, {
-            method: 'PUT',
-            headers: { 'Content-Type': file.type || 'image/png' },
-            body: file
-          });
-          if (putRes.ok) {
-            finalUrl = `https://${res.bucket || 'aws-mht'}.s3.${process.env.NEXT_PUBLIC_AWS_REGION || 'ap-south-2'}.amazonaws.com/${s3Key}`;
-          }
-        }
-      } catch {
-        // Retain dataUrl fallback
+      const finalUrl = uploadRes?.permanentUrl || uploadRes?.url || uploadRes?.s3Url;
+      if (!finalUrl) {
+        throw new Error('S3 upload did not return a valid file URL.');
       }
 
+      const nextCompanyBillingInfo = {
+        ...masters.companyBillingInfo,
+        [field]: finalUrl,
+        ...(field === 'logoPlateUrl' ? { pdfHeaderBannerUrl: finalUrl } : {})
+      };
+
       setMasters((prev: any) => ({
         ...prev,
-        companyBillingInfo: {
-          ...prev.companyBillingInfo,
-          [field]: finalUrl,
-          ...(field === 'logoPlateUrl' ? { pdfHeaderBannerUrl: finalUrl } : {})
-        }
+        companyBillingInfo: nextCompanyBillingInfo
       }));
 
-      showToast(`All set! ${field === 'logoPlateUrl' ? 'Company Logo' : 'Circular Emblem'} uploaded to S3 bucket. Click "Save Company Info" to persist.`, 'success');
+      await updateCrmMasters({
+        companyBillingInfo: nextCompanyBillingInfo,
+        prefixLockPolicy: masters.prefixLockPolicy
+      }).unwrap();
+
+      showToast(
+        `All set! ${field === 'logoPlateUrl' ? 'Company Logo' : 'Circular Emblem'} uploaded to S3 and saved.`,
+        'success'
+      );
+      refetch();
     } catch (err: any) {
-      showToast(err.message || 'Failed to upload logo to S3.', 'error');
+      showToast(err?.data?.message || err?.message || "We couldn't upload that image to S3 right now. Please try again.", 'error');
     } finally {
       setIsUploadingLogoS3(null);
       e.target.value = '';
+    }
+  };
+
+  // Delete Company Logo / Emblem & Auto-Persist
+  const handleDeleteCompanyLogo = async (field: 'logoPlateUrl' | 'logoIconUrl') => {
+    setIsUploadingLogoS3(field);
+    try {
+      const nextCompanyBillingInfo = {
+        ...masters.companyBillingInfo,
+        [field]: '',
+        ...(field === 'logoPlateUrl' ? { pdfHeaderBannerUrl: '' } : {})
+      };
+
+      setMasters((prev: any) => ({
+        ...prev,
+        companyBillingInfo: nextCompanyBillingInfo
+      }));
+
+      await updateCrmMasters({
+        companyBillingInfo: nextCompanyBillingInfo,
+        prefixLockPolicy: masters.prefixLockPolicy
+      }).unwrap();
+
+      showToast(
+        `All set! ${field === 'logoPlateUrl' ? 'Company Logo' : 'Circular Emblem'} removed.`,
+        'success'
+      );
+      refetch();
+    } catch (err: any) {
+      showToast(err?.data?.message || "We couldn't remove that image right now. Please try again.", 'error');
+    } finally {
+      setIsUploadingLogoS3(null);
     }
   };
 
@@ -598,61 +623,115 @@ export default function CrmMastersTab({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3.5 flex-1">
                 {/* Tile 1: Nameplate Logo */}
                 <div className="group relative rounded-2xl bg-slate-50 border border-slate-200 p-3 flex flex-col justify-between gap-2 hover:border-orange-300 transition-colors">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-slate-700">Nameplate</span>
-                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold cursor-pointer transition-all shadow-2xs">
-                      {isUploadingLogoS3 === 'logoPlateUrl' ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Upload className="w-3 h-3" />
+                    <div className="flex items-center gap-1.5">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold cursor-pointer transition-all shadow-2xs">
+                        {isUploadingLogoS3 === 'logoPlateUrl' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Upload className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isUploadingLogoS3 === 'logoPlateUrl'
+                            ? 'Saving...'
+                            : masters.companyBillingInfo?.logoPlateUrl
+                            ? 'Edit'
+                            : 'Upload'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                          disabled={isUploadingLogoS3 !== null}
+                          onChange={(e) => handleUploadCompanyLogo(e, 'logoPlateUrl')}
+                          className="hidden"
+                        />
+                      </label>
+                      {masters.companyBillingInfo?.logoPlateUrl && (
+                        <button
+                          type="button"
+                          disabled={isUploadingLogoS3 !== null}
+                          onClick={() => handleDeleteCompanyLogo('logoPlateUrl')}
+                          title="Delete Nameplate Logo"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-red-50 text-red-600 border border-slate-200 hover:border-red-300 text-[11px] font-bold cursor-pointer transition-all shadow-2xs disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
                       )}
-                      <span>{isUploadingLogoS3 === 'logoPlateUrl' ? 'Uploading...' : 'Change'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/svg+xml,image/webp"
-                        disabled={isUploadingLogoS3 !== null}
-                        onChange={(e) => handleUploadCompanyLogo(e, 'logoPlateUrl')}
-                        className="hidden"
-                      />
-                    </label>
+                    </div>
                   </div>
                   <div className="h-24 rounded-xl bg-white border border-slate-200/80 p-2 flex items-center justify-center overflow-hidden">
-                    <img
-                      src={masters.companyBillingInfo?.logoPlateUrl || '/branding/mh_logo_plate.png'}
-                      alt="Nameplate Logo"
-                      className="max-h-full max-w-full object-contain"
-                    />
+                    {masters.companyBillingInfo?.logoPlateUrl ? (
+                      <img
+                        src={masters.companyBillingInfo.logoPlateUrl}
+                        alt="Nameplate Logo"
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 text-slate-400">
+                        <ImageIcon className="w-5 h-5" />
+                        <span className="text-[10px] font-semibold">No logo uploaded</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 {/* Tile 2: Emblem / Icon */}
                 <div className="group relative rounded-2xl bg-slate-50 border border-slate-200 p-3 flex flex-col justify-between gap-2 hover:border-orange-300 transition-colors">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-slate-700">Emblem</span>
-                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold cursor-pointer transition-all shadow-2xs">
-                      {isUploadingLogoS3 === 'logoIconUrl' ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Upload className="w-3 h-3" />
+                    <div className="flex items-center gap-1.5">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-orange-500 text-slate-700 hover:text-white border border-slate-200 hover:border-orange-500 text-[11px] font-bold cursor-pointer transition-all shadow-2xs">
+                        {isUploadingLogoS3 === 'logoIconUrl' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Upload className="w-3 h-3" />
+                        )}
+                        <span>
+                          {isUploadingLogoS3 === 'logoIconUrl'
+                            ? 'Saving...'
+                            : masters.companyBillingInfo?.logoIconUrl
+                            ? 'Edit'
+                            : 'Upload'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                          disabled={isUploadingLogoS3 !== null}
+                          onChange={(e) => handleUploadCompanyLogo(e, 'logoIconUrl')}
+                          className="hidden"
+                        />
+                      </label>
+                      {masters.companyBillingInfo?.logoIconUrl && (
+                        <button
+                          type="button"
+                          disabled={isUploadingLogoS3 !== null}
+                          onClick={() => handleDeleteCompanyLogo('logoIconUrl')}
+                          title="Delete Emblem Icon"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-red-50 text-red-600 border border-slate-200 hover:border-red-300 text-[11px] font-bold cursor-pointer transition-all shadow-2xs disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
                       )}
-                      <span>{isUploadingLogoS3 === 'logoIconUrl' ? 'Uploading...' : 'Change'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/svg+xml,image/webp"
-                        disabled={isUploadingLogoS3 !== null}
-                        onChange={(e) => handleUploadCompanyLogo(e, 'logoIconUrl')}
-                        className="hidden"
-                      />
-                    </label>
+                    </div>
                   </div>
                   <div className="h-24 rounded-xl bg-white border border-slate-200/80 p-2 flex items-center justify-center overflow-hidden">
-                    <div className="w-16 h-16 rounded-full bg-slate-50 border border-slate-200 p-1 flex items-center justify-center">
-                      <img
-                        src={masters.companyBillingInfo?.logoIconUrl || '/branding/mh_icon.png'}
-                        alt="Emblem"
-                        className="w-full h-full object-contain rounded-full"
-                      />
-                    </div>
+                    {masters.companyBillingInfo?.logoIconUrl ? (
+                      <div className="w-16 h-16 rounded-full bg-slate-50 border border-slate-200 p-1 flex items-center justify-center">
+                        <img
+                          src={masters.companyBillingInfo.logoIconUrl}
+                          alt="Emblem"
+                          className="w-full h-full object-contain rounded-full"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 text-slate-400">
+                        <ImageIcon className="w-5 h-5" />
+                        <span className="text-[10px] font-semibold">No icon uploaded</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

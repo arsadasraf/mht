@@ -611,7 +611,20 @@ export default function OutwardRfqTab() {
 
     const rfqItemsList: any[] = Array.isArray(rfq.items) ? rfq.items : [];
     const targetVendor = rawVendor ? resolveVendorDetails(rawVendor) : null;
-    const logoUrl = `${window.location.origin}/branding/mh_logo_plate.png`;
+    const companyProfile = vendorData?.companyProfile || {};
+    const logoUrl = String(companyProfile.logoUrl || '').trim();
+    const iconUrl = String(companyProfile.iconUrl || '').trim();
+    const companyLegalName = String(
+      companyProfile.legalEntityName || 'MACHINE HOUSE - WINDING TECHNOLOGIES'
+    ).trim();
+    const companyTagline = String(companyProfile.tagline || '').trim();
+    const companyRegOffice = String(companyProfile.registeredOffice || '').trim();
+    const companyPlant = String(companyProfile.unit1Plant || '').trim();
+    const companyCin = String(companyProfile.cin || '').trim();
+    const companyPan = String(companyProfile.pan || '').trim();
+    const companyGstin = String(companyProfile.gstin || '').trim();
+    const companyEmail = String(companyProfile.purchaseEmail || companyProfile.billingEmail || '').trim();
+    const companyPhone = String(companyProfile.phone || '').trim();
 
     const docTitleSuffix = targetVendor
       ? `_${targetVendor.vendorCode || targetVendor.name}`.replace(/[^a-zA-Z0-9_-]+/g, '_')
@@ -724,10 +737,44 @@ export default function OutwardRfqTab() {
           <div style="border-top: 4px solid #f59e0b; padding-top: 10px;">
             <!-- Header -->
             <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px;">
-              <div>
-                <img src="${logoUrl}" alt="Machine House" style="height: 38px; object-fit: contain; margin-bottom: 4px;" onerror="this.style.display='none'" />
-                <div style="font-size: 13px; font-weight: 900; color: #0f172a; letter-spacing: -0.01em;">MACHINE HOUSE - WINDING TECHNOLOGIES</div>
-                <div style="font-size: 9.5px; color: #475569;">Procurement &amp; Strategic Sourcing Department</div>
+              <div style="max-width: 62%;">
+                ${
+                  logoUrl || iconUrl
+                    ? `<div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+                  ${logoUrl ? `<img src="${logoUrl}" alt="Company Logo" style="height: 42px; width: auto; object-fit: contain;" onerror="this.style.display='none'" />` : ''}
+                  ${iconUrl ? `<img src="${iconUrl}" alt="Company Icon" style="height: 34px; width: 34px; object-fit: contain;" onerror="this.style.display='none'" />` : ''}
+                </div>`
+                    : ''
+                }
+                <div style="font-size: 13px; font-weight: 900; color: #0f172a; text-transform: uppercase; letter-spacing: -0.01em;">${escapeHtml(companyLegalName)}</div>
+                ${companyTagline ? `<div style="font-size: 10px; font-weight: 700; color: #ea580c; font-style: italic; margin-top: 1px;">${escapeHtml(companyTagline)}</div>` : ''}
+                ${companyRegOffice ? `<div style="font-size: 9.5px; color: #334155; margin-top: 3px;">${escapeHtml(companyRegOffice)}</div>` : ''}
+                ${companyPlant ? `<div style="font-size: 9.5px; color: #334155; margin-top: 1px;"><strong>Plant:</strong> ${escapeHtml(companyPlant)}</div>` : ''}
+                ${
+                  companyCin || companyPan || companyGstin
+                    ? `<div style="font-family: monospace; font-size: 9.5px; color: #0f172a; margin-top: 2px;">
+                  ${[
+                    companyGstin ? `<strong>GSTIN:</strong> ${escapeHtml(companyGstin)}` : '',
+                    companyPan ? `<strong>PAN:</strong> ${escapeHtml(companyPan)}` : '',
+                    companyCin ? `<strong>CIN:</strong> ${escapeHtml(companyCin)}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </div>`
+                    : ''
+                }
+                ${
+                  companyEmail || companyPhone
+                    ? `<div style="font-size: 9.5px; color: #475569; margin-top: 1px;">
+                  ${[
+                    companyEmail ? `Email: ${escapeHtml(companyEmail)}` : '',
+                    companyPhone ? `Phone: ${escapeHtml(companyPhone)}` : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </div>`
+                    : ''
+                }
               </div>
               <div style="text-align: right;">
                 <div style="display: inline-block; background: #ff6a00; color: #ffffff; font-weight: 900; font-size: 12px; padding: 4px 12px; border-radius: 6px; letter-spacing: 0.04em;">
@@ -788,7 +835,7 @@ export default function OutwardRfqTab() {
                 <div style="color: #64748b;">Created By: <strong style="color: #0f172a;">${escapeHtml(rfq.createdByName || 'Procurement Team')}</strong></div>
               </div>
               <div style="text-align: right;">
-                <div style="font-weight: 900; text-transform: uppercase; color: #0f172a;">For Machine House - Winding Technologies</div>
+                <div style="font-weight: 900; text-transform: uppercase; color: #0f172a;">For ${escapeHtml(companyLegalName)}</div>
                 <div style="margin-top: 24px; border-top: 1px dashed #94a3b8; padding-top: 4px; color: #475569;">Authorized Procurement Officer</div>
               </div>
             </div>

@@ -5,6 +5,7 @@ import {
   FetchArgs,
   FetchBaseQueryError
 } from '@reduxjs/toolkit/query/react';
+import { getSafeErrorMessage } from '../utils/sanitizeErrorMessage';
 
 const rawBaseQuery = fetchBaseQuery({
   baseUrl: '/api/v1',
@@ -85,6 +86,23 @@ const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQue
         localStorage.removeItem('mht_access_token');
         localStorage.removeItem('mht_refresh_token');
       }
+    }
+  }
+
+  // Central Defense-in-Depth Error Sanitization across all RTK Query endpoints
+  if (result.error) {
+    const safeMsg = getSafeErrorMessage(result.error);
+    const errObj = result.error as any;
+    if (errObj.data && typeof errObj.data === 'object') {
+      errObj.data = {
+        ...errObj.data,
+        message: safeMsg
+      };
+    } else {
+      errObj.data = {
+        success: false,
+        message: safeMsg
+      };
     }
   }
 

@@ -135,8 +135,8 @@ export const DEFAULT_PURCHASE_COMPANY_PROFILE = {
   ifscCode: 'HDFC0001824',
   authorizedSignatory: 'Arshad Asraf',
   signatoryDesignation: 'Managing Director & Plant Head',
-  logoUrl: '/branding/mh_logo_plate.png',
-  iconUrl: '/branding/mh_icon.png',
+  logoUrl: '',
+  iconUrl: '',
   standardPoTerms: [
     '1. Materials must be supplied strictly as per the specifications, drawings, and make mentioned in this Outward PO.',
     '2. Test certificates (MTR / Mill TC / Guarantee Certificate) must accompany every consignment.',
@@ -820,6 +820,118 @@ export const updatePurchaseItemMake = async (req, res, next) => {
       itemCode: updatedMaster?.name || lookupName,
       make: cleanMake,
       syncedBomsCount
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PATCH /api/v1/purchase/vendors/material-planning-item
+ * Persists per-item manual Procurement Status override & Notes inside the Project's BOM summary.
+ */
+export const updateMaterialPlanningItem = async (req, res, next) => {
+  try {
+    const { projectId, itemCode, itemName, manualStatus, autoRankAtOverride, notes } = req.body;
+    const cleanProjectId = String(projectId || '').trim();
+    const lookupKey = String(itemCode || itemName || '').trim().toUpperCase();
+
+    if (!cleanProjectId || !lookupKey) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide both Project / Work Order ID and item code to update tracking.'
+      });
+    }
+
+    const ALLOWED_STATUSES = new Set(['AUTO', 'PENDING', 'RFQ_RAISED', 'PO_SENT', 'COMPLETED']);
+    if (manualStatus !== undefined && !ALLOWED_STATUSES.has(String(manualStatus).toUpperCase())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid procurement status selected. Please choose Pending Sourcing, RFQ Raised, PO Raised, Completed, or Auto.'
+      });
+    }
+
+    const bom = await prisma.bom.findFirst({
+      where: {
+        projectId: { equals: cleanProjectId, mode: 'insensitive' }
+      }
+    });
+
+    if (!bom) {
+      return res.status(404).json({
+        success: false,
+        message: `We couldn't find a BOM for Work Order "${cleanProjectId}".`
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const currentSummary = bom.summary && typeof bom.summary === 'object' && !Array.isArray(bom.summary)
+      ? { ...bom.summary }
+      : {};
+    const currentTracking =
+      currentSummary.materialPlanningTracking &&
+      typeof currentSummary.materialPlanningTracking === 'object' &&
+      !Array.isArray(currentSummary.materialPlanningTracking)
+        ? { ...currentSummary.materialPlanningTracking }
+        : {};
+
+    const prevEntry = currentTracking[lookupKey] || {};
+    const nextEntry = {
+      ...prevEntry,
+      updatedById: req.user?.id || null,
+      updatedByName: actorName,
+      updatedAt: new Date().toISOString()
+    };
+
+    if (manualStatus !== undefined) {
+      const normalizedStatus = String(manualStatus).toUpperCase();
+      if (normalizedStatus === 'AUTO') {
+        nextEntry.manualStatus = null;
+        nextEntry.autoRankAtOverride = null;
+      } else {
+        nextEntry.manualStatus = normalizedStatus;
+        nextEntry.autoRankAtOverride = Number(autoRankAtOverride || 0);
+      }
+    }
+
+    if (notes !== undefined) {
+      nextEntry.notes = String(notes || '').trim();
+    }
+
+    currentTracking[lookupKey] = nextEntry;
+    currentSummary.materialPlanningTracking = currentTracking;
+
+    await prisma.bom.update({
+      where: { id: bom.id },
+      data: {
+        summary: currentSummary,
+        updatedById: req.user?.id || null,
+        updatedByName: actorName
+      }
+    });
+
+    await logAuditEvent({
+      req,
+      action: 'MATERIAL_PLANNING_ITEM_UPDATED',
+      module: 'purchase',
+      entityId: bom.id,
+      entityType: 'Bom',
+      notes: `Updated Material Planning tracking for ${itemName || itemCode} on ${bom.projectId} (Status: ${
+        nextEntry.manualStatus || 'AUTO'
+      }${notes !== undefined ? `, Notes updated` : ''}).`
+    });
+
+    res.status(200).json({
+      success: true,
+      message:
+        manualStatus !== undefined && notes === undefined
+          ? `All set! Procurement status updated for ${itemName || itemCode}.`
+          : notes !== undefined && manualStatus === undefined
+            ? `All set! Note saved for ${itemName || itemCode}.`
+            : `All set! Material planning details updated for ${itemName || itemCode}.`,
+      projectId: bom.projectId,
+      itemKey: lookupKey,
+      tracking: nextEntry
     });
   } catch (error) {
     next(error);

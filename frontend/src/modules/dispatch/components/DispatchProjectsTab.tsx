@@ -50,7 +50,9 @@ import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderRevisionAlertBanner, {
   WorkOrderRevisionBadge
 } from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from '../../../components/ui/BomRevisionAlertBanner';
 import WorkOrderTechSpecTab from '../../../components/ui/WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from '../../../components/ui/WorkOrderBomChangesTab';
 import SmartSelect from '../../../components/ui/SmartSelect';
 import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
@@ -82,7 +84,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
 
   // Drawer / SubStages Management state
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
-  const [modalTab, setModalTab] = useState<'stages' | 'tech-spec'>('stages');
+  const [modalTab, setModalTab] = useState<'stages' | 'tech-spec' | 'bom-changes'>('stages');
 
   // Add SubStage Modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -313,7 +315,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
     } catch (err: any) {
       dispatch(
         addToast({
-          message: err?.data?.error || err?.data?.message || "We couldn't save the packing list right now. Please try again.",
+          message: err?.data?.message || "We couldn't save the packing list right now. Please try again.",
           type: 'error'
         })
       );
@@ -528,6 +530,7 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
   return (
     <div className="space-y-6 pb-20">
       <WorkOrderRevisionAlertBanner moduleKey="dispatch" projects={projectsList} />
+      <BomRevisionAlertBanner moduleKey="dispatch" />
       {/* Top Sub-Tab Navigation Bar (Left-Aligned Pure Button-Type Tabs — Matching Production) */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
         <div className="inline-flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
@@ -997,12 +1000,28 @@ export default function DispatchProjectsTab({ initialSubTab }: DispatchProjectsT
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('bom-changes')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'bom-changes'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <span>BOM Changes</span>
+              </button>
             </div>
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-5 flex-1">
               {modalTab === 'tech-spec' ? (
                 <WorkOrderTechSpecTab project={selectedProject} moduleKey="dispatch" />
+              ) : modalTab === 'bom-changes' ? (
+                <WorkOrderBomChangesTab
+                  projectId={selectedProject.projectId || selectedProject.workOrderNumber}
+                  moduleKey="dispatch"
+                />
               ) : (
                 <>
               {/* Project Metadata Banner */}

@@ -31,6 +31,14 @@ import {
   useGetInspectionsQuery
 } from '../api/qualityApi';
 import SearchableSelect, { SearchableSelectOption } from '../../../components/ui/SearchableSelect';
+import { useGetCrmMastersQuery } from '../../crm/api/crmApi';
+import {
+  buildMhPdfFooterHtml,
+  buildMhPdfHeaderHtml,
+  escapePdfHtml,
+  normalizeCompanyPdfProfile,
+  printMhHtmlDocument
+} from '../../../utils/mhPdfEngine';
 
 type SubTab = 'pending-grns' | 'scn' | 'history';
 
@@ -297,67 +305,97 @@ export default function IncomingInspectionTab() {
     }
   };
 
-  // Printable SCN PDF
+  const { data: crmMastersData } = useGetCrmMastersQuery(undefined);
+  const qcCompanyProfile = useMemo(() => {
+    const c = crmMastersData?.masters?.companyBillingInfo;
+    return normalizeCompanyPdfProfile(
+      c
+        ? {
+            legalName: c.companyName,
+            tagline: c.tagline,
+            logoUrl: c.pdfHeaderBannerUrl || c.logoPlateUrl,
+            iconUrl: c.logoIconUrl,
+            address: c.worksAddress,
+            phone: c.phone,
+            email: c.email,
+            website: c.website,
+            gstin: c.gstin,
+            pan: c.pan
+          }
+        : undefined
+    );
+  }, [crmMastersData]);
+
+  // Unified Printable SCN PDF (via mhPdfEngine + live CRM Company Info)
   const handlePrintScn = (scn: any) => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const logoUrl = `${origin}/branding/mh_logo_plate.png`;
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(scn.scnNumber)}</title>
-  <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; font-size: 12px; margin: 0; }
-    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #FF6A00; padding-bottom: 10px; margin-bottom: 14px; }
-    .hdr img { height: 46px; object-fit: contain; }
-    .title { text-align: right; }
-    .title h1 { margin: 0; font-size: 16px; color: #b91c1c; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
-    th { background: #f8fafc; font-size: 11px; text-transform: uppercase; color: #475569; }
-    .box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
-  </style>
-</head>
-<body>
-  <div class="hdr">
-    <img src="${logoUrl}" alt="Machine House" />
-    <div class="title">
-      <h1>SUPPLIER CORRECTIVE NOTICE (SCN)</h1>
-      <div style="font-family:monospace;font-weight:800;font-size:13px;color:#0f172a;">${escapeHtml(scn.scnNumber)}</div>
-      <div style="font-size:11px;color:#64748b;">Date: ${escapeHtml(formatDate(scn.createdAt))}</div>
-    </div>
-  </div>
-  <table>
-    <tbody>
-      <tr><th style="width:22%;">Vendor</th><td>${escapeHtml(scn.vendorName || '—')}</td><th style="width:22%;">GRN Number</th><td style="font-family:monospace;">${escapeHtml(scn.grnNumber)}</td></tr>
-      <tr><th>PO Number</th><td style="font-family:monospace;">${escapeHtml(scn.poNumber || '—')}</td><th>Work Order</th><td style="font-family:monospace;">${escapeHtml(scn.projectId || '—')}</td></tr>
-      <tr><th>Item Code</th><td style="font-family:monospace;font-weight:700;">${escapeHtml(scn.itemCode)}</td><th>Item Name</th><td>${escapeHtml(scn.itemName)}</td></tr>
-      <tr><th>Received Qty</th><td style="font-family:monospace;font-weight:700;">${scn.receivedQty} ${escapeHtml(scn.uom)}</td><th>Approved / Rejected</th><td style="font-family:monospace;font-weight:700;">${scn.approvedQty} OK / <span style="color:#dc2626;">${scn.rejectedQty} REJECTED</span></td></tr>
-    </tbody>
-  </table>
-  <div class="box">
-    <div style="font-weight:800;color:#991b1b;margin-bottom:4px;">Rejection Reason:</div>
-    <div>${escapeHtml(scn.rejectionReason || '—')}</div>
-    ${scn.inspectorRemarks ? `<div style="margin-top:6px;font-size:11px;color:#475569;"><strong>Inspector Remarks:</strong> ${escapeHtml(scn.inspectorRemarks)}</div>` : ''}
-  </div>
-  <table style="margin-top:14px;">
-    <tbody>
-      <tr><th style="width:24%;">Corrective Action</th><td style="font-weight:700;">${escapeHtml(String(scn.correctiveAction || 'PENDING').replace(/_/g, ' '))}</td></tr>
-      <tr><th>Linked Document</th><td style="font-family:monospace;">${escapeHtml(scn.linkedDocNumber || '—')}</td></tr>
-      <tr><th>Action Notes</th><td>${escapeHtml(scn.correctiveActionNotes || '—')}</td></tr>
-      <tr><th>Inspected By / Resolved By</th><td>${escapeHtml(scn.createdByName || 'QC')} / ${escapeHtml(scn.resolvedByName || 'Pending')}</td></tr>
-    </tbody>
-  </table>
-</body>
-</html>`;
-    const w = window.open('', '_blank', 'width=880,height=740');
-    if (!w) return;
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    w.focus();
-    setTimeout(() => w.print(), 300);
+    const bodyHtml = `
+      <div class="mh-doc">
+        ${buildMhPdfHeaderHtml({
+          company: qcCompanyProfile,
+          documentTitle: 'SUPPLIER CORRECTIVE NOTICE (SCN)',
+          accentColor: '#DC2626',
+          metaRightHtml: `
+            <div class="mh-mono mh-bold" style="color:#b91c1c;">${escapePdfHtml(scn.scnNumber || 'SCN')}</div>
+            <div class="mh-muted">Date: ${escapePdfHtml(formatDate(scn.createdAt))}</div>
+          `
+        })}
+        <div class="mh-body">
+          <table class="mh-table">
+            <tbody>
+              <tr>
+                <th style="width:20%;">Vendor</th>
+                <td>${escapePdfHtml(scn.vendorName || '—')}</td>
+                <th style="width:20%;">GRN Number</th>
+                <td class="mh-mono mh-bold">${escapePdfHtml(scn.grnNumber || '—')}</td>
+              </tr>
+              <tr>
+                <th>PO Number</th>
+                <td class="mh-mono">${escapePdfHtml(scn.poNumber || '—')}</td>
+                <th>Work Order</th>
+                <td class="mh-mono">${escapePdfHtml(scn.projectId || '—')}</td>
+              </tr>
+              <tr>
+                <th>Item Code</th>
+                <td class="mh-mono mh-bold">${escapePdfHtml(scn.itemCode || '—')}</td>
+                <th>Item Name</th>
+                <td>${escapePdfHtml(scn.itemName || '—')}</td>
+              </tr>
+              <tr>
+                <th>Received Qty</th>
+                <td class="mh-mono mh-bold">${escapePdfHtml(scn.receivedQty)} ${escapePdfHtml(scn.uom || 'Nos')}</td>
+                <th>Approved / Rejected</th>
+                <td class="mh-mono mh-bold">${escapePdfHtml(scn.approvedQty)} OK / <span style="color:#dc2626;">${escapePdfHtml(scn.rejectedQty)} REJECTED</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mh-note-box" style="background:#fef2f2;border-color:#fecaca;color:#991b1b;">
+            <div style="font-weight:800;margin-bottom:3px;">Rejection Reason</div>
+            <div>${escapePdfHtml(scn.rejectionReason || '—')}</div>
+            ${scn.inspectorRemarks ? `<div style="margin-top:4px;color:#475569;"><b>Inspector Remarks:</b> ${escapePdfHtml(scn.inspectorRemarks)}</div>` : ''}
+          </div>
+          <table class="mh-table">
+            <tbody>
+              <tr><th style="width:24%;">Corrective Action</th><td class="mh-bold">${escapePdfHtml(String(scn.correctiveAction || 'PENDING').replace(/_/g, ' '))}</td></tr>
+              <tr><th>Linked Document</th><td class="mh-mono">${escapePdfHtml(scn.linkedDocNumber || '—')}</td></tr>
+              <tr><th>Action Notes</th><td>${escapePdfHtml(scn.correctiveActionNotes || '—')}</td></tr>
+              <tr><th>Inspected / Resolved By</th><td>${escapePdfHtml(scn.createdByName || 'QC')} / ${escapePdfHtml(scn.resolvedByName || 'Pending')}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        ${buildMhPdfFooterHtml({
+          company: qcCompanyProfile,
+          documentNumber: scn.scnNumber,
+          leftSignatoryLabel: 'Quality Inspector',
+          rightSignatoryLabel: 'Authorized QC Head'
+        })}
+      </div>
+    `;
+    printMhHtmlDocument({
+      documentTitle: `MH_SCN_${scn.scnNumber || 'Notice'}`,
+      bodyHtml,
+      orientation: 'portrait',
+      marginMm: 9
+    });
   };
 
   // Filtered Lists

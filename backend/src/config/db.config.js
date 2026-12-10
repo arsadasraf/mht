@@ -24,24 +24,42 @@ export const prisma = basePrisma.$extends({
   query: {
     user: {
       async delete() {
-        throw new Error('Strict System Rule Violation: User accounts cannot be deleted. Deactivate the account instead.');
+        const err = new Error('User accounts cannot be deleted. Please deactivate the account instead.');
+        err.statusCode = 403;
+        err.isOperational = true;
+        throw err;
       },
       async deleteMany() {
-        throw new Error('Strict System Rule Violation: User accounts cannot be deleted. Deactivate the account instead.');
+        const err = new Error('User accounts cannot be deleted. Please deactivate the account instead.');
+        err.statusCode = 403;
+        err.isOperational = true;
+        throw err;
       }
     },
     auditLog: {
       async update() {
-        throw new Error('Security Block: Audit logs are immutable and cannot be updated.');
+        const err = new Error('Audit logs are protected and cannot be modified.');
+        err.statusCode = 403;
+        err.isOperational = true;
+        throw err;
       },
       async updateMany() {
-        throw new Error('Security Block: Audit logs are immutable and cannot be updated.');
+        const err = new Error('Audit logs are protected and cannot be modified.');
+        err.statusCode = 403;
+        err.isOperational = true;
+        throw err;
       },
       async delete() {
-        throw new Error('Security Block: Audit logs are immutable and cannot be deleted.');
+        const err = new Error('Audit logs are protected and cannot be deleted.');
+        err.statusCode = 403;
+        err.isOperational = true;
+        throw err;
       },
       async deleteMany() {
-        throw new Error('Security Block: Audit logs are immutable and cannot be deleted.');
+        const err = new Error('Audit logs are protected and cannot be deleted.');
+        err.statusCode = 403;
+        err.isOperational = true;
+        throw err;
       }
     }
   }

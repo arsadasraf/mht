@@ -1,4 +1,8 @@
 import ExcelJS from 'exceljs';
+import {
+  applyMhExcelLetterhead,
+  styleMhTableHeaderRow
+} from '../../../utils/mhExcelBuilder.js';
 
 const THIN_BORDER = {
   top: { style: 'thin', color: { argb: 'FF000000' } },
@@ -105,18 +109,18 @@ export function resolvePoStageDates(po, linkedProject = null) {
 /**
  * Builds a single-sheet styled Customer PO Register Excel (.xlsx) workbook.
  */
-export async function buildCustomerPoExcelBuffer(pos = [], projectMap = new Map(), filterSummary = '') {
+export async function buildCustomerPoExcelBuffer(pos = [], projectMap = new Map(), filterSummary = '', companyInfo = {}) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Machine House - Winding Technologies ERP';
   workbook.created = new Date();
 
   const ws = workbook.addWorksheet('Customer PO Register', {
-    views: [{ state: 'frozen', ySplit: 3 }]
+    views: [{ state: 'frozen', ySplit: 6 }]
   });
 
   ws.columns = [
     { width: 8 },  // 1. Sl. No.
-    { width: 28 }, // 2. Company Name
+    { width: 32 }, // 2. Customer (Code + Name)
     { width: 20 }, // 3. PO Number
     { width: 46 }, // 4. Machine with Description & Qty
     { width: 14 }, // 5. PO Date
@@ -130,30 +134,20 @@ export async function buildCustomerPoExcelBuffer(pos = [], projectMap = new Map(
     { width: 16 }  // 13. Commission Date
   ];
 
-  // Row 1: Title Banner
-  ws.mergeCells('A1:M1');
-  const titleCell = ws.getCell('A1');
-  titleCell.value = `MACHINE HOUSE - WINDING TECHNOLOGIES — CUSTOMER PO REGISTER (${pos.length} POs)`;
-  titleCell.fill = BANNER_FILL;
-  titleCell.font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
-  titleCell.alignment = { horizontal: 'left', vertical: 'middle' };
-  ws.getRow(1).height = 26;
-  for (let c = 1; c <= 13; c++) ws.getCell(1, c).border = THIN_BORDER;
+  const filterNote = filterSummary ? `${pos.length} POs • ${filterSummary}` : `${pos.length} POs`;
+  const headerRowIdx = await applyMhExcelLetterhead({
+    workbook,
+    worksheet: ws,
+    companyInfo,
+    documentTitle: 'CUSTOMER PO REGISTER',
+    subtitle: filterNote,
+    totalColumns: 13
+  });
 
-  // Row 2: Export Metadata / Active Filters
-  ws.mergeCells('A2:M2');
-  const metaCell = ws.getCell('A2');
-  const filterNote = filterSummary ? `Active Filters: ${filterSummary}` : 'Scope: All Customer POs';
-  metaCell.value = `Exported: ${formatDate(new Date())}  |  ${filterNote}`;
-  metaCell.font = { italic: true, size: 9, color: { argb: 'FF475569' } };
-  metaCell.alignment = { horizontal: 'left', vertical: 'middle' };
-  ws.getRow(2).height = 18;
-  for (let c = 1; c <= 13; c++) ws.getCell(2, c).border = THIN_BORDER;
-
-  // Row 3: Gold/Amber Column Headers
+  // Column Headers (Unified Slate Theme)
   const headers = [
     'Sl. No.',
-    'Company Name',
+    'Customer (Code & Name)',
     'PO Number',
     'Machine with Description & Qty',
     'PO Date',
@@ -167,30 +161,27 @@ export async function buildCustomerPoExcelBuffer(pos = [], projectMap = new Map(
     'Commission Date'
   ];
 
-  const headerRow = ws.getRow(3);
-  headerRow.height = 26;
+  const headerRow = ws.getRow(headerRowIdx);
   headers.forEach((h, idx) => {
-    const cell = ws.getCell(3, idx + 1);
-    cell.value = h;
-    cell.fill = HEADER_GOLD_FILL;
-    cell.font = { bold: true, size: 10, color: { argb: 'FF000000' } };
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = THIN_BORDER;
+    headerRow.getCell(idx + 1).value = h;
   });
+  styleMhTableHeaderRow(headerRow, 13);
+
+  const firstDataRow = headerRowIdx + 1;
 
   if (!pos || pos.length === 0) {
-    ws.mergeCells('A4:M4');
-    const emptyCell = ws.getCell('A4');
+    ws.mergeCells(firstDataRow, 1, firstDataRow, 13);
+    const emptyCell = ws.getCell(firstDataRow, 1);
     emptyCell.value = 'No Customer Purchase Orders match the active filters.';
     emptyCell.alignment = { horizontal: 'center', vertical: 'middle' };
     emptyCell.font = { italic: true, size: 10, color: { argb: 'FF64748B' } };
-    ws.getRow(4).height = 24;
-    for (let c = 1; c <= 13; c++) ws.getCell(4, c).border = THIN_BORDER;
+    ws.getRow(firstDataRow).height = 24;
+    for (let c = 1; c <= 13; c++) ws.getCell(firstDataRow, c).border = THIN_BORDER;
     return workbook.xlsx.writeBuffer();
   }
 
   pos.forEach((po, idx) => {
-    const rowIdx = 4 + idx;
+    const rowIdx = firstDataRow + idx;
     const linkedProject =
       projectMap.get(po.id) ||
       (po.convertedProjectId ? projectMap.get(po.convertedProjectId) : null) ||
@@ -218,9 +209,13 @@ export async function buildCustomerPoExcelBuffer(pos = [], projectMap = new Map(
     const row = ws.getRow(rowIdx);
     row.height = Math.max(24, items.length * 16 + 10);
 
+    const custCode = String(po.customerCode || '').trim();
+    const custName = String(po.companyName || po.customerName || '').trim();
+    const customerDisplay = custCode && custName ? `[${custCode}] ${custName}` : custName || custCode || '—';
+
     const values = [
       idx + 1,
-      po.companyName || po.customerName || '—',
+      customerDisplay,
       po.poNumber || '—',
       itemsText,
       formatDate(po.poDate),

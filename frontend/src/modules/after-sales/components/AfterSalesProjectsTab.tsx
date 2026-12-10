@@ -52,7 +52,9 @@ import TablePagination from '../../../components/ui/TablePagination';
 import WorkOrderRevisionAlertBanner, {
   WorkOrderRevisionBadge
 } from '../../../components/ui/WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from '../../../components/ui/BomRevisionAlertBanner';
 import WorkOrderTechSpecTab, { resolveS3DocumentHref } from '../../../components/ui/WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from '../../../components/ui/WorkOrderBomChangesTab';
 import SmartSelect from '../../../components/ui/SmartSelect';
 import { formatCustomerLabel } from '../../../utils/customerDisplay';
 
@@ -84,7 +86,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
 
   // Drawer / SubStages Management state
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
-  const [modalTab, setModalTab] = useState<'stages' | 'reports' | 'tech-spec'>('stages');
+  const [modalTab, setModalTab] = useState<'stages' | 'reports' | 'tech-spec' | 'bom-changes'>('stages');
   const [reportType, setReportType] = useState<'COMMISSIONING_REPORT' | 'MOM'>('COMMISSIONING_REPORT');
   const [reportTitle, setReportTitle] = useState('');
   const [isUploadingReport, setIsUploadingReport] = useState(false);
@@ -432,6 +434,7 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
   return (
     <div className="space-y-6 pb-20">
       <WorkOrderRevisionAlertBanner moduleKey="after-sales" projects={projectsList} />
+      <BomRevisionAlertBanner moduleKey="after-sales" />
       {/* Left-Aligned Sub-Tab Pill Bar (Matching Dispatch & Production) */}
       <div className="flex flex-wrap items-center justify-start gap-2">
         <div className="inline-flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200/80">
@@ -848,12 +851,28 @@ export default function AfterSalesProjectsTab({ initialSubTab }: AfterSalesProje
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('bom-changes')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'bom-changes'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <span>BOM Changes</span>
+              </button>
             </div>
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-5 flex-1">
               {modalTab === 'tech-spec' ? (
                 <WorkOrderTechSpecTab project={selectedProject} moduleKey="after-sales" />
+              ) : modalTab === 'bom-changes' ? (
+                <WorkOrderBomChangesTab
+                  projectId={selectedProject.projectId || selectedProject.workOrderNumber}
+                  moduleKey="after-sales"
+                />
               ) : modalTab === 'reports' ? (
                 <div className="space-y-5">
                   {/* Upload MOM / Commissioning Report Card */}

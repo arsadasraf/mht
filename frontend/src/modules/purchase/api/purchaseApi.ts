@@ -259,6 +259,36 @@ export const purchaseApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['DesignMaster', 'Bom', 'Project', 'Vendor']
     }),
+    updateMaterialPlanningItem: builder.mutation<
+      {
+        success: boolean;
+        message: string;
+        projectId: string;
+        itemKey: string;
+        tracking: {
+          manualStatus?: string | null;
+          autoRankAtOverride?: number | null;
+          notes?: string;
+          updatedByName?: string;
+          updatedAt?: string;
+        };
+      },
+      {
+        projectId: string;
+        itemCode: string;
+        itemName?: string;
+        manualStatus?: 'AUTO' | 'PENDING' | 'RFQ_RAISED' | 'PO_SENT' | 'COMPLETED';
+        autoRankAtOverride?: number;
+        notes?: string;
+      }
+    >({
+      query: (body) => ({
+        url: '/purchase/vendors/material-planning-item',
+        method: 'PATCH',
+        body
+      }),
+      invalidatesTags: ['Bom']
+    }),
     uploadDirectToS3: builder.mutation<
       { success: boolean; key: string; url?: string; permanentUrl?: string; s3Url?: string; message?: string },
       { key: string; contentType?: string; base64Data: string; fileData?: string }
@@ -294,6 +324,7 @@ export const {
   useGetPurchaseConfigQuery,
   useUpdatePurchaseConfigMutation,
   useUpdatePurchaseItemMakeMutation,
+  useUpdateMaterialPlanningItemMutation,
   useUploadDirectToS3Mutation,
   useGetRfqsQuery,
   useGetQuotationsQuery,

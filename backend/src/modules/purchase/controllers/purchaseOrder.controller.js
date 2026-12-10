@@ -223,6 +223,9 @@ export const createPurchaseOrder = async (req, res, next) => {
           baseAmountINR: lineBaseINR
         },
         expectedDeliveryDate: item.expectedDeliveryDate || deliveryDate || deliverySchedule || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        ...(item.procurementScope ? { procurementScope: String(item.procurementScope).toUpperCase() } : {}),
+        ...(item.sourceAssemblyId ? { sourceAssemblyId: String(item.sourceAssemblyId).trim() } : {}),
+        ...(item.sourceAssemblyCode ? { sourceAssemblyCode: String(item.sourceAssemblyCode).trim() } : {}),
         status: 'OPEN'
       };
     });
@@ -609,6 +612,7 @@ export const updatePurchaseOrder = async (req, res, next) => {
       packagingTaxable,
       taxType,
       gstRate,
+      roundOffEnabled,
       paymentTerms,
       deliveryPlant,
       deliveryDate,
@@ -620,22 +624,90 @@ export const updatePurchaseOrder = async (req, res, next) => {
     const actorName = getActorName(req.user);
     const prevTotalAmount = (typeof po.totalAmount === 'object' && po.totalAmount !== null) ? po.totalAmount : {};
 
+    const resolvedItems = items !== undefined ? items : (Array.isArray(po.items) ? po.items : []);
+    const resolvedFreightAmount = Number(
+      freightAmount !== undefined ? freightAmount : (prevTotalAmount.freightAmount || 0)
+    );
+    const resolvedFreightTaxable =
+      freightTaxable !== undefined ? Boolean(freightTaxable) : (prevTotalAmount.freightTaxable !== false);
+    const resolvedPackagingAmount = Number(
+      packagingAmount !== undefined ? packagingAmount : (prevTotalAmount.packagingAmount || 0)
+    );
+    const resolvedPackagingTaxable =
+      packagingTaxable !== undefined ? Boolean(packagingTaxable) : (prevTotalAmount.packagingTaxable !== false);
+    const resolvedTaxType = String(
+      taxType !== undefined ? taxType : (prevTotalAmount.taxType || 'INTRA_STATE')
+    ).toUpperCase();
+    const resolvedGstRate = Number(
+      gstRate !== undefined ? gstRate : (prevTotalAmount.gstRate ?? 18)
+    );
+    const resolvedRoundOffEnabled =
+      roundOffEnabled !== undefined ? Boolean(roundOffEnabled) : true;
+
+    const itemsSubtotal = resolvedItems.reduce((sum, it) => {
+      const qty = Number(typeof it.quantity === 'object' ? (it.quantity?.baseQty ?? 0) : (it.quantity ?? 0));
+      const rate = Number(
+        typeof it.unitPrice === 'object'
+          ? (it.unitPrice?.baseAmountINR ?? it.unitPrice?.amount ?? 0)
+          : (it.unitPrice ?? it.rate ?? 0)
+      );
+      const lineAmt =
+        it.amount !== undefined
+          ? Number(it.amount)
+          : typeof it.lineTotal === 'object'
+            ? Number(it.lineTotal?.baseAmountINR ?? it.lineTotal?.amount ?? qty * rate)
+            : qty * rate;
+      return sum + (Number.isFinite(lineAmt) ? lineAmt : 0);
+    }, 0);
+
+    const taxableBase =
+      itemsSubtotal +
+      (resolvedFreightTaxable ? resolvedFreightAmount : 0) +
+      (resolvedPackagingTaxable ? resolvedPackagingAmount : 0);
+
+    let cgstAmount = 0;
+    let sgstAmount = 0;
+    let igstAmount = 0;
+    if (resolvedTaxType === 'INTER_STATE') {
+      igstAmount = Math.round(taxableBase * (resolvedGstRate / 100) * 100) / 100;
+    } else {
+      const halfRate = resolvedGstRate / 2;
+      cgstAmount = Math.round(taxableBase * (halfRate / 100) * 100) / 100;
+      sgstAmount = Math.round(taxableBase * (halfRate / 100) * 100) / 100;
+    }
+
+    const totalBeforeRound =
+      itemsSubtotal + resolvedFreightAmount + resolvedPackagingAmount + cgstAmount + sgstAmount + igstAmount;
+    const grandTotal = resolvedRoundOffEnabled
+      ? Math.round(totalBeforeRound)
+      : Math.round(totalBeforeRound * 100) / 100;
+    const roundOff = Math.round((grandTotal - totalBeforeRound) * 100) / 100;
+
     const updated = await prisma.purchaseOrder.update({
       where: { id },
       data: {
         deliveryDate: deliveryDate !== undefined ? String(deliveryDate || '').trim() : po.deliveryDate,
         notes: notes !== undefined ? notes : po.notes,
-        items: items !== undefined ? items : po.items,
+        items: resolvedItems,
         totalAmount: {
           ...prevTotalAmount,
+          amount: grandTotal,
+          baseAmountINR: grandTotal,
+          itemsSubtotal: Math.round(itemsSubtotal * 100) / 100,
+          taxableBase: Math.round(taxableBase * 100) / 100,
           freightTransportMode: freightTransportMode !== undefined ? freightTransportMode : prevTotalAmount.freightTransportMode,
-          freightAmount: freightAmount !== undefined ? freightAmount : prevTotalAmount.freightAmount,
-          freightTaxable: freightTaxable !== undefined ? freightTaxable : prevTotalAmount.freightTaxable,
+          freightAmount: resolvedFreightAmount,
+          freightTaxable: resolvedFreightTaxable,
           packagingType: packagingType !== undefined ? packagingType : prevTotalAmount.packagingType,
-          packagingAmount: packagingAmount !== undefined ? packagingAmount : prevTotalAmount.packagingAmount,
-          packagingTaxable: packagingTaxable !== undefined ? packagingTaxable : prevTotalAmount.packagingTaxable,
-          taxType: taxType !== undefined ? taxType : prevTotalAmount.taxType,
-          gstRate: gstRate !== undefined ? gstRate : prevTotalAmount.gstRate,
+          packagingAmount: resolvedPackagingAmount,
+          packagingTaxable: resolvedPackagingTaxable,
+          taxType: resolvedTaxType,
+          gstRate: resolvedGstRate,
+          cgstAmount,
+          sgstAmount,
+          igstAmount,
+          roundOff,
+          grandTotal,
           paymentTerms: paymentTerms !== undefined ? paymentTerms : prevTotalAmount.paymentTerms,
           deliveryPlant: deliveryPlant !== undefined ? deliveryPlant : prevTotalAmount.deliveryPlant,
           deliveryDate: deliveryDate !== undefined ? String(deliveryDate || '').trim() : prevTotalAmount.deliveryDate,

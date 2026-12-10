@@ -57,16 +57,13 @@ app.use(sanitizeMiddleware);
 // Serve local upload storage fallback (for CAD drawings and QC photos in local dev)
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
-// System Health Endpoint
+// System Health Endpoint (Minimal safe metadata — zero DB/ORM fingerprinting)
 app.get('/api/v1/health', (req, res) => {
   res.status(200).json({
     success: true,
-    system: 'Machine House (MH) ERP Backend API',
-    company: 'Machine House - Winding Technologies',
-    database: 'PostgreSQL (Prisma ORM)',
+    service: 'mh-erp-api',
     status: 'ONLINE',
-    timestamp: new Date().toISOString(),
-    version: '2.0.0-postgresql'
+    timestamp: new Date().toISOString()
   });
 });
 
@@ -83,6 +80,15 @@ app.use('/api/v1/production-trial', authenticate, requireModulePermission('/prod
 app.use('/api/v1/dispatch', authenticate, requireModulePermission('/dispatch'), dispatchRoutes);
 app.use('/api/v1/after-sales', authenticate, requireModulePermission('/after-sales'), afterSalesRoutes);
 app.use('/api/v1/s3', authenticate, s3Routes);
+
+// Friendly JSON 404 Handler (prevents Express default HTML route disclosure)
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    message: "We couldn't find the requested resource. Please refresh and try again.",
+    timestamp: new Date().toISOString()
+  });
+});
 
 // Global Error Handling Middleware
 app.use(errorHandler);

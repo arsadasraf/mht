@@ -25,10 +25,9 @@ import {
   useGetStageMastersQuery
 } from '../api/projectApi';
 import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
+import { useGetCrmMastersQuery } from '../../crm/api/crmApi';
 import {
-  getWorkOrderPdfTemplate,
-  buildMachineD27Items,
-  buildSparesModZ220Items
+  printWorkOrderPdf
 } from '../utils/workOrderPdfLayout';
 
 interface ProjectApprovalPreviewModalProps {
@@ -124,6 +123,7 @@ export default function ProjectApprovalPreviewModal({
   // Fetch Master Approval Authority from both Governance Settings & Stage Master Policy
   const { data: govData } = useGetModuleGovernanceQuery('project-setup');
   const { data: stageMastersData } = useGetStageMastersQuery({ includeInactive: true });
+  const { data: crmMastersData } = useGetCrmMastersQuery(undefined);
 
   const [approveProject, { isLoading: isApproving }] = useApproveProjectMutation();
   const [approveProjectRevision, { isLoading: isApprovingRevision }] = useApproveProjectRevisionMutation();
@@ -354,407 +354,27 @@ export default function ProjectApprovalPreviewModal({
     }
   };
 
-  // Official Machine House Work Order PDF Sheet (A4 Landscape — Exact Corporate Format)
+  // Unified Single-Page A4 Landscape Work Order PDF Sheet (via shared printWorkOrderPdf)
   const handleDownloadPdf = () => {
     if (!project) return;
-
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const logoUrl = `${origin}/branding/mh_logo_plate.png`;
-    const isApproved = project.status !== 'CREATED';
-    const approvedBy = project.approvedByName || project.contractValue?.approvedByName || '';
-    const formatSheetDate = (dateStr?: string | null): string => {
-      if (!dateStr) return '';
-      const d = new Date(dateStr);
-      if (Number.isNaN(d.getTime())) return '';
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = d.toLocaleDateString('en-GB', { month: 'short' });
-      const yr = String(d.getFullYear()).slice(-2);
-      return `${day}-${month}-${yr}`;
-    };
-
-    const poNumber = project.customerPoNumber || project.customerPoRef?.poNumber || '';
-    const costCenter = project.costCenter || project.contractValue?.costCenter || 'Modification';
-    const poReceiptDate = formatSheetDate(project.poReceiptDate || project.contractValue?.poReceiptDate);
-    const preparedBy = project.createdByName || 'Project Lead';
-    const releasedDate = isApproved
-      ? formatSheetDate(project.approvedAt || project.contractValue?.approvedAt || project.startDate)
-      : '';
-    const techSpec = project.techSpec || project.contractValue?.techSpec || 'NA';
-    const customerProjectName =
-      project.customerCode && project.customerName
-        ? `[${project.customerCode}] ${project.customerName}`
-        : project.customerName || project.projectName || '';
-
-    const timelineColCount = Math.max(milestones.length, 1);
-    const timelineHeadersHtml =
-      milestones.length > 0
-        ? milestones
-            .map(
-              (m) => `
-                <th class="tl-head">
-                  ${escapeHtml(m.title || m.stageCode)}
-                </th>
-              `
-            )
-            .join('')
-        : `<th class="tl-head" style="color:#64748b;">No Stages Assigned</th>`;
-
-    const timelineCellsHtml =
-      milestones.length > 0
-        ? milestones
-            .map((m) => {
-              const target = formatSheetDate(m.projectedDate || m.baselineDate) || '—';
-              const owner = m.assignedToUserName || '';
-              const remarkText = getStageRemarksText(m);
-              return `
-                <td class="tl-cell">
-                  <div class="tl-date">${escapeHtml(target)}</div>
-                  ${owner ? `<div class="tl-owner">${escapeHtml(owner)}</div>` : ''}
-                  ${remarkText ? `<div class="tl-remark">${escapeHtml(remarkText)}</div>` : ''}
-                </td>
-              `;
-            })
-            .join('')
-        : `<td class="tl-cell" style="color:#94a3b8;">—</td>`;
-
-    const pdfTemplate = getWorkOrderPdfTemplate(project);
-    const isMachineD27 = pdfTemplate === 'MACHINE_D27';
-
-    const itemsTableHtml = isMachineD27
-      ? (() => {
-          const d27Items = buildMachineD27Items(project);
-          const rowsHtml = d27Items
-            .map((item) => {
-              const totalRows = 1 + item.specLines.length;
-              const firstRow = `
-                <tr>
-                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(String(item.slNo))}</td>
-                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(item.partId)}</td>
-                  <td style="text-align:left;${item.specLines.length > 0 ? 'font-weight:700;' : ''}">${escapeHtml(item.headerLine)}</td>
-                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(String(item.qty))}</td>
-                  <td rowspan="${totalRows}" style="text-align:center;vertical-align:middle;">${escapeHtml(item.unit)}</td>
-                </tr>
-              `;
-              const subRows = item.specLines
-                .map(
-                  (line) => `
-                <tr>
-                  <td style="text-align:left;line-height:1.35;">${escapeHtml(line)}</td>
-                </tr>
-              `
-                )
-                .join('');
-              return firstRow + subRows;
-            })
-            .join('');
-
-          return `
-            <table>
-              <colgroup>
-                <col style="width:7%" />
-                <col style="width:18%" />
-                <col style="width:55%" />
-                <col style="width:10%" />
-                <col style="width:10%" />
-              </colgroup>
-              <thead class="items-head">
-                <tr>
-                  <th>Sl. No.</th>
-                  <th>Model Name</th>
-                  <th>Description / Specification</th>
-                  <th>Qty</th>
-                  <th>Unit</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${rowsHtml}
-              </tbody>
-            </table>
-          `;
-        })()
-      : (() => {
-          const z220Items = buildSparesModZ220Items(project);
-          const rowsHtml = z220Items
-            .map(
-              (item) => `
-              <tr>
-                <td style="text-align:center;">${escapeHtml(String(item.slNo))}</td>
-                <td style="text-align:center;">${escapeHtml(item.partId)}</td>
-                <td style="text-align:center;">${escapeHtml(item.rev)}</td>
-                <td style="text-align:center;white-space:pre-line;line-height:1.35;">${escapeHtml(item.description)}</td>
-                <td style="text-align:center;">${escapeHtml(String(item.qty))}</td>
-                <td style="text-align:center;">${escapeHtml(item.unit)}</td>
-              </tr>
-            `
-            )
-            .join('');
-
-          return `
-            <table>
-              <colgroup>
-                <col style="width:7%" />
-                <col style="width:17%" />
-                <col style="width:7%" />
-                <col style="width:47%" />
-                <col style="width:10%" />
-                <col style="width:12%" />
-              </colgroup>
-              <thead class="items-head">
-                <tr>
-                  <th>Sl. No.</th>
-                  <th>Model Name</th>
-                  <th>Rev</th>
-                  <th>Description / Specification</th>
-                  <th>Qty</th>
-                  <th>Unit</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${rowsHtml}
-              </tbody>
-            </table>
-          `;
-        })();
-
-    const revisions: any[] = Array.isArray(project.revisions)
-      ? project.revisions
-      : Array.isArray(project.contractValue?.revisions)
-      ? project.contractValue.revisions
-      : [];
-
-    const revisionRowsHtml =
-      revisions.length > 0
-        ? revisions
-            .map(
-              (rev, idx) => `
-              <tr>
-                <td style="text-align:center;">${rev.slNo || idx + 1}</td>
-                <td style="text-align:center;font-weight:700;">${escapeHtml(rev.revisionCode || `REV-${idx + 1}`)}</td>
-                <td>${escapeHtml(rev.description || '')}</td>
-                <td style="text-align:center;">${escapeHtml(String(rev.qty || ''))}</td>
-                <td style="text-align:center;">${escapeHtml(rev.unit || '')}</td>
-                <td style="text-align:center;">${escapeHtml(formatSheetDate(rev.date))}</td>
-                <td style="text-align:center;">${escapeHtml(rev.revisedBy || '')}</td>
-                <td style="text-align:center;font-weight:700;">${escapeHtml(rev.approvedByName || '')}</td>
-              </tr>
-            `
-            )
-            .join('')
-        : `
-            <tr>
-              <td style="height:22px;"></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-            </tr>
-          `;
-
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Work_Order_${escapeHtml(project.workOrderNumber || 'Sheet')}</title>
-  <style>
-    @page { size: A4 landscape; margin: 7mm; }
-    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    html, body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: "Times New Roman", Times, Georgia, serif; font-size: 12px; }
-    .sheet { width: 100%; min-height: 194mm; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; }
-    .top-logo { padding: 4px 10px 6px 10px; }
-    .top-logo img { height: 48px; width: auto; object-fit: contain; display: block; }
-    .orange-banner { background: #F59223; border-top: 1px solid #000; border-bottom: 1px solid #000; text-align: center; padding: 4px 8px; font-size: 15px; font-weight: 700; color: #000; }
-    .body-wrap { padding: 10px 12px 8px 12px; flex: 1; display: flex; flex-direction: column; gap: 10px; }
-    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    td, th { border: 1px solid #000; padding: 4px 6px; vertical-align: middle; font-size: 12px; color: #000; }
-    .meta-label { text-align: right; font-weight: 400; }
-    .meta-center { text-align: center; font-weight: 400; }
-    .main-box { border: 1px solid #000; flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
-    .main-box table { border: none; }
-    .main-box tr:first-child th, .main-box tr:first-child td { border-top: none; }
-    .main-box th:first-child, .main-box td:first-child { border-left: none; }
-    .main-box th:last-child, .main-box td:last-child { border-right: none; }
-    .tl-head { text-align: center; font-weight: 400; padding: 5px 4px; line-height: 1.25; }
-    .tl-cell { text-align: center; vertical-align: top; padding: 5px 4px; min-height: 44px; height: 46px; }
-    .tl-date { font-weight: 700; font-size: 11px; }
-    .tl-owner { font-size: 9.5px; color: #1e293b; margin-top: 2px; }
-    .tl-remark { font-size: 9px; color: #334155; margin-top: 2px; font-style: italic; word-break: break-word; }
-    .items-head th { text-align: center; font-weight: 700; padding: 4px 6px; }
-    .items-spacer { flex: 1; min-height: 70px; }
-    .rev-title { text-align: left; font-weight: 400; padding: 4px 6px; border-top: 1px solid #000; border-bottom: 1px solid #000; }
-    .rev-table tr:last-child td { border-bottom: none; }
-    .footer-bar { background: #F59223; border-top: 1px solid #000; padding: 6px 12px; display: flex; justify-content: space-between; align-items: flex-start; font-size: 11px; line-height: 1.35; color: #000; }
-    .footer-right { text-align: right; }
-    .footer-right a { color: #0b57d0; text-decoration: underline; }
-  </style>
-</head>
-<body>
-  <div class="sheet">
-    <div>
-      <div class="top-logo">
-        <img src="${logoUrl}" alt="Machine House Winding Technologies" />
-      </div>
-      <div class="orange-banner">Work Order</div>
-
-      <div class="body-wrap">
-        <!-- Upper Metadata & Sign-Off Block -->
-        <table>
-          <colgroup>
-            <col style="width:24%" />
-            <col style="width:21%" />
-            <col style="width:23%" />
-            <col style="width:19%" />
-            <col style="width:13%" />
-          </colgroup>
-          <tbody>
-            <tr>
-              <td class="meta-label">Purchase Order Number</td>
-              <td class="meta-center">${escapeHtml(poNumber)}</td>
-              <td class="meta-center">Cost Center</td>
-              <td colspan="2" class="meta-center" style="font-size:13px;">${escapeHtml(costCenter)}</td>
-            </tr>
-            <tr>
-              <td class="meta-label">Purchase Order Receipt Date</td>
-              <td class="meta-center">${escapeHtml(poReceiptDate)}</td>
-              <td></td>
-              <td class="meta-center">Name</td>
-              <td class="meta-center">Signature</td>
-            </tr>
-            <tr>
-              <td class="meta-label" style="padding:7px 6px;">Work Order Number</td>
-              <td class="meta-center" style="padding:7px 6px;">${escapeHtml(project.workOrderNumber || '')}</td>
-              <td class="meta-center" style="padding:7px 6px;">Prepared by</td>
-              <td class="meta-center" style="padding:7px 6px;font-size:13px;">${escapeHtml(preparedBy)}</td>
-              <td class="meta-center" style="padding:7px 6px;"></td>
-            </tr>
-            <tr>
-              <td class="meta-label" style="padding:7px 6px;">Work Order Released Date</td>
-              <td class="meta-center" style="padding:7px 6px;">${escapeHtml(releasedDate)}</td>
-              <td class="meta-center" style="padding:7px 6px;">Approved by</td>
-              <td class="meta-center" style="padding:7px 6px;font-size:13px;">${escapeHtml(isApproved ? approvedBy : 'Pending Approval')}</td>
-              <td class="meta-center" style="padding:7px 6px;"></td>
-            </tr>
-          </tbody>
-        </table>
-
-        <!-- Tech Spec & Project Row -->
-        <table>
-          <colgroup>
-            <col style="width:13%" />
-            <col style="width:26%" />
-            <col style="width:13%" />
-            <col style="width:48%" />
-          </colgroup>
-          <tbody>
-            <tr>
-              <td class="meta-center">Tech Spec</td>
-              <td class="meta-center" style="font-size:13px;">${escapeHtml(techSpec)}</td>
-              <td class="meta-label">Project</td>
-              <td class="meta-center">${escapeHtml(customerProjectName)}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <!-- Unified Project Timeline + Line Items + Revision Record Details -->
-        <div class="main-box">
-          <div>
-            <!-- Project Timeline (D-27 shows "Project Timeline" header; Z-220 shows clean top bar) -->
-            <table>
-              <thead>
-                <tr>
-                  <th colspan="${timelineColCount}" style="text-align:center;font-weight:400;padding:4px 6px;height:24px;">
-                    ${isMachineD27 ? 'Project Timeline' : ''}
-                  </th>
-                </tr>
-                <tr>
-                  ${timelineHeadersHtml}
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  ${timelineCellsHtml}
-                </tr>
-              </tbody>
-            </table>
-
-            <!-- Line Items Table (Cost Center-Driven D-27 vs Z-220) -->
-            ${itemsTableHtml}
-          </div>
-
-          <div class="items-spacer"></div>
-
-          <!-- Revision Record Details -->
-          <div>
-            <div class="rev-title" style="font-weight:700;background:#f8fafc;">Revision Record Details</div>
-            <table class="rev-table">
-              <colgroup>
-                <col style="width:6%" />
-                <col style="width:8%" />
-                <col style="width:38%" />
-                <col style="width:7%" />
-                <col style="width:7%" />
-                <col style="width:10%" />
-                <col style="width:12%" />
-                <col style="width:12%" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th style="text-align:center;font-weight:400;">Sl. No.</th>
-                  <th style="text-align:center;font-weight:400;">Rev</th>
-                  <th style="text-align:center;font-weight:400;">Description</th>
-                  <th style="text-align:center;font-weight:400;">Qty</th>
-                  <th style="text-align:center;font-weight:400;">Unit</th>
-                  <th style="text-align:center;font-weight:400;">Date</th>
-                  <th style="text-align:center;font-weight:400;">Revised by</th>
-                  <th style="text-align:center;font-weight:400;">Approved by</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${revisionRowsHtml}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Corporate Orange Footer -->
-    <div class="footer-bar">
-      <div>
-        <div>#3 Muniyappa Building, Hommadevanahalli,</div>
-        <div>Kempegowda Road, Basavanapura,</div>
-        <div>Gottigere Post, Bangalore &ndash; 560083</div>
-      </div>
-      <div class="footer-right">
-        <div>+91 98454 44962</div>
-        <div><a href="mailto:marketing@machinehousetechnologies.com">marketing@machinehousetechnologies.com</a></div>
-        <div><a href="http://www.machinehousewindingtechnologies.com/">www.machinehousewindingtechnologies.com</a></div>
-      </div>
-    </div>
-  </div>
-</body>
-</html>`;
-
-    const printWin = window.open('', '_blank', 'width=1180,height=820');
-    if (!printWin) {
-      dispatch(
-        addToast({
-          type: 'warning',
-          title: 'Popup Blocked',
-          message: 'Please allow popups for this site so we can open the printable Landscape PDF sheet.'
-        })
-      );
-      return;
-    }
-    printWin.document.open();
-    printWin.document.write(html);
-    printWin.document.close();
-    printWin.focus();
-    setTimeout(() => {
-      printWin.print();
-    }, 350);
+    const c = crmMastersData?.masters?.companyBillingInfo;
+    printWorkOrderPdf(
+      { ...project, milestones },
+      c
+        ? {
+            legalName: c.companyName,
+            tagline: c.tagline,
+            logoUrl: c.pdfHeaderBannerUrl || c.logoPlateUrl,
+            iconUrl: c.logoIconUrl,
+            address: c.worksAddress,
+            phone: c.phone,
+            email: c.email,
+            website: c.website,
+            gstin: c.gstin,
+            pan: c.pan
+          }
+        : null
+    );
   };
 
   return (

@@ -1,12 +1,5 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import ExcelJS from 'exceljs';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const BACKEND_ASSETS_DIR = path.resolve(__dirname, '../../../../assets');
-const FRONTEND_PUBLIC_DIR = path.resolve(__dirname, '../../../../../frontend/public');
+import { loadCompanyLogoFromS3 } from '../../../utils/mhExcelBuilder.js';
 
 const COLORS = {
   SAFETY_ORANGE: 'FFFF6A00',
@@ -35,30 +28,7 @@ const THIN_BORDER = {
 };
 
 async function loadLogoBuffer(logoUrl) {
-  const candidates = [logoUrl, '/branding/mh_logo_plate.png', '/branding/mh_icon.png'].filter(Boolean);
-  for (const raw of candidates) {
-    try {
-      const str = String(raw).trim();
-      if (/^https?:\/\//i.test(str)) {
-        const resp = await fetch(str);
-        if (resp.ok) {
-          const arrBuf = await resp.arrayBuffer();
-          const ct = (resp.headers.get('content-type') || '').toLowerCase();
-          return { buffer: Buffer.from(arrBuf), extension: ct.includes('jpeg') || ct.includes('jpg') ? 'jpeg' : 'png' };
-        }
-      } else {
-        const rel = str.replace(/^\/+/, '');
-        for (const fullPath of [path.join(BACKEND_ASSETS_DIR, rel), path.join(FRONTEND_PUBLIC_DIR, rel)]) {
-          if (fs.existsSync(fullPath)) {
-            return { buffer: fs.readFileSync(fullPath), extension: /\.jpe?g$/i.test(fullPath) ? 'jpeg' : 'png' };
-          }
-        }
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  return null;
+  return loadCompanyLogoFromS3(logoUrl);
 }
 
 function formatDate(d) {

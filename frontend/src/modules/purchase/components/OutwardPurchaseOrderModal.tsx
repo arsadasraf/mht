@@ -156,12 +156,19 @@ export default function OutwardPurchaseOrderModal({
   const [taxType, setTaxType] = useState<'INTRA_STATE' | 'INTER_STATE'>('INTRA_STATE');
   const [gstRate, setGstRate] = useState<number>(18);
   const [roundOffEnabled, setRoundOffEnabled] = useState(true);
+  const prevVendorIdRef = useRef<string>('');
 
   // Auto-generate PO Number on Modal Open or Prefix Change
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      prevVendorIdRef.current = '';
+      return;
+    }
 
     if (editingPo) {
+      const editVendorId =
+        editingPo.vendorId?.id || editingPo.vendorId?._id || editingPo.vendorId || '';
+      prevVendorIdRef.current = editVendorId;
       setPoNumber(editingPo.poNumber || '');
       setPoType(editingPo.totalAmount?.poType || 'BO');
       setPoDate(
@@ -169,9 +176,7 @@ export default function OutwardPurchaseOrderModal({
           (editingPo.createdAt ? new Date(editingPo.createdAt).toISOString().split('T')[0] : '')
       );
       setDeliveryDate(editingPo.deliveryDate || editingPo.totalAmount?.deliveryDate || '');
-      setSelectedVendorId(
-        editingPo.vendorId?.id || editingPo.vendorId?._id || editingPo.vendorId || ''
-      );
+      setSelectedVendorId(editVendorId);
       setSelectedProjectId(editingPo.projectId || '');
       setFreightTransportMode(editingPo.totalAmount?.freightTransportMode || 'Road Freight');
       setFreightCharges(editingPo.totalAmount?.freightAmount || 0);
@@ -324,9 +329,13 @@ export default function OutwardPurchaseOrderModal({
     return vendors.find((v: any) => v.id === selectedVendorId || v._id === selectedVendorId);
   }, [vendors, selectedVendorId]);
 
-  // Auto-detect Intra vs Inter State from Vendor GSTIN
+  // Auto-detect Intra vs Inter State ONLY when the user selects a different Vendor
   useEffect(() => {
-    if (selectedVendor?.gstin) {
+    if (!selectedVendorId || !selectedVendor) return;
+    if (prevVendorIdRef.current === selectedVendorId) return;
+    prevVendorIdRef.current = selectedVendorId;
+
+    if (selectedVendor.gstin) {
       const gstinTrimmed = selectedVendor.gstin.trim();
       // Maharashtra state code is 27
       if (gstinTrimmed.startsWith('27')) {
@@ -335,10 +344,10 @@ export default function OutwardPurchaseOrderModal({
         setTaxType('INTER_STATE');
       }
     }
-    if (selectedVendor?.paymentTerm) {
+    if (selectedVendor.paymentTerm) {
       setPaymentTerms(selectedVendor.paymentTerm);
     }
-  }, [selectedVendor]);
+  }, [selectedVendorId, selectedVendor]);
 
   // Duplicate PO Number Detection
   const isDuplicatePoNumber = useMemo(() => {
@@ -638,6 +647,7 @@ export default function OutwardPurchaseOrderModal({
         packagingTaxable,
         taxType,
         gstRate,
+        roundOffEnabled,
         paymentTerms,
         deliveryPlant,
         deliverySchedule,

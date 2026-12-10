@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
+import { printMhHtmlDocument } from '../../../utils/mhPdfEngine';
 import {
   IndianRupee,
   Search,
@@ -830,164 +831,66 @@ export default function CustomerPoTab() {
     }
   };
 
-  // High-Fidelity 2-Page Order Acceptance PDF & Print Handler
+  // Concise Order Acceptance PDF & Print Handler (via unified mhPdfEngine)
   const handlePrintOrderAcceptance = (po: CustomerPo) => {
     const printableElement = document.getElementById('oa-printable-document');
-    if (!printableElement) {
-      window.print();
-      return;
-    }
+    if (!printableElement) return;
 
-    // Create an isolated hidden iframe
-    const iframe = document.createElement('iframe');
-    iframe.setAttribute(
-      'style',
-      'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;'
-    );
-    document.body.appendChild(iframe);
+    const docTitle = `MH_Order_Acceptance_${po.orderAcceptanceNumber || po.poNumber || 'Document'}`;
 
-    const iframeDoc = iframe.contentWindow?.document || iframe.contentDocument;
-    if (!iframeDoc) {
-      window.print();
-      return;
-    }
-
-    // Collect all stylesheets and style tags from current document
-    let styleTags = '';
-    const styles = document.querySelectorAll('style, link[rel="stylesheet"]');
-    styles.forEach((node) => {
-      styleTags += node.outerHTML;
+    printMhHtmlDocument({
+      documentTitle: docTitle,
+      bodyHtml: `<div id="oa-printable-document">${printableElement.innerHTML}</div>`,
+      orientation: 'portrait',
+      marginMm: 8,
+      copyParentStyles: true,
+      extraCss: `
+        #oa-printable-document {
+          padding: 0 !important;
+          margin: 0 !important;
+          background: #ffffff !important;
+          overflow: visible !important;
+          height: auto !important;
+          width: 100% !important;
+        }
+        .oa-print-page {
+          width: 100% !important;
+          max-width: 100% !important;
+          box-shadow: none !important;
+          border: 1px solid #64748b !important;
+          border-radius: 0 !important;
+          margin: 0 0 8mm 0 !important;
+          overflow: hidden !important;
+          display: flex !important;
+          flex-direction: column !important;
+          justify-content: space-between !important;
+          background: #ffffff !important;
+          page-break-inside: avoid !important;
+          break-inside: avoid !important;
+        }
+        .oa-page-break {
+          page-break-after: always !important;
+          break-after: page !important;
+        }
+        .bg-orange-400, .bg-orange-400\\/90, .bg-orange-400\\/85 {
+          background-color: #fb923c !important;
+          color: #020617 !important;
+        }
+        .bg-orange-500 {
+          background-color: #f97316 !important;
+          color: #ffffff !important;
+        }
+        .bg-amber-50, .bg-amber-50\\/80 {
+          background-color: #fffbeb !important;
+        }
+        .border-slate-500 {
+          border-color: #64748b !important;
+        }
+        .print\\:hidden, .no-print {
+          display: none !important;
+        }
+      `
     });
-
-    const docTitle = `Order_Acceptance_${po.orderAcceptanceNumber || po.poNumber || 'Document'}`;
-
-    iframeDoc.open();
-    iframeDoc.write(`
-      <!DOCTYPE html>
-      <html lang="en">
-        <head>
-          <meta charset="utf-8" />
-          <title>${docTitle}</title>
-          ${styleTags}
-          <style>
-            @page {
-              size: A4 portrait;
-              margin: 8mm 8mm;
-            }
-            *, *::before, *::after {
-              -webkit-print-color-adjust: exact !important;
-              print-color-adjust: exact !important;
-              color-adjust: exact !important;
-              box-sizing: border-box !important;
-            }
-            html, body {
-              margin: 0 !important;
-              padding: 0 !important;
-              background: #ffffff !important;
-              color: #0f172a !important;
-              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
-              font-size: 11px !important;
-              line-height: 1.35 !important;
-            }
-            #oa-printable-document {
-              padding: 0 !important;
-              margin: 0 !important;
-              background: #ffffff !important;
-              overflow: visible !important;
-              height: auto !important;
-              width: 100% !important;
-            }
-            .oa-print-page {
-              width: 100% !important;
-              max-width: 100% !important;
-              min-height: 272mm !important;
-              box-shadow: none !important;
-              border: 1px solid #64748b !important;
-              border-radius: 0 !important;
-              margin: 0 0 0 0 !important;
-              overflow: hidden !important;
-              display: flex !important;
-              flex-direction: column !important;
-              justify-content: space-between !important;
-              background: #ffffff !important;
-              page-break-inside: avoid !important;
-              break-inside: avoid !important;
-            }
-            .oa-page-break {
-              page-break-after: always !important;
-              break-after: page !important;
-            }
-            .bg-orange-400, .bg-orange-400\\/90, .bg-orange-400\\/85 {
-              background-color: #fb923c !important;
-              color: #020617 !important;
-            }
-            .bg-orange-500 {
-              background-color: #f97316 !important;
-              color: #ffffff !important;
-            }
-            .bg-amber-50, .bg-amber-50\\/80 {
-              background-color: #fffbeb !important;
-            }
-            .border-slate-500 {
-              border-color: #64748b !important;
-            }
-            .print\\:hidden, .no-print {
-              display: none !important;
-            }
-          </style>
-        </head>
-        <body>
-          <div id="oa-printable-document">
-            ${printableElement.innerHTML}
-          </div>
-        </body>
-      </html>
-    `);
-    iframeDoc.close();
-
-    // Ensure all images are loaded before triggering print
-    const images = iframeDoc.getElementsByTagName('img');
-    let loadedCount = 0;
-    const totalImages = images.length;
-
-    const triggerPrint = () => {
-      setTimeout(() => {
-        try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        } catch (e) {
-          console.error('Error invoking iframe print:', e);
-          window.print();
-        } finally {
-          setTimeout(() => {
-            if (document.body.contains(iframe)) {
-              document.body.removeChild(iframe);
-            }
-          }, 3000);
-        }
-      }, 250);
-    };
-
-    if (totalImages === 0) {
-      triggerPrint();
-    } else {
-      for (let i = 0; i < totalImages; i++) {
-        const img = images[i];
-        if (img.complete) {
-          loadedCount++;
-          if (loadedCount === totalImages) triggerPrint();
-        } else {
-          img.onload = () => {
-            loadedCount++;
-            if (loadedCount === totalImages) triggerPrint();
-          };
-          img.onerror = () => {
-            loadedCount++;
-            if (loadedCount === totalImages) triggerPrint();
-          };
-        }
-      }
-    }
   };
 
   // ----------------------------------------------------

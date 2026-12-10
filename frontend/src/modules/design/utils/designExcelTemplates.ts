@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { exportMhExcelWorkbook } from '../../../utils/mhExcelExport';
 
 /**
  * Hardcoded Design & Drawing Component Categories
@@ -83,36 +84,39 @@ export function downloadFgTemplateExcel() {
 }
 
 export function exportFgItemsExcel(items: any[]) {
-  const exportData = items.map((it: any, idx: number) => ({
-    '#': idx + 1,
-    'Part Number / Item Name': it.name || '',
-    Revision: it.revision || 'Rev 1.0',
-    Classification: it.classification || 'COMPONENT',
-    Description: it.description || '',
-    'Make / Brand': it.make || '',
-    Category: it.categoryName || it.categoryCode || '',
-    'Belongs To': Array.isArray(it.belongsTo) ? it.belongsTo.join(', ') : '',
-    UOM: it.uom || 'Nos',
-    'HSN Code': it.hsnCode || '',
-    Status: it.isActive ? 'Active' : 'Deactivated'
-  }));
-
-  const ws = XLSX.utils.json_to_sheet(exportData);
-  ws['!cols'] = [
-    { wch: 6 },
-    { wch: 28 },
-    { wch: 12 },
-    { wch: 16 },
-    { wch: 42 },
-    { wch: 24 },
-    { wch: 30 },
-    { wch: 28 },
-    { wch: 10 },
-    { wch: 12 },
-    { wch: 14 }
-  ];
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Design_Components');
-  XLSX.writeFile(wb, `MH_Design_Drawing_Components_${new Date().toISOString().split('T')[0]}.xlsx`);
+  exportMhExcelWorkbook({
+    filePrefix: 'MH_Design_Components',
+    sheets: [
+      {
+        name: 'Design Components',
+        title: 'Design & Drawing Components Master',
+        headers: [
+          '#',
+          'Part Number / Drawing',
+          'Revision',
+          'Classification',
+          'Description',
+          'Make / Brand',
+          'Category',
+          'Belongs To',
+          'UOM',
+          'HSN Code',
+          'Status'
+        ],
+        rows: items.map((it: any, idx: number) => [
+          idx + 1,
+          it.name || '',
+          it.revision || 'Rev 1.0',
+          it.classification || 'COMPONENT',
+          it.description || '',
+          it.make || '',
+          it.categoryName || it.categoryCode || '',
+          Array.isArray(it.belongsTo) ? it.belongsTo.join(', ') : '',
+          it.uom || 'Nos',
+          it.hsnCode || '',
+          it.isActive ? 'Active' : 'Deactivated'
+        ])
+      }
+    ]
+  });
 }

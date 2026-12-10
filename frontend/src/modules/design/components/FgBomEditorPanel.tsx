@@ -28,12 +28,26 @@ interface CatalogOption {
   id: string;
   itemType: 'RM-BO' | 'FG';
   name: string;
+  classification: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY';
+  classificationLabel: string;
   uom: string;
   description: string;
   subLabel: string;
   badge: string;
   searchStr: string;
 }
+
+const getClassificationBadgeStyle = (cls: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY') => {
+  if (cls === 'ASSEMBLY') return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+  if (cls === 'SUB_ASSEMBLY') return 'bg-purple-50 text-purple-700 border-purple-200';
+  return 'bg-sky-50 text-sky-700 border-sky-200';
+};
+
+const getClassificationShortLabel = (cls: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY') => {
+  if (cls === 'ASSEMBLY') return 'Assembly';
+  if (cls === 'SUB_ASSEMBLY') return 'Sub-Assembly';
+  return 'Component';
+};
 
 interface BomRowItemPickerProps {
   itemType: 'RM-BO' | 'FG';
@@ -42,6 +56,7 @@ interface BomRowItemPickerProps {
   currentLineNumber: number;
   attachedLineNumbersByKey: Map<string, number[]>;
   isDuplicateRow?: boolean;
+  isCatalogLoading?: boolean;
   onSelect: (opt: CatalogOption) => void;
 }
 
@@ -54,10 +69,12 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
   currentLineNumber,
   attachedLineNumbersByKey,
   isDuplicateRow = false,
+  isCatalogLoading = false,
   onSelect
 }: BomRowItemPickerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [tierFilter, setTierFilter] = useState<'ALL' | 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY'>('ALL');
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -83,10 +100,13 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
 
   const filtered = useMemo(() => {
     const q = query.trim();
-    if (!q) return { items: options.slice(0, MAX_VISIBLE_OPTIONS), total: options.length };
-    const matches = options.filter((opt) => smartMatch(q, opt.name, opt.subLabel, opt.badge, opt.description));
+    const base = tierFilter === 'ALL' ? options : options.filter((o) => o.classification === tierFilter);
+    if (!q) return { items: base.slice(0, MAX_VISIBLE_OPTIONS), total: base.length };
+    const matches = base.filter((opt) =>
+      smartMatch(q, opt.name, opt.classificationLabel, opt.subLabel, opt.badge, opt.description)
+    );
     return { items: matches.slice(0, MAX_VISIBLE_OPTIONS), total: matches.length };
-  }, [options, query]);
+  }, [options, query, tierFilter]);
 
   const selectedOption = useMemo(
     () => (value ? options.find((o) => o.name === value) || null : null),
@@ -112,7 +132,7 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
         <span className="truncate flex-1">
           {selectedOption
             ? `${selectedOption.name}${selectedOption.badge ? ` (${selectedOption.badge})` : ''}`
-            : value || 'Search & select Component...'}
+            : value || 'Search & select Component, Sub-Assembly, or Assembly...'}
         </span>
         <ChevronDown
           size={14}
@@ -121,8 +141,8 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 top-full mt-1.5 w-full min-w-[300px] bg-white rounded-2xl shadow-2xl border-2 border-orange-300 ring-4 ring-orange-500/10 z-50 overflow-hidden">
-          <div className="p-2.5 border-b border-orange-200/80 bg-orange-50/70">
+        <div className="absolute left-0 top-full mt-1.5 w-full min-w-[320px] bg-white rounded-2xl shadow-2xl border-2 border-orange-300 ring-4 ring-orange-500/10 z-50 overflow-hidden">
+          <div className="p-2.5 border-b border-orange-200/80 bg-orange-50/70 space-y-2">
             <div className="relative">
               <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-orange-500" />
               <input
@@ -130,7 +150,7 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search part number, description, revision, category..."
+                placeholder="Search part number, sub-assembly, assembly, description..."
                 className="w-full pl-8 pr-7 py-2 bg-white border border-orange-300 rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 focus:outline-none shadow-2xs"
               />
               {query && (
@@ -143,12 +163,39 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
                 </button>
               )}
             </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { key: 'ALL', label: 'All' },
+                  { key: 'COMPONENT', label: 'Component' },
+                  { key: 'SUB_ASSEMBLY', label: 'Sub-Assembly' },
+                  { key: 'ASSEMBLY', label: 'Assembly' }
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setTierFilter(t.key)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                    tierFilter === t.key
+                      ? 'bg-orange-500 text-white shadow-2xs'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/80 bg-white">
-            {filtered.items.length === 0 ? (
+            {isCatalogLoading && filtered.items.length === 0 ? (
               <div className="py-6 px-3 text-center text-xs text-slate-500 font-medium">
-                No matching Components found.
+                Loading full catalog (Components, Sub-Assemblies &amp; Assemblies)...
+              </div>
+            ) : filtered.items.length === 0 ? (
+              <div className="py-6 px-3 text-center text-xs text-slate-500 font-medium">
+                No matching Components, Sub-Assemblies, or Assemblies found.
               </div>
             ) : (
               filtered.items.map((opt) => {
@@ -179,6 +226,13 @@ const BomRowItemPicker = React.memo(function BomRowItemPicker({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono font-extrabold text-slate-900 truncate">{opt.name}</span>
+                        <span
+                          className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${getClassificationBadgeStyle(
+                            opt.classification
+                          )}`}
+                        >
+                          {getClassificationShortLabel(opt.classification)}
+                        </span>
                         {opt.badge && (
                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 shrink-0">
                             {opt.badge}
@@ -217,6 +271,7 @@ interface FgBomEditorPanelProps {
   bomItems: BomLineItem[];
   rmItems?: any[];
   fgItems: any[];
+  isCatalogLoading?: boolean;
   onAddBomItem: () => void;
   onRemoveBomItem: (index: number) => void;
   onUpdateBomItem: (index: number, updates: Partial<BomLineItem>) => void;
@@ -269,6 +324,7 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
   bomItems,
   rmItems = [],
   fgItems,
+  isCatalogLoading = false,
   onAddBomItem,
   onRemoveBomItem,
   onUpdateBomItem,
@@ -279,7 +335,7 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
   const [bulkText, setBulkText] = useState('');
   const [incrementDuplicates, setIncrementDuplicates] = useState(true);
 
-  // Pre-index Design Drawings (FG) once
+  // Pre-index Design Drawings (Components, Sub-Assemblies & Assemblies) once
   const indexedFg = useMemo<CatalogOption[]>(() => {
     const parentNorm = normalizeKey(parentDrawingName || '');
     return fgItems
@@ -287,7 +343,19 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
       .map((f: any) => {
         const name = String(f.name || '').trim();
         const rev = String(f.revision || '').trim();
-        const cls = String(f.classification || '').trim();
+        const rawCls = String(f.classification || 'COMPONENT').toUpperCase().replace(/[-\s]+/g, '_');
+        const classification: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY' =
+          rawCls === 'ASSEMBLY'
+            ? 'ASSEMBLY'
+            : rawCls === 'SUB_ASSEMBLY'
+              ? 'SUB_ASSEMBLY'
+              : 'COMPONENT';
+        const classificationLabel =
+          classification === 'ASSEMBLY'
+            ? 'ASSEMBLY Assembly'
+            : classification === 'SUB_ASSEMBLY'
+              ? 'SUB_ASSEMBLY Sub-Assembly SubAssembly'
+              : 'COMPONENT Component';
         const desc = String(f.description || '').trim();
         const cat = String(f.categoryName || f.categoryCode || '').trim();
         const uom = String(f.uom || 'NOS').trim();
@@ -295,11 +363,13 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
           id: String(f.id || f._id || name),
           itemType: 'FG' as const,
           name,
+          classification,
+          classificationLabel,
           uom,
           description: desc,
-          subLabel: [cls, desc, cat].filter(Boolean).join(' • '),
+          subLabel: [desc, cat].filter(Boolean).join(' • '),
           badge: rev || uom,
-          searchStr: `${name} ${desc} ${cls} ${rev} ${cat} ${uom}`.toLowerCase()
+          searchStr: `${name} ${desc} ${classificationLabel} ${rev} ${cat} ${uom}`.toLowerCase()
         };
       });
   }, [fgItems, parentDrawingName]);
@@ -566,13 +636,11 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
-                          m.option.itemType === 'FG'
-                            ? 'bg-sky-50 text-sky-700 border border-sky-200'
-                            : 'bg-amber-50 text-amber-700 border border-amber-200'
-                        }`}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase border shrink-0 ${getClassificationBadgeStyle(
+                          m.option.classification
+                        )}`}
                       >
-                        {m.option.itemType === 'FG' ? 'Drawing' : 'RM-BO'}
+                        {getClassificationShortLabel(m.option.classification)}
                       </span>
                       <span className="font-mono font-bold text-slate-900 truncate">{m.option.name}</span>
                     </div>
@@ -711,9 +779,19 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
                     >
                       #{lineNum}
                     </span>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
-                      Component
-                    </span>
+                    {(() => {
+                      const matchedOpt = normKey ? exactLookupMap.get(normKey) : null;
+                      const cls = matchedOpt?.classification || 'COMPONENT';
+                      return (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${getClassificationBadgeStyle(
+                            cls
+                          )}`}
+                        >
+                          {getClassificationShortLabel(cls)}
+                        </span>
+                      );
+                    })()}
                     {isDuplicate && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-red-100 text-red-700 border border-red-300">
                         <AlertCircle size={11} />
@@ -742,6 +820,7 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
                       currentLineNumber={lineNum}
                       attachedLineNumbersByKey={attachedLineNumbersByKey}
                       isDuplicateRow={isDuplicate}
+                      isCatalogLoading={isCatalogLoading}
                       onSelect={(opt) =>
                         onUpdateBomItem(originalIndex, {
                           itemType: 'FG',

@@ -35,7 +35,9 @@ import ExcelColumnFilter, { DistinctValueItem } from './ExcelColumnFilter';
 import TablePagination from './TablePagination';
 import SmartSelect from './SmartSelect';
 import WorkOrderRevisionAlertBanner, { WorkOrderRevisionBadge } from './WorkOrderRevisionAlertBanner';
+import BomRevisionAlertBanner from './BomRevisionAlertBanner';
 import WorkOrderTechSpecTab from './WorkOrderTechSpecTab';
+import WorkOrderBomChangesTab from './WorkOrderBomChangesTab';
 import { formatCustomerLabel } from '../../utils/customerDisplay';
 
 export type DeptProjectsSubTab = 'work-orders' | 'kanban' | 'gantt';
@@ -91,7 +93,7 @@ export default function DepartmentStageProjectsTab({
 
   // Selected Work Order Modal
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
-  const [modalTab, setModalTab] = useState<'stages' | 'tech-spec'>('stages');
+  const [modalTab, setModalTab] = useState<'stages' | 'tech-spec' | 'bom-changes'>('stages');
 
   // Attach Sub-Stage Modal
   const [isAddSubStageOpen, setIsAddSubStageOpen] = useState(false);
@@ -378,6 +380,7 @@ export default function DepartmentStageProjectsTab({
     <div className="space-y-5 pb-16">
       {/* Work Order Revision Alert Banner */}
       <WorkOrderRevisionAlertBanner moduleKey={departmentModule} projects={projectsList} />
+      <BomRevisionAlertBanner moduleKey={departmentModule} />
 
       {/* Left-Aligned Sub-Tab Pill Bar (URL-Driven) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -946,12 +949,29 @@ export default function DepartmentStageProjectsTab({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('bom-changes')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modalTab === 'bom-changes'
+                    ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>BOM Changes</span>
+              </button>
             </div>
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-5 flex-1">
               {modalTab === 'tech-spec' ? (
                 <WorkOrderTechSpecTab project={selectedProject} moduleKey={departmentModule} />
+              ) : modalTab === 'bom-changes' ? (
+                <WorkOrderBomChangesTab
+                  projectId={selectedProject.projectId || selectedProject.workOrderNumber}
+                  moduleKey={departmentModule}
+                />
               ) : (
                 <>
                   {/* Work Order & Stage Status Controls */}
