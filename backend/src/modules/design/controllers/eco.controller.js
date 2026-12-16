@@ -110,7 +110,9 @@ export const approveEcoAndFreeze = async (req, res, next) => {
     const affectedCodes = Array.isArray(existing.affectedItemCodes) ? existing.affectedItemCodes : [];
 
     // Execute automated freeze on target Project BOM
-    const bom = await prisma.bom.findUnique({ where: { projectId: existing.projectId } });
+    const bom = await prisma.bom.findFirst({
+      where: { projectId: existing.projectId }
+    });
     let frozenCount = 0;
 
     if (bom && Array.isArray(bom.items)) {

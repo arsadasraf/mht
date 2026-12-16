@@ -105,12 +105,7 @@ export default function DesignKanbanTab() {
     rawProjects.forEach((proj: any) => {
       const milestones = proj.milestones || [];
       const designMilestone =
-        milestones.find(
-          (m: any) =>
-            (m.departmentModule && m.departmentModule.toLowerCase() === 'design') ||
-            (m.stageCode && m.stageCode.toLowerCase().includes('design')) ||
-            (m.title && m.title.toLowerCase().includes('design'))
-        ) || milestones[0];
+        (milestones.find((m: any) => m.departmentModule && m.departmentModule.toLowerCase() === 'design') || milestones.find((m: any) => !m.departmentModule && ((m.stageCode && m.stageCode.toLowerCase().includes('mech')) || (m.title && m.title.toLowerCase().includes('design') && !m.title.toLowerCase().includes('electrical') && !m.title.toLowerCase().includes('automation'))))) || milestones[0];
 
       if (!designMilestone) return;
 

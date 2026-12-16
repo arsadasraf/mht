@@ -832,9 +832,10 @@ export const updatePurchaseItemMake = async (req, res, next) => {
  */
 export const updateMaterialPlanningItem = async (req, res, next) => {
   try {
-    const { projectId, itemCode, itemName, manualStatus, autoRankAtOverride, notes } = req.body;
+    const { projectId, itemCode, itemName, manualStatus, autoRankAtOverride, notes, discipline } = req.body;
     const cleanProjectId = String(projectId || '').trim();
     const lookupKey = String(itemCode || itemName || '').trim().toUpperCase();
+    const normDiscipline = String(discipline || 'MECHANICAL').trim().toUpperCase();
 
     if (!cleanProjectId || !lookupKey) {
       return res.status(400).json({
@@ -851,7 +852,14 @@ export const updateMaterialPlanningItem = async (req, res, next) => {
       });
     }
 
-    const bom = await prisma.bom.findFirst({
+    const targetModel =
+      normDiscipline === 'ELECTRICAL' && prisma.electricalBom
+        ? prisma.electricalBom
+        : normDiscipline === 'AUTOMATION' && prisma.automationBom
+        ? prisma.automationBom
+        : prisma.bom;
+
+    const bom = await targetModel.findFirst({
       where: {
         projectId: { equals: cleanProjectId, mode: 'insensitive' }
       }
@@ -901,7 +909,7 @@ export const updateMaterialPlanningItem = async (req, res, next) => {
     currentTracking[lookupKey] = nextEntry;
     currentSummary.materialPlanningTracking = currentTracking;
 
-    await prisma.bom.update({
+    await targetModel.update({
       where: { id: bom.id },
       data: {
         summary: currentSummary,

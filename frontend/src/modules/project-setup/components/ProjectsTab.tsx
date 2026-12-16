@@ -1671,6 +1671,7 @@ export default function ProjectsTab() {
                               bomStatus={row.bomStatus}
                               bomAttached={row.bomAttached}
                               attachedDrawingsCount={row.attachedDrawingsCount}
+                              bomsByDiscipline={(row as any).bomsByDiscipline}
                             />
                             {row.bomAttached && (
                               <span className="px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-mono font-bold text-slate-700">
@@ -3474,6 +3475,8 @@ export default function ProjectsTab() {
                           bomStatus={previewProject.bomStatus}
                           bomAttached={previewProject.bomAttached}
                           attachedDrawingsCount={previewProject.attachedDrawingsCount}
+                          bomsByDiscipline={(previewProject as any).bomsByDiscipline}
+                          showAllDisciplines
                           size="xs"
                         />
                       </div>

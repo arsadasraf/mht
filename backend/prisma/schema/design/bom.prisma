@@ -1,6 +1,7 @@
 model Bom {
   id                   String   @id @default(uuid()) @db.Uuid
-  projectId            String   @unique
+  projectId            String
+  discipline           String   @default("MECHANICAL") // MECHANICAL, ELECTRICAL, AUTOMATION
   bomNumber            String   @unique
   revision             String   @default("REV-0")
   attachedAssemblyCode String   @default("")
@@ -32,7 +33,9 @@ model Bom {
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
+  @@unique([projectId, discipline])
   @@index([projectId])
+  @@index([discipline])
   @@index([bomNumber])
   @@map("project_boms")
 }

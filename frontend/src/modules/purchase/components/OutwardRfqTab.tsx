@@ -175,7 +175,22 @@ export default function OutwardRfqTab() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedMonth, setSelectedMonth] = useState('ALL');
+  const [disciplineFilter, setDisciplineFilter] = useState<'ALL' | 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION'>('ALL');
   const [showMetrics, setShowMetrics] = useState(false);
+
+  const resolveRfqDiscipline = (rfq: any): 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION' | null => {
+    const items = Array.isArray(rfq?.items) ? rfq.items : [];
+    const itemDisc = items.find((it: any) => it?.sourceDiscipline)?.sourceDiscipline;
+    if (itemDisc) {
+      const up = String(itemDisc).toUpperCase();
+      if (up === 'ELECTRICAL' || up === 'AUTOMATION' || up === 'MECHANICAL') return up;
+    }
+    const text = `${rfq?.title || ''} ${rfq?.notes || ''}`.toLowerCase();
+    if (text.includes('electrical design') || text.includes('[electrical')) return 'ELECTRICAL';
+    if (text.includes('automation design') || text.includes('[automation')) return 'AUTOMATION';
+    if (text.includes('mechanical design') || text.includes('[mechanical')) return 'MECHANICAL';
+    return null;
+  };
 
   // Column Filters State
   const [columnFilters, setColumnFilters] = useState<{
@@ -487,6 +502,11 @@ export default function OutwardRfqTab() {
   // Filtered & Sorted RFQs
   const filteredRfqs = useMemo(() => {
     let result = rfqs.filter((r) => {
+      // 0. Discipline filter (Mechanical / Electrical / Automation)
+      if (disciplineFilter !== 'ALL') {
+        if (resolveRfqDiscipline(r) !== disciplineFilter) return false;
+      }
+
       // 1. Month & Year filter
       if (selectedYear !== 'ALL' || selectedMonth !== 'ALL') {
         const d = r.createdAt ? new Date(r.createdAt) : null;
@@ -542,7 +562,7 @@ export default function OutwardRfqTab() {
     });
 
     return result;
-  }, [rfqs, selectedYear, selectedMonth, searchTerm, columnFilters, sortField, sortDirection]);
+  }, [rfqs, disciplineFilter, selectedYear, selectedMonth, searchTerm, columnFilters, sortField, sortDirection]);
 
   // Check if any filter is active
   const hasActiveFilters =
@@ -1184,6 +1204,45 @@ export default function OutwardRfqTab() {
 
   return (
     <div className="space-y-4">
+      {/* Design Discipline Filter Pills (All / Mechanical / Electrical / Automation) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            { key: 'ALL', label: 'All Outward RFQs' },
+            { key: 'MECHANICAL', label: 'Mechanical' },
+            { key: 'ELECTRICAL', label: 'Electrical' },
+            { key: 'AUTOMATION', label: 'Automation' }
+          ] as const
+        ).map((pill) => {
+          const isActive = disciplineFilter === pill.key;
+          const cnt =
+            pill.key === 'ALL'
+              ? rfqs.length
+              : rfqs.filter((r: any) => resolveRfqDiscipline(r) === pill.key).length;
+          return (
+            <button
+              key={pill.key}
+              type="button"
+              onClick={() => setDisciplineFilter(pill.key)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                isActive
+                  ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <span>{pill.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                  isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {cnt}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Dynamic Dashboard (Hidden by default, toggleable via BarChart3) */}
       {showMetrics && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 animate-in fade-in slide-in-from-top-2 duration-150">

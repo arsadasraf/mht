@@ -34,6 +34,7 @@ import {
 import WorkOrderBomBadge from '../../../components/ui/WorkOrderBomBadge';
 import { useAppSelector } from '../../../store/hooks';
 import { useGetModuleGovernanceQuery } from '../../admin/api/adminApi';
+import { useDesignDiscipline } from '../context/DesignDisciplineContext';
 import {
   useGetProjectsQuery,
   useGetMilestonesQuery,
@@ -152,9 +153,10 @@ export default function DesignProjectsTab() {
   const [deletingSubStageId, setDeletingSubStageId] = useState<string | null>(null);
 
   // Queries
+  const { discipline, label: disciplineLabel, routeBase, departmentModule, governanceModuleKey } = useDesignDiscipline();
   const currentUser = useAppSelector((state: any) => state.auth?.user);
   const currentUserId = currentUser?.id || currentUser?._id || '';
-  const { data: designGovData } = useGetModuleGovernanceQuery('design');
+  const { data: designGovData } = useGetModuleGovernanceQuery(governanceModuleKey);
 
   const designApprovalAuthority = useMemo(() => {
     const policy = designGovData?.config?.approvalPolicy || designGovData?.approvalPolicy || {};
@@ -206,17 +208,15 @@ export default function DesignProjectsTab() {
     });
   };
 
-  const { data: projectsData, isLoading: isLoadingProjects } = useGetProjectsQuery({
-    departmentModule: 'design'
-  });
+  const { data: projectsData, isLoading: isLoadingProjects } = useGetProjectsQuery({ departmentModule: 'design' });
   const { data: subStageMastersData } = useGetSubStageMastersQuery({
-    departmentModule: 'design'
+    departmentModule
   });
   const { data: deptUsersData } = useGetDepartmentUsersQuery();
   const { data: designTeamData } = useGetDesignTeamUsersQuery();
-  const { data: bomsData, isLoading: isLoadingBoms } = useGetBomsQuery({});
-  const { data: fgItemsData, isLoading: isLoadingFg } = useGetFgItemsQuery({});
-  const { data: designMastersData } = useGetDesignMastersQuery({});
+  const { data: bomsData, isLoading: isLoadingBoms } = useGetBomsQuery({ discipline });
+  const { data: fgItemsData, isLoading: isLoadingFg } = useGetFgItemsQuery({ discipline });
+  const { data: designMastersData } = useGetDesignMastersQuery({ discipline });
 
   // Mutations
   const [addSubStage, { isLoading: isAddingSubStage }] = useAddSubStageToMilestoneMutation();
@@ -385,12 +385,9 @@ export default function DesignProjectsTab() {
       .map((proj: any) => {
         const milestones = proj.milestones || [];
         const designMilestone =
-          milestones.find(
-            (m: any) =>
-              (m.departmentModule && m.departmentModule.toLowerCase() === 'design') ||
-              (m.stageCode && m.stageCode.toLowerCase().includes('design')) ||
-              (m.title && m.title.toLowerCase().includes('design'))
-          ) || milestones[0];
+          milestones.find((m: any) => m.departmentModule && m.departmentModule.toLowerCase() === 'design') ||
+          milestones.find((m: any) => !m.departmentModule && ((m.stageCode && m.stageCode.toLowerCase().includes('mech')) || (m.title && m.title.toLowerCase().includes('design') && !m.title.toLowerCase().includes('electrical') && !m.title.toLowerCase().includes('automation')))) ||
+          null;
 
         const targetDateObj = designMilestone?.baselineDate || designMilestone?.projectedDate
           ? new Date(designMilestone.baselineDate || designMilestone.projectedDate)
@@ -452,7 +449,7 @@ export default function DesignProjectsTab() {
           customerName: proj.customerName || 'Customer',
           machineModel: proj.machineModel || 'Precision Winding Machine',
           designMilestoneId: designMilestone?.id || '',
-          designStageTitle: designMilestone?.title || 'Design & CAD',
+          designStageTitle: designMilestone?.title || disciplineLabel,
           designStageCode: designMilestone?.stageCode || 'STG-DESIGN',
           designStatus: designMilestone?.status || 'NOT_STARTED',
           targetDateObj,
@@ -1226,14 +1223,14 @@ export default function DesignProjectsTab() {
                     >
                       <div className="inline-flex items-center justify-center gap-1.5">
                         <Link
-                          href={`/design/kanban?project=${encodeURIComponent(p.projectId || p.workOrderNumber)}`}
+                          href={`${routeBase}/kanban?project=${encodeURIComponent(p.projectId || p.workOrderNumber)}`}
                           title={`Open Kanban Board (${p.workOrderNumber || p.projectId})`}
                           className="p-1.5 rounded-xl text-orange-600 bg-orange-50/70 hover:bg-orange-500 hover:text-white border border-orange-200/80 transition-all"
                         >
                           <Kanban size={15} />
                         </Link>
                         <Link
-                          href={`/design/gantt?project=${encodeURIComponent(p.projectId || p.workOrderNumber)}`}
+                          href={`${routeBase}/gantt?project=${encodeURIComponent(p.projectId || p.workOrderNumber)}`}
                           title={`Open Gantt Chart (${p.workOrderNumber || p.projectId})`}
                           className="p-1.5 rounded-xl text-sky-600 bg-sky-50/70 hover:bg-sky-600 hover:text-white border border-sky-200/80 transition-all"
                         >
@@ -2277,14 +2274,14 @@ export default function DesignProjectsTab() {
 
               <div className="flex items-center gap-2 flex-wrap">
                 <Link
-                  href={`/design/kanban?project=${encodeURIComponent(activePreviewProject.projectId || activePreviewProject.workOrderNumber)}`}
+                  href={`${routeBase}/kanban?project=${encodeURIComponent(activePreviewProject.projectId || activePreviewProject.workOrderNumber)}`}
                   title="Open Kanban Board"
                   className="p-2 rounded-xl text-orange-600 bg-orange-50 hover:bg-orange-500 hover:text-white border border-orange-200 transition-all"
                 >
                   <Kanban size={15} />
                 </Link>
                 <Link
-                  href={`/design/gantt?project=${encodeURIComponent(activePreviewProject.projectId || activePreviewProject.workOrderNumber)}`}
+                  href={`${routeBase}/gantt?project=${encodeURIComponent(activePreviewProject.projectId || activePreviewProject.workOrderNumber)}`}
                   title="Open Gantt Chart"
                   className="p-2 rounded-xl text-sky-600 bg-sky-50 hover:bg-sky-600 hover:text-white border border-sky-200 transition-all"
                 >
@@ -2465,7 +2462,7 @@ export default function DesignProjectsTab() {
                     <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 shadow-xs">
                       <div className="text-[10px] font-bold text-slate-400 uppercase">Active Milestone</div>
                       <div className="text-sm font-extrabold text-slate-900 truncate">
-                        {activePreviewProject.designStageTitle || 'Design & CAD'}
+                        {activePreviewProject.designStageTitle || disciplineLabel}
                       </div>
                       <div className="text-[10px] font-mono text-slate-500 mt-1">
                         {activePreviewProject.designStageCode || 'STG-DESIGN'}
@@ -2807,7 +2804,7 @@ export default function DesignProjectsTab() {
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {activePreviewProject.attachedDrawings.map((drg: any, dIdx: number) => {
-                              const masterPreviewHref = `/design/masters/fg?preview=${encodeURIComponent(
+                              const masterPreviewHref = `${routeBase}/masters/fg?preview=${encodeURIComponent(
                                 drg.itemCode || ''
                               )}`;
                               return (

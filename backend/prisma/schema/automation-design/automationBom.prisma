@@ -1,0 +1,30 @@
+model AutomationBom {
+  id                    String   @id @default(uuid()) @db.Uuid
+  projectId             String   @unique
+  bomNumber             String   @unique
+  revision              String   @default("REV-0")
+  attachedAssemblyCode  String   @default("")
+  attachedAssemblyName  String   @default("")
+  attachedDrawingType   String   @default("ASSEMBLY")
+  attachedDrawingNumber String   @default("")
+  isFrozen              Boolean  @default(false)
+  approvalStatus        String   @default("DRAFT")
+  rejectionReason       String   @default("")
+  attachedDrawings      Json     @default("[]")
+  summary               Json     @default("{}")
+  items                 Json     @default("[]")
+  approvedById          String?  @db.Uuid
+  approvedByName        String   @default("")
+  approvedAt            DateTime?
+
+  createdById           String?  @db.Uuid
+  createdByName         String   @default("")
+  updatedById           String?  @db.Uuid
+  updatedByName         String   @default("")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([bomNumber])
+  @@map("automation_project_boms")
+}

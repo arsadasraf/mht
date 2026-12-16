@@ -1,0 +1,35 @@
+model ElectricalCategoryMaster {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String   @unique
+  description   String?  @default("")
+  isActive      Boolean  @default(true)
+
+  createdById   String?  @db.Uuid
+  createdByName String   @default("")
+  updatedById   String?  @db.Uuid
+  updatedByName String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([name])
+  @@index([isActive])
+  @@map("electrical_category_masters")
+}
+
+model ElectricalComponentCategory {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String   @unique
+  description   String?  @default("")
+  isActive      Boolean  @default(true)
+
+  createdById   String?  @db.Uuid
+  createdByName String   @default("")
+  updatedById   String?  @db.Uuid
+  updatedByName String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([name])
+  @@index([isActive])
+  @@map("electrical_component_categories")
+}

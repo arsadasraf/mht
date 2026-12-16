@@ -38,7 +38,9 @@ import ModuleGovernanceSettings, { GovernanceSubTab } from '../../../components/
 import SmartSelect from '../../../components/ui/SmartSelect';
 
 const DEPARTMENT_MODULES = [
-  { id: 'design', label: 'Design & Engineering' },
+  { id: 'design', label: 'Mechanical Design' },
+  { id: 'electrical-design', label: 'Electrical Design' },
+  { id: 'automation-design', label: 'Automation Design' },
   { id: 'purchase', label: 'Purchase & Sourcing' },
   { id: 'store', label: 'Store & Inventory' },
   { id: 'production-trial', label: 'Production & Testing' },

@@ -1,0 +1,41 @@
+model ElectricalFgItemMaster {
+  id                  String   @id @default(uuid()) @db.Uuid
+  name                String
+  classification      String   @default("COMPONENT")
+  categoryCode        String?  @default("")
+  categoryName        String?  @default("")
+  belongsTo           String[] @default([])
+  series              String[] @default([])
+  revision            String   @default("Rev 1.0")
+  description         String?  @default("")
+  make                String   @default("")
+  uom                 String   @default("Nos")
+  hsnCode             String?  @default("8479")
+  photos              String[] @default([])
+  photoUrl            String?
+  pdfUrl              String?
+  pdfName             String?
+  bomItems            Json     @default("[]")
+  ecnNumber           String   @default("")
+  previousRevision    String   @default("")
+  parentRevisionId    String?  @db.Uuid
+  changeCategory      String   @default("")
+  revisionChangeNotes String   @default("")
+  impactScope         String   @default("")
+  revisionHistory     Json     @default("[]")
+  isActive            Boolean  @default(true)
+
+  createdById         String?  @db.Uuid
+  createdByName       String   @default("")
+  updatedById         String?  @db.Uuid
+  updatedByName       String   @default("")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([name, revision])
+  @@index([name])
+  @@index([classification])
+  @@index([categoryCode])
+  @@index([isActive])
+  @@map("electrical_fg_item_masters")
+}

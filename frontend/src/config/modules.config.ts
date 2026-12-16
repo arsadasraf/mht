@@ -48,7 +48,7 @@ export const CORE_MODULES: CoreModule[] = [
   },
   {
     id: 'design',
-    name: 'Design & CAD',
+    name: 'Mechanical Design',
     slug: 'design',
     path: '/design/dashboard',
     icon: 'Compass',
@@ -59,6 +59,36 @@ export const CORE_MODULES: CoreModule[] = [
       { id: 'kanban', label: 'Kanban', path: '/design/kanban', icon: 'Kanban' },
       { id: 'gantt', label: 'Gantt Chart', path: '/design/gantt', icon: 'CalendarCheck' },
       { id: 'masters', label: 'Master', path: '/design/masters', icon: 'Settings' }
+    ]
+  },
+  {
+    id: 'electrical-design',
+    name: 'Electrical Design',
+    slug: 'electrical-design',
+    path: '/electrical-design/dashboard',
+    icon: 'Zap',
+    description: '',
+    tabs: [
+      { id: 'dashboard', label: 'Dashboard', path: '/electrical-design/dashboard', icon: 'PieChart' },
+      { id: 'projects', label: 'Projects', path: '/electrical-design/projects', icon: 'FolderGit2' },
+      { id: 'kanban', label: 'Kanban', path: '/electrical-design/kanban', icon: 'Kanban' },
+      { id: 'gantt', label: 'Gantt Chart', path: '/electrical-design/gantt', icon: 'CalendarCheck' },
+      { id: 'masters', label: 'Master', path: '/electrical-design/masters', icon: 'Settings' }
+    ]
+  },
+  {
+    id: 'automation-design',
+    name: 'Automation Design',
+    slug: 'automation-design',
+    path: '/automation-design/dashboard',
+    icon: 'Sliders',
+    description: '',
+    tabs: [
+      { id: 'dashboard', label: 'Dashboard', path: '/automation-design/dashboard', icon: 'PieChart' },
+      { id: 'projects', label: 'Projects', path: '/automation-design/projects', icon: 'FolderGit2' },
+      { id: 'kanban', label: 'Kanban', path: '/automation-design/kanban', icon: 'Kanban' },
+      { id: 'gantt', label: 'Gantt Chart', path: '/automation-design/gantt', icon: 'CalendarCheck' },
+      { id: 'masters', label: 'Master', path: '/automation-design/masters', icon: 'Settings' }
     ]
   },
   {

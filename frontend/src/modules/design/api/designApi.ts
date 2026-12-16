@@ -1,17 +1,18 @@
 import { apiSlice } from '../../../store/apiSlice';
+import { getActiveDesignApiBase } from '../context/DesignDisciplineContext';
 
 export const designApi = apiSlice.injectEndpoints({
   endpoints: (builder) => ({
     getDesignMasters: builder.query({
       query: (params) => ({
-        url: '/design/masters',
+        url: `/design/masters`,
         params
       }),
       providesTags: ['DesignMaster']
     }),
     saveDesignMasterItem: builder.mutation({
       query: (body) => ({
-        url: '/design/masters/item',
+        url: `/design/masters/item`,
         method: 'POST',
         body
       }),
@@ -34,7 +35,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     updateDesignMasterConfig: builder.mutation({
       query: (body) => ({
-        url: '/design/masters/config',
+        url: `/design/masters/config`,
         method: 'PUT',
         body
       }),
@@ -42,7 +43,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     getBoms: builder.query({
       query: (params) => ({
-        url: '/design/bom',
+        url: `/design/bom`,
         params
       }),
       providesTags: ['Bom']
@@ -53,7 +54,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     saveBom: builder.mutation({
       query: (body) => ({
-        url: '/design/bom',
+        url: `/design/bom`,
         method: 'POST',
         body
       }),
@@ -61,7 +62,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     attachAssemblyToProject: builder.mutation({
       query: (body) => ({
-        url: '/design/bom/attach-assembly',
+        url: `/design/bom/attach-assembly`,
         method: 'POST',
         body
       }),
@@ -69,7 +70,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     attachDrawingToProject: builder.mutation({
       query: (body) => ({
-        url: '/design/bom/attach-drawing',
+        url: `/design/bom/attach-drawing`,
         method: 'POST',
         body
       }),
@@ -77,7 +78,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     removeAttachedDrawing: builder.mutation({
       query: (body) => ({
-        url: '/design/bom/remove-drawing',
+        url: `/design/bom/remove-drawing`,
         method: 'POST',
         body
       }),
@@ -129,7 +130,7 @@ export const designApi = apiSlice.injectEndpoints({
       { projectId: string; revisionCode: string; moduleKey: string; message?: string }
     >({
       query: ({ projectId, revisionCode, moduleKey, message }) => ({
-        url: `/design/bom/project/${projectId}/revisions/${revisionCode}/acknowledge`,
+        url: `/design/bom/project/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionCode)}/acknowledge`,
         method: 'POST',
         body: { moduleKey, ...(message !== undefined ? { message } : {}) }
       }),
@@ -137,14 +138,14 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     getDrawings: builder.query({
       query: (params) => ({
-        url: '/design/drawings',
+        url: `/design/drawings`,
         params
       }),
       providesTags: ['Drawing']
     }),
     registerDrawing: builder.mutation({
       query: (body) => ({
-        url: '/design/drawings',
+        url: `/design/drawings`,
         method: 'POST',
         body
       }),
@@ -155,14 +156,14 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     getEcos: builder.query({
       query: (params) => ({
-        url: '/design/eco',
+        url: `/design/eco`,
         params
       }),
       providesTags: ['Eco']
     }),
     createEco: builder.mutation({
       query: (body) => ({
-        url: '/design/eco',
+        url: `/design/eco`,
         method: 'POST',
         body
       }),
@@ -179,12 +180,12 @@ export const designApi = apiSlice.injectEndpoints({
       },
       void
     >({
-      query: () => '/design/masters/team',
+      query: () => `/design/masters/team`,
       providesTags: ['User', 'DesignMaster']
     }),
     createDesignTeamMember: builder.mutation<any, Record<string, any>>({
       query: (body) => ({
-        url: '/design/masters/team',
+        url: `/design/masters/team`,
         method: 'POST',
         body
       }),
@@ -207,7 +208,7 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     updateDesignTeamMembership: builder.mutation<any, { userId?: string; isInTeam?: boolean; activeTeamUserIds?: string[] }>({
       query: (body) => ({
-        url: '/design/masters/team-membership',
+        url: `/design/masters/team-membership`,
         method: 'PATCH',
         body
       }),
@@ -215,14 +216,14 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     getDesignCategories: builder.query<{ success: boolean; count: number; categories: any[] }, { itemType?: string; search?: string; isActive?: boolean; includeInactive?: boolean } | void>({
       query: (params) => ({
-        url: '/design/masters/categories',
+        url: `/design/masters/categories`,
         params: params || {}
       }),
       providesTags: ['DesignMaster']
     }),
     createDesignCategory: builder.mutation({
       query: (body) => ({
-        url: '/design/masters/categories',
+        url: `/design/masters/categories`,
         method: 'POST',
         body
       }),
@@ -245,17 +246,17 @@ export const designApi = apiSlice.injectEndpoints({
     }),
     getDesignComponentCategories: builder.query<
       { success: boolean; count: number; categories: any[] },
-      { search?: string; includeInactive?: boolean } | void
+      { search?: string; includeInactive?: boolean; discipline?: string } | void
     >({
       query: (params) => ({
-        url: '/design/masters/component-categories',
+        url: `/design/masters/component-categories`,
         params: params || {}
       }),
       providesTags: ['DesignMaster']
     }),
     createDesignComponentCategory: builder.mutation<any, { name: string; description?: string; isActive?: boolean }>({
       query: (body) => ({
-        url: '/design/masters/component-categories',
+        url: `/design/masters/component-categories`,
         method: 'POST',
         body
       }),
@@ -292,11 +293,15 @@ export const designApi = apiSlice.injectEndpoints({
           SUB_ASSEMBLY: number;
           ASSEMBLY: number;
         };
+        seriesCounts?: Record<string, number>;
         items: any[];
       },
       {
         search?: string;
         classification?: string;
+        series?: string;
+        discipline?: string;
+        allDisciplines?: boolean;
         category?: string;
         isActive?: boolean;
         page?: number;
@@ -306,24 +311,24 @@ export const designApi = apiSlice.injectEndpoints({
       } | void
     >({
       query: (params) => ({
-        url: '/design/masters/fg',
+        url: `/design/masters/fg`,
         params: params || {}
       }),
       providesTags: ['DesignMaster']
     }),
     getFgCatalog: builder.query<
       { success: boolean; count: number; total?: number; items: any[] },
-      { search?: string; classification?: string; isActive?: boolean } | void
+      { search?: string; classification?: string; isActive?: boolean; discipline?: string; allDisciplines?: boolean } | void
     >({
       query: (params) => ({
-        url: '/design/masters/fg/catalog',
+        url: `/design/masters/fg/catalog`,
         params: params || {}
       }),
       providesTags: ['DesignMaster']
     }),
     createFgItem: builder.mutation({
       query: (body) => ({
-        url: '/design/masters/fg',
+        url: `/design/masters/fg`,
         method: 'POST',
         body
       }),
@@ -381,7 +386,7 @@ export const designApi = apiSlice.injectEndpoints({
       { items: any[] }
     >({
       query: (body) => ({
-        url: '/design/masters/fg/bulk-import',
+        url: `/design/masters/fg/bulk-import`,
         method: 'POST',
         body
       }),

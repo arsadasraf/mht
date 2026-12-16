@@ -120,7 +120,22 @@ export default function PurchaseOrdersTab() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedMonth, setSelectedMonth] = useState('ALL');
+  const [disciplineFilter, setDisciplineFilter] = useState<'ALL' | 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION'>('ALL');
   const [showMetrics, setShowMetrics] = useState(false);
+
+  const resolvePoDiscipline = (po: any): 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION' | null => {
+    const items = Array.isArray(po?.items) ? po.items : [];
+    const itemDisc = items.find((it: any) => it?.sourceDiscipline)?.sourceDiscipline;
+    if (itemDisc) {
+      const up = String(itemDisc).toUpperCase();
+      if (up === 'ELECTRICAL' || up === 'AUTOMATION' || up === 'MECHANICAL') return up;
+    }
+    const notesLower = String(po?.notes || '').toLowerCase();
+    if (notesLower.includes('electrical design') || notesLower.includes('[electrical')) return 'ELECTRICAL';
+    if (notesLower.includes('automation design') || notesLower.includes('[automation')) return 'AUTOMATION';
+    if (notesLower.includes('mechanical design') || notesLower.includes('[mechanical')) return 'MECHANICAL';
+    return null;
+  };
 
   // Column Filters State
   const [columnFilters, setColumnFilters] = useState<{
@@ -928,6 +943,12 @@ export default function PurchaseOrdersTab() {
   const filteredPos = useMemo(() => {
     return pos
       .filter((po: any) => {
+        // Discipline filter (Mechanical / Electrical / Automation)
+        if (disciplineFilter !== 'ALL') {
+          const poDisc = resolvePoDiscipline(po);
+          if (poDisc !== disciplineFilter) return false;
+        }
+
         // Year filter
         if (selectedYear !== 'ALL') {
           const dStr = po.totalAmount?.poDate || po.createdAt || '';
@@ -1007,7 +1028,7 @@ export default function PurchaseOrdersTab() {
         }
         return 0;
       });
-  }, [pos, selectedYear, selectedMonth, searchTerm, columnFilters, sortField, sortDirection]);
+  }, [pos, disciplineFilter, selectedYear, selectedMonth, searchTerm, columnFilters, sortField, sortDirection]);
 
   const hasActiveFilters = useMemo(() => {
     return Boolean(
@@ -1037,6 +1058,45 @@ export default function PurchaseOrdersTab() {
 
   return (
     <div className="space-y-4">
+      {/* Design Discipline Filter Pills (All / Mechanical / Electrical / Automation) */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            { key: 'ALL', label: 'All Outward POs' },
+            { key: 'MECHANICAL', label: 'Mechanical' },
+            { key: 'ELECTRICAL', label: 'Electrical' },
+            { key: 'AUTOMATION', label: 'Automation' }
+          ] as const
+        ).map((pill) => {
+          const isActive = disciplineFilter === pill.key;
+          const cnt =
+            pill.key === 'ALL'
+              ? pos.length
+              : pos.filter((p: any) => resolvePoDiscipline(p) === pill.key).length;
+          return (
+            <button
+              key={pill.key}
+              type="button"
+              onClick={() => setDisciplineFilter(pill.key)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                isActive
+                  ? 'bg-orange-500 text-white shadow-xs shadow-orange-500/20'
+                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <span>{pill.label}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                  isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {cnt}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Metrics Row (Hidden by default, dynamic based on active filters) */}
       {showMetrics && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 animate-in fade-in duration-150">

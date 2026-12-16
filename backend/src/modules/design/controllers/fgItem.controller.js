@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { resolveRequestDiscipline } from '../utils/designDiscipline.js';
 import {
   checkItemBOMAttachments,
   checkItemPastTransactions,
@@ -17,6 +18,54 @@ export const DESIGN_COMPONENT_CATEGORIES = [
   'Bought Out Parts',
   'Machining Parts'
 ];
+
+export const DESIGN_SERIES_OPTIONS = [
+  'A Series',
+  'B Series',
+  'C Series',
+  'D Series',
+  'Z Series',
+  'Common Components',
+  'Standard BO'
+];
+
+const normalizeSingleSeries = (val) => {
+  const clean = String(val || '').trim();
+  if (!clean) return '';
+  const norm = clean.toLowerCase().replace(/[-_\s]+/g, ' ').trim();
+  const exact = DESIGN_SERIES_OPTIONS.find((opt) => opt.toLowerCase() === norm);
+  if (exact) return exact;
+  const compact = norm.replace(/\s+/g, '');
+  if (compact === 'a' || compact === 'aseries') return 'A Series';
+  if (compact === 'b' || compact === 'bseries') return 'B Series';
+  if (compact === 'c' || compact === 'cseries') return 'C Series';
+  if (compact === 'd' || compact === 'dseries') return 'D Series';
+  if (compact === 'z' || compact === 'zseries') return 'Z Series';
+  if (compact === 'common' || compact === 'commoncomponent' || compact === 'commoncomponents') return 'Common Components';
+  if (compact === 'standardbo' || compact === 'stdbo' || compact === 'bo') return 'Standard BO';
+  return clean;
+};
+
+const normalizeSeries = (input) => {
+  if (!input) return [];
+  const rawList = Array.isArray(input)
+    ? input
+    : String(input)
+        .split(/[,;|]/)
+        .map((s) => s.trim());
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const clean = normalizeSingleSeries(item);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+};
 
 const normalizeCategory = (val) => {
   const clean = String(val || '').trim();
@@ -121,7 +170,23 @@ const buildFgSearchClause = (rawSearch) => {
   if (qNorm.includes('component') || qNorm === 'comp') {
     searchOr.push({ classification: 'COMPONENT' });
   }
+  const matchedSeries = DESIGN_SERIES_OPTIONS.filter((opt) => {
+    const optNorm = opt.toLowerCase().replace(/[-_\s]+/g, '');
+    return optNorm.includes(qNorm) || qNorm.includes(optNorm);
+  });
+  if (matchedSeries.length > 0) {
+    searchOr.push({ series: { hasSome: matchedSeries } });
+  }
   return { OR: searchOr };
+};
+
+const parseSeriesFilter = (rawSeries) => {
+  const clean = String(rawSeries || '').trim();
+  if (!clean || clean.toUpperCase() === 'ALL') return [];
+  return clean
+    .split(',')
+    .map((s) => normalizeSingleSeries(s))
+    .filter((s) => s && s.toUpperCase() !== 'ALL');
 };
 
 const parseClassificationFilter = (rawClassification) => {
@@ -135,8 +200,7 @@ const parseClassificationFilter = (rawClassification) => {
 
 export const getFgItems = async (req, res, next) => {
   try {
-    const { search, classification, category, isActive, page, limit, sortField, sortDirection } = req.query;
-
+    const { search, classification, series, category, isActive, page, limit, sortField, sortDirection, allDisciplines } = req.query;
     const baseClauses = [];
     if (category && category !== 'ALL') {
       baseClauses.push({
@@ -156,11 +220,15 @@ export const getFgItems = async (req, res, next) => {
 
     const baseWhere = baseClauses.length > 0 ? { AND: baseClauses } : {};
     const clsList = parseClassificationFilter(classification);
+    const seriesList = parseSeriesFilter(series);
     const andClauses = [...baseClauses];
     if (clsList.length === 1) {
       andClauses.push({ classification: clsList[0] });
     } else if (clsList.length > 1) {
       andClauses.push({ classification: { in: clsList } });
+    }
+    if (seriesList.length > 0) {
+      andClauses.push({ series: { hasSome: seriesList } });
     }
 
     const where = andClauses.length > 0 ? { AND: andClauses } : {};
@@ -185,11 +253,26 @@ export const getFgItems = async (req, res, next) => {
       return counts;
     };
 
+    const computeSeriesCounts = (seriesRows) => {
+      const counts = { ALL: seriesRows.length };
+      DESIGN_SERIES_OPTIONS.forEach((opt) => {
+        counts[opt] = 0;
+      });
+      for (const row of seriesRows) {
+        const arr = Array.isArray(row.series) ? row.series : [];
+        const uniqueRowSeries = new Set(arr.map((s) => normalizeSingleSeries(s)).filter(Boolean));
+        uniqueRowSeries.forEach((s) => {
+          if (counts[s] !== undefined) counts[s] += 1;
+        });
+      }
+      return counts;
+    };
+
     if (page && limit) {
       const p = Math.max(1, parseInt(String(page), 10) || 1);
       const l = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
 
-      const [total, rawItems, grouped] = await Promise.all([
+      const [total, rawItems, grouped, seriesRows] = await Promise.all([
         prisma.fgItemMaster.count({ where }),
         prisma.fgItemMaster.findMany({
           where,
@@ -201,6 +284,10 @@ export const getFgItems = async (req, res, next) => {
           by: ['classification'],
           _count: { _all: true },
           where: baseWhere
+        }),
+        prisma.fgItemMaster.findMany({
+          where: baseWhere,
+          select: { series: true }
         })
       ]);
 
@@ -213,11 +300,12 @@ export const getFgItems = async (req, res, next) => {
         page: p,
         pages: Math.ceil(total / l),
         classificationCounts: computeClassificationCounts(grouped),
+        seriesCounts: computeSeriesCounts(seriesRows),
         items: mapped
       });
     }
 
-    const [items, grouped] = await Promise.all([
+    const [items, grouped, seriesRows] = await Promise.all([
       prisma.fgItemMaster.findMany({
         where,
         orderBy
@@ -226,6 +314,10 @@ export const getFgItems = async (req, res, next) => {
         by: ['classification'],
         _count: { _all: true },
         where: baseWhere
+      }),
+      prisma.fgItemMaster.findMany({
+        where: baseWhere,
+        select: { series: true }
       })
     ]);
     const mapped = items.map((it) => ({ ...it, _id: it.id }));
@@ -235,6 +327,7 @@ export const getFgItems = async (req, res, next) => {
       total: mapped.length,
       count: mapped.length,
       classificationCounts: computeClassificationCounts(grouped),
+      seriesCounts: computeSeriesCounts(seriesRows),
       data: mapped,
       items: mapped
     });
@@ -245,8 +338,7 @@ export const getFgItems = async (req, res, next) => {
 
 export const getFgCatalog = async (req, res, next) => {
   try {
-    const { search, classification, isActive } = req.query;
-
+    const { search, classification, isActive, allDisciplines } = req.query;
     const andClauses = [];
     if (isActive !== undefined) {
       andClauses.push({ isActive: isActive === 'true' || isActive === true });
@@ -273,6 +365,7 @@ export const getFgCatalog = async (req, res, next) => {
         categoryCode: true,
         categoryName: true,
         belongsTo: true,
+        series: true,
         revision: true,
         description: true,
         make: true,
@@ -304,6 +397,7 @@ export const createFgItem = async (req, res, next) => {
       categoryCode,
       categoryName,
       belongsTo,
+      series,
       revision,
       description,
       make,
@@ -330,7 +424,6 @@ export const createFgItem = async (req, res, next) => {
 
     const cleanName = name.trim();
     const cleanRevision = (revision || 'Rev 1.0').trim();
-
     // Check unique (name, revision) constraint
     const existing = await prisma.fgItemMaster.findFirst({
       where: {
@@ -365,6 +458,7 @@ export const createFgItem = async (req, res, next) => {
       });
     }
     const normalizedBelongsTo = normalizeBelongsTo(belongsTo);
+    const normalizedSeries = normalizeSeries(series !== undefined ? series : belongsTo);
 
     const item = await prisma.fgItemMaster.create({
       data: {
@@ -373,6 +467,7 @@ export const createFgItem = async (req, res, next) => {
         categoryCode: normalizedCategory,
         categoryName: normalizedCategory,
         belongsTo: normalizedBelongsTo,
+        series: normalizedSeries,
         revision: cleanRevision,
         description: (description || '').trim(),
         make: (make || '').trim(),
@@ -426,6 +521,7 @@ export const updateFgItem = async (req, res, next) => {
       categoryCode,
       categoryName,
       belongsTo,
+      series,
       revision,
       description,
       make,
@@ -554,6 +650,7 @@ export const updateFgItem = async (req, res, next) => {
         categoryCode: categoryCode !== undefined ? normalizeCategory(categoryCode) : existing.categoryCode,
         categoryName: categoryName !== undefined ? normalizeCategory(categoryName) : existing.categoryName,
         belongsTo: belongsTo !== undefined ? normalizeBelongsTo(belongsTo) : existing.belongsTo,
+        series: series !== undefined ? normalizeSeries(series) : existing.series,
         revision: cleanRevision,
         description: description !== undefined ? description.trim() : existing.description,
         make: make !== undefined ? make.trim() : existing.make,
@@ -613,6 +710,7 @@ export const createFgRevision = async (req, res, next) => {
       categoryCode,
       categoryName,
       belongsTo,
+      series,
       description,
       make,
       uom,
@@ -716,6 +814,7 @@ export const createFgRevision = async (req, res, next) => {
         categoryCode: categoryCode !== undefined ? normalizeCategory(categoryCode) : baseItem.categoryCode,
         categoryName: categoryName !== undefined ? normalizeCategory(categoryName) : baseItem.categoryName,
         belongsTo: belongsTo !== undefined ? normalizeBelongsTo(belongsTo) : (baseItem.belongsTo || []),
+        series: series !== undefined ? normalizeSeries(series) : (baseItem.series || []),
         revision: newRevision,
         description: description !== undefined ? String(description).trim() : baseItem.description,
         make: make !== undefined ? String(make).trim() : baseItem.make,
@@ -994,6 +1093,7 @@ export const bulkImportFgItems = async (req, res, next) => {
       const rowCategoryName = normalizeCategory(row.categoryName || row.category || row.categoryCode || '');
       const rowCategoryCode = rowCategoryName;
       const rowBelongsTo = normalizeBelongsTo(row.belongsTo || row['Belongs To'] || '');
+      const rowSeries = normalizeSeries(row.series || row['Series'] || row.belongsTo || row['Belongs To'] || '');
       const rowDescription = String(row.description || '').trim();
       const rowMake = String(row.make || row.brand || row['Make / Brand'] || row['Make'] || '').trim();
       const rowUom = String(row.uom || 'Nos').trim();
@@ -1015,6 +1115,7 @@ export const bulkImportFgItems = async (req, res, next) => {
             categoryCode: rowCategoryCode,
             categoryName: rowCategoryName,
             belongsTo: rowBelongsTo,
+            series: rowSeries,
             uom: rowUom,
             hsnCode: rowHsnCode,
             updatedById: req.user?.id || null,
@@ -1032,6 +1133,7 @@ export const bulkImportFgItems = async (req, res, next) => {
         categoryCode: rowCategoryCode,
         categoryName: rowCategoryName,
         belongsTo: rowBelongsTo,
+        series: rowSeries,
         description: rowDescription,
         make: rowMake,
         uom: rowUom,

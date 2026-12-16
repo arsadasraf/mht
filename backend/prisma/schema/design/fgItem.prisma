@@ -1,10 +1,12 @@
 model FgItemMaster {
   id               String       @id @default(uuid()) @db.Uuid
   name             String       // Item Name (e.g. "RRO420-01-02-00-01")
+  discipline       String       @default("MECHANICAL") // MECHANICAL, ELECTRICAL, AUTOMATION
   classification   String       @default("COMPONENT") // COMPONENT, SUB_ASSEMBLY, ASSEMBLY
   categoryCode     String?      @default("")
   categoryName     String?      @default("") // Fabrication & Laser cuts Parts | Bought Out Parts | Machining Parts
-  belongsTo        String[]     @default([]) // Multiple custom "Belongs To" tags from Design Belongs To Master
+  belongsTo        String[]     @default([]) // Legacy "Belongs To" tags (retained for zero-downtime migration)
+  series           String[]     @default([]) // Series tags: A Series, B Series, C Series, D Series, Z Series, Common Components, Standard BO
   revision         String       @default("Rev 1.0") // e.g. "Rev 1.0", "Rev 2.0"
   description      String?      @default("")
   make             String       @default("") // Make / Brand / Manufacturer
@@ -41,8 +43,9 @@ model FgItemMaster {
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
 
-  @@unique([name, revision])
+  @@unique([name, revision, discipline])
   @@index([name])
+  @@index([discipline])
   @@index([classification])
   @@index([categoryCode])
   @@index([isActive])

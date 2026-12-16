@@ -224,6 +224,7 @@ export const createPurchaseOrder = async (req, res, next) => {
         },
         expectedDeliveryDate: item.expectedDeliveryDate || deliveryDate || deliverySchedule || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
         ...(item.procurementScope ? { procurementScope: String(item.procurementScope).toUpperCase() } : {}),
+        ...(item.sourceDiscipline ? { sourceDiscipline: String(item.sourceDiscipline).toUpperCase() } : {}),
         ...(item.sourceAssemblyId ? { sourceAssemblyId: String(item.sourceAssemblyId).trim() } : {}),
         ...(item.sourceAssemblyCode ? { sourceAssemblyCode: String(item.sourceAssemblyCode).trim() } : {}),
         status: 'OPEN'
@@ -797,7 +798,23 @@ export const calculateNetDemand = async (req, res, next) => {
     const { projectId } = req.params;
     const cleanPrj = String(projectId).toUpperCase().trim();
 
-    const bom = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
+    const [mechBoms, elecBoms, autoBoms] = await Promise.all([
+      prisma.bom.findMany({ where: { projectId: cleanPrj } }).catch(() => []),
+      prisma.electricalBom?.findMany ? prisma.electricalBom.findMany({ where: { projectId: cleanPrj } }).catch(() => []) : Promise.resolve([]),
+      prisma.automationBom?.findMany ? prisma.automationBom.findMany({ where: { projectId: cleanPrj } }).catch(() => []) : Promise.resolve([])
+    ]);
+    const boms = [...mechBoms, ...elecBoms, ...autoBoms];
+    const bom =
+      boms.length > 0
+        ? {
+            ...boms[0],
+            isFrozen: boms.some((b) => b.isFrozen || b.approvalStatus === 'LOCKED_FREEZE'),
+            approvalStatus: boms.some((b) => b.isFrozen || b.approvalStatus === 'LOCKED_FREEZE')
+              ? 'LOCKED_FREEZE'
+              : boms[0].approvalStatus,
+            items: boms.flatMap((b) => (Array.isArray(b.items) ? b.items : []))
+          }
+        : null;
 
     if (!bom || !Array.isArray(bom.items) || bom.items.length === 0) {
       return res.status(200).json({

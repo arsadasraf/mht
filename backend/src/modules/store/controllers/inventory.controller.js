@@ -2102,12 +2102,14 @@ export const getWorkOrderBomItems = async (req, res, next) => {
       });
     }
 
-    // Load BOM for the project
-    const bom = await prisma.bom.findUnique({
-      where: { projectId: project.projectId }
-    });
-
-    const bomItems = bom && Array.isArray(bom.items) ? bom.items : [];
+    // Load BOMs across all 3 independent design tables (Mechanical, Electrical, Automation)
+    const [mechBoms, elecBoms, autoBoms] = await Promise.all([
+      prisma.bom.findMany({ where: { projectId: project.projectId } }).catch(() => []),
+      prisma.electricalBom?.findMany ? prisma.electricalBom.findMany({ where: { projectId: project.projectId } }).catch(() => []) : Promise.resolve([]),
+      prisma.automationBom?.findMany ? prisma.automationBom.findMany({ where: { projectId: project.projectId } }).catch(() => []) : Promise.resolve([])
+    ]);
+    const projectBoms = [...mechBoms, ...elecBoms, ...autoBoms];
+    const bomItems = projectBoms.flatMap((b) => (Array.isArray(b.items) ? b.items : []));
 
     // Preload inventory items keyed strictly by (itemCode, revision)
     const invItems = await prisma.inventoryItem.findMany();

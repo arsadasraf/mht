@@ -9,9 +9,11 @@ import FgBomEditorPanel, { BomLineItem } from './FgBomEditorPanel';
 import FgEcnHistoryTab from './FgEcnHistoryTab';
 import { smartMatch } from '../../../utils/smartSearch';
 import {
+  DESIGN_SERIES_OPTIONS,
   downloadFgTemplateExcel,
   exportFgItemsExcel
 } from '../utils/designExcelTemplates';
+import { useDesignDiscipline } from '../context/DesignDisciplineContext';
 import { exportMhExcelWorkbook } from '../../../utils/mhExcelExport';
 import {
   buildMhPdfFooterHtml,
@@ -121,17 +123,19 @@ export default function DesignMastersTab({
         : 'prefix');
 
   // Determine active sub-tab from URL pathname or initial prop
+  const { discipline, label: disciplineLabel, routeBase, departmentModule, governanceModuleKey } = useDesignDiscipline();
+
   const currentSubTab: DesignMasterSubTab = useMemo(() => {
-    if (pathname?.includes('/design/masters/team')) return 'team';
-    if (pathname?.includes('/design/masters/settings') || pathname?.includes('/design/masters/prefix-policy')) return 'settings';
-    if (pathname?.includes('/design/masters/sub-stages')) return 'sub-stages';
-    if (pathname?.includes('/design/masters/categories') || pathname?.includes('/design/masters/category')) {
+    if (pathname?.includes('/masters/team')) return 'team';
+    if (pathname?.includes('/masters/settings') || pathname?.includes('/masters/prefix-policy')) return 'settings';
+    if (pathname?.includes('/masters/sub-stages')) return 'sub-stages';
+    if (pathname?.includes('/masters/categories') || pathname?.includes('/masters/category')) {
       return 'categories';
     }
-    if (pathname?.includes('/design/masters/belongs-to')) {
+    if (pathname?.includes('/masters/belongs-to')) {
       return 'belongs-to';
     }
-    if (pathname?.includes('/design/masters/fg')) return 'fg';
+    if (pathname?.includes('/masters/fg')) return 'fg';
     return initialSubTab;
   }, [pathname, initialSubTab]);
 
@@ -171,6 +175,7 @@ export default function DesignMastersTab({
   const [fgPage, setFgPage] = useState(1);
   const [fgPageSize, setFgPageSize] = useState(50);
   const [fgClassificationFilter, setFgClassificationFilter] = useState<'ALL' | 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY'>('ALL');
+  const [fgSeriesFilter, setFgSeriesFilter] = useState<string>('ALL');
 
   // FG Column-Based Excel Filter States
   const [fgExcelFilters, setFgExcelFilters] = useState<{
@@ -179,6 +184,7 @@ export default function DesignMastersTab({
     revision: string[] | null;
     make: string[] | null;
     category: string[] | null;
+    series: string[] | null;
     uom: string[] | null;
     hsnCode: string[] | null;
     status: string[] | null;
@@ -188,6 +194,7 @@ export default function DesignMastersTab({
     revision: null,
     make: null,
     category: null,
+    series: null,
     uom: null,
     hsnCode: null,
     status: null
@@ -220,9 +227,19 @@ export default function DesignMastersTab({
     return undefined;
   }, [fgExcelFilters.classification, fgClassificationFilter]);
 
+  const effectiveSeriesParam = useMemo(() => {
+    if (fgExcelFilters.series && fgExcelFilters.series.length > 0) {
+      return fgExcelFilters.series.join(',');
+    }
+    if (fgSeriesFilter !== 'ALL') {
+      return fgSeriesFilter;
+    }
+    return undefined;
+  }, [fgExcelFilters.series, fgSeriesFilter]);
+
   useEffect(() => {
     setFgPage(1);
-  }, [debouncedFgSearch, fgPageSize, effectiveClassificationParam]);
+  }, [debouncedFgSearch, fgPageSize, effectiveClassificationParam, effectiveSeriesParam]);
 
   const {
     data: fgData,
@@ -235,20 +252,34 @@ export default function DesignMastersTab({
       limit: fgPageSize,
       sortField: fgSortField,
       sortDirection: fgSortDirection,
+      discipline,
       ...(debouncedFgSearch ? { search: debouncedFgSearch } : {}),
-      ...(effectiveClassificationParam ? { classification: effectiveClassificationParam } : {})
+      ...(effectiveClassificationParam ? { classification: effectiveClassificationParam } : {}),
+      ...(effectiveSeriesParam ? { series: effectiveSeriesParam } : {})
     },
     { skip: currentSubTab !== 'fg' }
   );
 
   const fgItems = fgData?.items || [];
   const fgTotalCount = fgData?.total ?? fgItems.length;
-  const fgClassificationCounts = fgData?.classificationCounts || {
-    ALL: fgTotalCount,
-    COMPONENT: fgItems.filter((i: any) => !i.classification || i.classification === 'COMPONENT').length,
-    SUB_ASSEMBLY: fgItems.filter((i: any) => i.classification === 'SUB_ASSEMBLY').length,
-    ASSEMBLY: fgItems.filter((i: any) => i.classification === 'ASSEMBLY').length
-  };
+  const fgSeriesCounts: Record<string, number> = useMemo(() => {
+    if (fgData?.seriesCounts) return fgData.seriesCounts;
+    const fallback: Record<string, number> = { ALL: fgTotalCount };
+    DESIGN_SERIES_OPTIONS.forEach((opt) => {
+      fallback[opt] = fgItems.filter((it: any) =>
+        Array.isArray(it.series) ? it.series.includes(opt) : false
+      ).length;
+    });
+    return fallback;
+  }, [fgData?.seriesCounts, fgItems, fgTotalCount]);
+  const distinctFgSeries = useMemo(
+    () =>
+      DESIGN_SERIES_OPTIONS.map((opt) => ({
+        value: opt,
+        count: fgSeriesCounts[opt] || 0
+      })),
+    [fgSeriesCounts]
+  );
 
   // On-demand lightweight full catalog (all Components, Sub-Assemblies & Assemblies) for BOM Editor, Preview Explosion, Bulk Import & Deep-Link Preview
   const needsFullFgCatalog = Boolean(fgModal || previewFgItem || isFgBulkImportOpen || deepLinkPreviewCode);
@@ -256,9 +287,10 @@ export default function DesignMastersTab({
     data: fgCatalogData,
     isLoading: isFgCatalogLoading,
     isFetching: isFgCatalogFetching
-  } = useGetFgCatalogQuery(undefined, {
-    skip: !needsFullFgCatalog
-  });
+  } = useGetFgCatalogQuery(
+    { discipline },
+    { skip: !needsFullFgCatalog }
+  );
   const catalogFgItems = useMemo(
     () => (fgCatalogData?.items && fgCatalogData.items.length > 0 ? fgCatalogData.items : fgItems),
     [fgCatalogData, fgItems]
@@ -296,7 +328,7 @@ export default function DesignMastersTab({
     classification: 'COMPONENT' as 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY',
     categoryCode: '',
     categoryName: '',
-    belongsTo: [] as string[],
+    series: [] as string[],
     revision: 'Rev 1.0',
     description: '',
     make: '',
@@ -736,25 +768,29 @@ export default function DesignMastersTab({
     return (
       Boolean(fgSearch.trim()) ||
       fgClassificationFilter !== 'ALL' ||
+      fgSeriesFilter !== 'ALL' ||
       fgExcelFilters.classification !== null ||
       fgExcelFilters.name !== null ||
       fgExcelFilters.revision !== null ||
       fgExcelFilters.category !== null ||
+      fgExcelFilters.series !== null ||
       fgExcelFilters.uom !== null ||
       fgExcelFilters.hsnCode !== null ||
       fgExcelFilters.status !== null
     );
-  }, [fgSearch, fgClassificationFilter, fgExcelFilters]);
+  }, [fgSearch, fgClassificationFilter, fgSeriesFilter, fgExcelFilters]);
 
   const handleResetFgFilters = () => {
     setFgSearch('');
     setFgClassificationFilter('ALL');
+    setFgSeriesFilter('ALL');
     setFgExcelFilters({
       classification: null,
       name: null,
       revision: null,
       make: null,
       category: null,
+      series: null,
       uom: null,
       hsnCode: null,
       status: null
@@ -909,7 +945,7 @@ export default function DesignMastersTab({
       classification: 'COMPONENT',
       categoryCode: '',
       categoryName: '',
-      belongsTo: [],
+      series: [],
       revision: 'Rev 1.0',
       description: '',
       make: '',
@@ -933,14 +969,19 @@ export default function DesignMastersTab({
   const handleOpenEditFg = (it: any) => {
     const initialPhotos = Array.isArray(it.photos) ? it.photos : (it.photoUrl ? [it.photoUrl] : []);
     const initialBom = Array.isArray(it.bomItems) ? it.bomItems : [];
-    const initialBelongsTo = Array.isArray(it.belongsTo) ? it.belongsTo : [];
+    const initialSeries =
+      Array.isArray(it.series) && it.series.length > 0
+        ? it.series
+        : Array.isArray(it.belongsTo)
+        ? it.belongsTo
+        : [];
 
     setFgForm({
       name: it.name || '',
       classification: it.classification || 'COMPONENT',
       categoryCode: it.categoryCode || it.categoryName || '',
       categoryName: it.categoryName || it.categoryCode || '',
-      belongsTo: initialBelongsTo,
+      series: initialSeries,
       revision: it.revision || 'Rev 1.0',
       description: it.description || '',
       make: it.make || '',
@@ -964,7 +1005,12 @@ export default function DesignMastersTab({
   const handleOpenRevisionFg = (it: any) => {
     const initialPhotos = Array.isArray(it.photos) ? it.photos : (it.photoUrl ? [it.photoUrl] : []);
     const initialBom = Array.isArray(it.bomItems) ? it.bomItems : [];
-    const initialBelongsTo = Array.isArray(it.belongsTo) ? it.belongsTo : [];
+    const initialSeries =
+      Array.isArray(it.series) && it.series.length > 0
+        ? it.series
+        : Array.isArray(it.belongsTo)
+        ? it.belongsTo
+        : [];
 
     // Calculate next suggested revision code e.g. Rev 1.0 -> Rev 2.0
     let nextRev = 'Rev 2.0';
@@ -979,7 +1025,7 @@ export default function DesignMastersTab({
       classification: it.classification || 'COMPONENT',
       categoryCode: it.categoryCode || it.categoryName || '',
       categoryName: it.categoryName || it.categoryCode || '',
-      belongsTo: initialBelongsTo,
+      series: initialSeries,
       revision: nextRev,
       description: it.description || '',
       make: it.make || '',
@@ -1130,7 +1176,7 @@ export default function DesignMastersTab({
         classification: fgForm.classification,
         categoryCode: fgForm.categoryCode,
         categoryName: fgForm.categoryName,
-        belongsTo: fgForm.belongsTo,
+        series: fgForm.series,
         revision: fgForm.revision.trim(),
         description: fgForm.description.trim(),
         make: fgForm.make.trim(),
@@ -2246,7 +2292,7 @@ export default function DesignMastersTab({
         <div className="flex flex-wrap items-center gap-2">
           {/* Design & Drawing Components */}
           <Link
-            href="/design/masters/fg"
+            href={`${routeBase}/masters/fg`}
             className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'fg'
               ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
@@ -2263,7 +2309,7 @@ export default function DesignMastersTab({
 
           {/* Category Master Sub-Tab */}
           <Link
-            href="/design/masters/categories"
+            href={`${routeBase}/masters/categories`}
             className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'categories'
               ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
@@ -2281,29 +2327,9 @@ export default function DesignMastersTab({
             )}
           </Link>
 
-          {/* Belongs To */}
-          <Link
-            href="/design/masters/belongs-to"
-            className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'belongs-to'
-              ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
-              }`}
-          >
-            <Tag size={14} />
-            <span>Belongs To</span>
-            {categories.length > 0 && (
-              <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${currentSubTab === 'belongs-to' ? 'bg-white text-orange-600' : 'bg-slate-200 text-slate-700'
-                  }`}
-              >
-                {categories.length}
-              </span>
-            )}
-          </Link>
-
           {/* Project Sub-Stages */}
           <Link
-            href="/design/masters/sub-stages"
+            href={`${routeBase}/masters/sub-stages`}
             className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'sub-stages'
               ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
@@ -2323,7 +2349,7 @@ export default function DesignMastersTab({
 
           {/* Settings */}
           <Link
-            href="/design/masters/settings/prefix"
+            href={`${routeBase}/masters/settings/prefix`}
             className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'settings'
               ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
@@ -2335,7 +2361,7 @@ export default function DesignMastersTab({
 
           {/* Design Team */}
           <Link
-            href="/design/masters/team"
+            href={`${routeBase}/masters/team`}
             className={`px-3.5 py-2 rounded-xl text-xs transition-all flex items-center gap-1.5 ${currentSubTab === 'team'
               ? 'bg-orange-500 text-white font-semibold shadow-xs shadow-orange-500/20'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'
@@ -2377,27 +2403,27 @@ export default function DesignMastersTab({
       {/* SUB-TAB 2: FG ITEMS */}
       {currentSubTab === 'fg' && (
         <div className="space-y-4">
-          {/* Quick Classification Filter Pills (All / Components / Sub-Assemblies / Assemblies with Live DB Counts) */}
+          {/* Quick Series Filter Pills (All + 7 Official Series with Live DB Counts) */}
           <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { key: 'ALL', label: 'All Items', count: fgClassificationCounts.ALL },
-                { key: 'COMPONENT', label: 'Components', count: fgClassificationCounts.COMPONENT },
-                { key: 'SUB_ASSEMBLY', label: 'Sub-Assemblies', count: fgClassificationCounts.SUB_ASSEMBLY },
-                { key: 'ASSEMBLY', label: 'Assemblies', count: fgClassificationCounts.ASSEMBLY }
-              ] as const
-            ).map((pill) => {
+            {[
+              { key: 'ALL', label: 'All', count: fgSeriesCounts.ALL ?? fgTotalCount },
+              ...DESIGN_SERIES_OPTIONS.map((opt) => ({
+                key: opt,
+                label: opt,
+                count: fgSeriesCounts[opt] || 0
+              }))
+            ].map((pill) => {
               const isActive =
-                fgExcelFilters.classification && fgExcelFilters.classification.length > 0
-                  ? fgExcelFilters.classification.length === 1 && fgExcelFilters.classification[0] === pill.key
-                  : fgClassificationFilter === pill.key;
+                fgExcelFilters.series && fgExcelFilters.series.length > 0
+                  ? fgExcelFilters.series.length === 1 && fgExcelFilters.series[0] === pill.key
+                  : fgSeriesFilter === pill.key;
               return (
                 <button
                   key={pill.key}
                   type="button"
                   onClick={() => {
-                    setFgClassificationFilter(pill.key);
-                    setFgExcelFilters((prev) => ({ ...prev, classification: null }));
+                    setFgSeriesFilter(pill.key);
+                    setFgExcelFilters((prev) => ({ ...prev, series: null }));
                     setFgPage(1);
                   }}
                   className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -2624,8 +2650,24 @@ export default function DesignMastersTab({
                       />
                     </th>
 
-                    {/* Belongs To */}
-                    <th className="py-3 px-4 min-w-[160px]">Belongs To</th>
+                    {/* Excel Filter: Series */}
+                    <th className="py-3 px-4 min-w-[160px]">
+                      <ExcelColumnFilter
+                        title="Series"
+                        columnKey="series"
+                        distinctValues={distinctFgSeries}
+                        selectedValues={fgExcelFilters.series}
+                        onFilterChange={(selected) => {
+                          setFgExcelFilters((prev) => ({ ...prev, series: selected }));
+                          if (selected && selected.length === 1) {
+                            setFgSeriesFilter(selected[0]);
+                          } else {
+                            setFgSeriesFilter('ALL');
+                          }
+                          setFgPage(1);
+                        }}
+                      />
+                    </th>
 
                     {/* Non-Filter Header: BOM Materials */}
                     <th className="py-3 px-4 text-center min-w-[120px]">BOM Attached</th>
@@ -2819,27 +2861,35 @@ export default function DesignMastersTab({
                             </span>
                           </td>
 
-                          {/* Belongs To */}
+                          {/* Series */}
                           <td className="py-3 px-4">
-                            {Array.isArray(item.belongsTo) && item.belongsTo.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {item.belongsTo.slice(0, 3).map((tag: string) => (
-                                  <span
-                                    key={tag}
-                                    className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200"
-                                  >
-                                    {tag}
-                                  </span>
-                                ))}
-                                {item.belongsTo.length > 3 && (
-                                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">
-                                    +{item.belongsTo.length - 3}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-300 italic">—</span>
-                            )}
+                            {(() => {
+                              const seriesTags: string[] =
+                                Array.isArray(item.series) && item.series.length > 0
+                                  ? item.series
+                                  : Array.isArray(item.belongsTo)
+                                  ? item.belongsTo
+                                  : [];
+                              return seriesTags.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {seriesTags.slice(0, 3).map((tag: string) => (
+                                    <span
+                                      key={tag}
+                                      className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                  {seriesTags.length > 3 && (
+                                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">
+                                      +{seriesTags.length - 3}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-300 italic">—</span>
+                              );
+                            })()}
                           </td>
 
                           {/* BOM Attached Count */}
@@ -3404,9 +3454,9 @@ export default function DesignMastersTab({
       {/* SUB-TAB 5: SETTINGS & GOVERNANCE */}
       {currentSubTab === 'settings' && (
         <ModuleGovernanceSettings
-          moduleKey="design"
-          moduleTitle="Design & CAD"
-          basePath="/design/masters/settings"
+          moduleKey={governanceModuleKey}
+          moduleTitle={disciplineLabel}
+          basePath={`${routeBase}/masters/settings`}
           activeSubTab={resolvedSettingsSubTab}
         />
       )}
@@ -3554,10 +3604,10 @@ export default function DesignMastersTab({
                         </div>
                       </div>
 
-                      {/* Belongs To (Multi-Select from Belongs To Master) */}
+                      {/* Series (Multiple Allowed) */}
                       <div>
                         <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                          Belongs To (Multiple Allowed)
+                          Series (Multiple Allowed)
                         </label>
                         <SmartSelect
                           value=""
@@ -3566,26 +3616,24 @@ export default function DesignMastersTab({
                             if (!val) return;
                             setFgForm((prev) => ({
                               ...prev,
-                              belongsTo: prev.belongsTo.some((b) => b.toLowerCase() === val.toLowerCase())
-                                ? prev.belongsTo
-                                : [...prev.belongsTo, val]
+                              series: prev.series.some((s) => s.toLowerCase() === val.toLowerCase())
+                                ? prev.series
+                                : [...prev.series, val]
                             }));
                           }}
-                          searchPlaceholder="Search & add Belongs To..."
+                          searchPlaceholder="Search & add Series..."
                           className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:bg-white focus:border-orange-500"
                         >
-                          <option value="">+ Add Belongs To...</option>
-                          {categories
-                            .filter((c: any) => c.isActive !== false)
-                            .map((c: any) => (
-                              <option key={c.id || c.name} value={c.name}>
-                                {c.name}
-                              </option>
-                            ))}
+                          <option value="">+ Add Series...</option>
+                          {DESIGN_SERIES_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
                         </SmartSelect>
-                        {fgForm.belongsTo.length > 0 && (
+                        {fgForm.series.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                            {fgForm.belongsTo.map((tag) => (
+                            {fgForm.series.map((tag) => (
                               <span
                                 key={tag}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 text-orange-700 border border-orange-200 text-[11px] font-bold"
@@ -3596,7 +3644,7 @@ export default function DesignMastersTab({
                                   onClick={() =>
                                     setFgForm((prev) => ({
                                       ...prev,
-                                      belongsTo: prev.belongsTo.filter((b) => b !== tag)
+                                      series: prev.series.filter((s) => s !== tag)
                                     }))
                                   }
                                   className="text-orange-500 hover:text-red-600 cursor-pointer"

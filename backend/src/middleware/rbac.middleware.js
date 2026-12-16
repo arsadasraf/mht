@@ -72,6 +72,14 @@ const CROSS_MODULE_READ_PREFIXES = [
   '/design/bom',
   '/design/masters',
   '/design/drawings',
+  '/electrical-design/fg-items',
+  '/electrical-design/bom',
+  '/electrical-design/masters',
+  '/electrical-design/drawings',
+  '/automation-design/fg-items',
+  '/automation-design/bom',
+  '/automation-design/masters',
+  '/automation-design/drawings',
   '/purchase/vendors',
   '/purchase/orders',
   '/purchase/rfq',
@@ -93,6 +101,14 @@ const isCrossModuleReadLookup = (req) => {
   );
 };
 
+const isCrossModuleBomAck = (req) => {
+  if (String(req.method || '').toUpperCase() !== 'POST') return false;
+  const fullPath = normalizeRoute((req.originalUrl || req.baseUrl || '').replace(/^\/api\/v1/, ''));
+  return /^\/(design|electrical-design|automation-design)\/bom\/project\/[^/]+\/revisions\/[^/]+\/acknowledge$/i.test(
+    fullPath
+  );
+};
+
 /**
  * Checks if requesting user has access to a specific module prefix (e.g. '/crm', '/design', '/admin')
  * or any tab/sub-tab within that module.
@@ -111,8 +127,8 @@ export const requireModulePermission = (modulePrefix) => {
       return next();
     }
 
-    // Allow shared read-only GET reference lookups for any authenticated user with at least one assigned tab
-    if (allowedRoutes.length > 0 && isCrossModuleReadLookup(req)) {
+    // Allow shared read-only GET reference lookups & cross-module BOM revision acknowledgements
+    if (allowedRoutes.length > 0 && (isCrossModuleReadLookup(req) || isCrossModuleBomAck(req))) {
       return next();
     }
 

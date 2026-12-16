@@ -123,7 +123,41 @@ export const resolveAttachedDrawings = (bomDoc, bomItems = []) => {
   return synthesized;
 };
 
-export const formatProject = (p, poDoc = null, bomDoc = null, rateLookupMap = null) => {
+export const formatProject = (p, poDoc = null, bomDoc = null, rateLookupMap = null, bomsByDisciplineRaw = null) => {
+  const formatSingleDisciplineBom = (doc) => {
+    if (!doc) return null;
+    const rawItems = Array.isArray(doc.items) ? doc.items : [];
+    const drawings = resolveAttachedDrawings(doc, rawItems);
+    const status = String(doc.approvalStatus || (doc.isFrozen ? 'LOCKED_FREEZE' : 'DRAFT')).toUpperCase();
+    return {
+      id: doc.id,
+      _id: doc.id,
+      bomNumber: doc.bomNumber || '',
+      discipline: doc.discipline || 'MECHANICAL',
+      revision: doc.revision || 'REV-0',
+      approvalStatus: status,
+      isFrozen: Boolean(doc.isFrozen || status === 'LOCKED_FREEZE'),
+      attachedDrawingsCount: drawings.length,
+      attachedDrawings: drawings,
+      items: rawItems,
+      summary: doc.summary || {},
+      approvedByName: doc.approvedByName || '',
+      approvedAt: doc.approvedAt || null
+    };
+  };
+
+  const bomsByDiscipline = bomsByDisciplineRaw
+    ? {
+        MECHANICAL: formatSingleDisciplineBom(bomsByDisciplineRaw.MECHANICAL),
+        ELECTRICAL: formatSingleDisciplineBom(bomsByDisciplineRaw.ELECTRICAL),
+        AUTOMATION: formatSingleDisciplineBom(bomsByDisciplineRaw.AUTOMATION)
+      }
+    : {
+        MECHANICAL: bomDoc && (!bomDoc.discipline || bomDoc.discipline === 'MECHANICAL') ? formatSingleDisciplineBom(bomDoc) : null,
+        ELECTRICAL: bomDoc && bomDoc.discipline === 'ELECTRICAL' ? formatSingleDisciplineBom(bomDoc) : null,
+        AUTOMATION: bomDoc && bomDoc.discipline === 'AUTOMATION' ? formatSingleDisciplineBom(bomDoc) : null
+      };
+
   const rawBomItems = Array.isArray(bomDoc?.items) ? bomDoc.items : [];
   const bomItems = rateLookupMap
     ? rawBomItems.map((it) => {
@@ -211,7 +245,8 @@ export const formatProject = (p, poDoc = null, bomDoc = null, rateLookupMap = nu
     attachedAssemblyCode: bomDoc?.attachedAssemblyCode || p.attachedAssemblyCode || '',
     attachedAssemblyName: bomDoc?.attachedAssemblyName || p.attachedAssemblyName || '',
     bomApprovedByName: bomDoc?.approvedByName || '',
-    bomApprovedAt: bomDoc?.approvedAt || null
+    bomApprovedAt: bomDoc?.approvedAt || null,
+    bomsByDiscipline
   };
 };
 
@@ -338,22 +373,48 @@ export const getProjects = async (req, res, next) => {
     if (stage) where.currentStage = String(stage);
     if (departmentModule) {
       const mod = String(departmentModule).trim().toLowerCase();
-      // Normalize production aliases so 'production' and 'production-trial' match each other
-      const moduleAliases =
-        mod === 'production' || mod === 'production-trial'
-          ? ['production', 'production-trial']
-          : [mod];
+      // Strict isolation for the 3 independent Design departments so Mechanical, Electrical, and Automation never bleed into each other
+      if (mod === 'design' || mod === 'electrical-design' || mod === 'automation-design') {
+        where.milestones = {
+          some:
+            mod === 'electrical-design'
+              ? {
+                  OR: [
+                    { departmentModule: { equals: 'electrical-design', mode: 'insensitive' } },
+                    { title: { contains: 'electrical', mode: 'insensitive' } },
+                    { stageCode: { contains: 'elec', mode: 'insensitive' } }
+                  ]
+                }
+              : mod === 'automation-design'
+              ? {
+                  OR: [
+                    { departmentModule: { equals: 'automation-design', mode: 'insensitive' } },
+                    { title: { contains: 'automation', mode: 'insensitive' } },
+                    { stageCode: { contains: 'auto', mode: 'insensitive' } }
+                  ]
+                }
+              : {
+                  departmentModule: { equals: 'design', mode: 'insensitive' }
+                }
+        };
+      } else {
+        // Normalize production aliases so 'production' and 'production-trial' match each other
+        const moduleAliases =
+          mod === 'production' || mod === 'production-trial'
+            ? ['production', 'production-trial']
+            : [mod];
 
-      // Strictly show approved projects ONLY to departments that actually have an assigned stage
-      where.milestones = {
-        some: {
-          OR: moduleAliases.flatMap((alias) => [
-            { departmentModule: { equals: alias, mode: 'insensitive' } },
-            { stageCode: { contains: alias, mode: 'insensitive' } },
-            { title: { contains: alias, mode: 'insensitive' } }
-          ])
-        }
-      };
+        // Strictly show approved projects ONLY to departments that actually have an assigned stage
+        where.milestones = {
+          some: {
+            OR: moduleAliases.flatMap((alias) => [
+              { departmentModule: { equals: alias, mode: 'insensitive' } },
+              { stageCode: { contains: alias, mode: 'insensitive' } },
+              { title: { contains: alias, mode: 'insensitive' } }
+            ])
+          }
+        };
+      }
     }
     if (search) {
       const q = String(search).trim();
@@ -416,25 +477,53 @@ export const getProjects = async (req, res, next) => {
       )
     );
     const bomMap = new Map();
+    const bomsByProjectMap = new Map();
+    const registerDisciplineBom = (key, b) => {
+      if (!key) return;
+      const entry = bomsByProjectMap.get(key) || { MECHANICAL: null, ELECTRICAL: null, AUTOMATION: null };
+      const disc = String(b.discipline || 'MECHANICAL').toUpperCase();
+      if (disc === 'ELECTRICAL' || disc === 'AUTOMATION') {
+        entry[disc] = b;
+      } else {
+        entry.MECHANICAL = b;
+      }
+      bomsByProjectMap.set(key, entry);
+    };
+
     if (projectKeys.length > 0) {
-      const boms = await prisma.bom
-        .findMany({
-          where: {
-            OR: [
-              { projectId: { in: projectKeys } },
-              { bomNumber: { in: projectKeys } }
-            ]
-          }
-        })
-        .catch(() => []);
-      boms.forEach((b) => {
+      const bomWhere = {
+        OR: [
+          { projectId: { in: projectKeys } },
+          { bomNumber: { in: projectKeys } }
+        ]
+      };
+      const [mechBoms, elecBoms, autoBoms] = await Promise.all([
+        prisma.bom.findMany({ where: bomWhere }).catch(() => []),
+        prisma.electricalBom?.findMany ? prisma.electricalBom.findMany({ where: bomWhere }).catch(() => []) : Promise.resolve([]),
+        prisma.automationBom?.findMany ? prisma.automationBom.findMany({ where: bomWhere }).catch(() => []) : Promise.resolve([])
+      ]);
+      const allBoms = [
+        ...mechBoms.map((b) => ({ ...b, discipline: b.discipline || 'MECHANICAL' })),
+        ...elecBoms.map((b) => ({ ...b, discipline: 'ELECTRICAL' })),
+        ...autoBoms.map((b) => ({ ...b, discipline: 'AUTOMATION' }))
+      ];
+      allBoms.forEach((b) => {
+        const isMech = String(b.discipline || 'MECHANICAL').toUpperCase() === 'MECHANICAL';
         if (b.projectId) {
-          bomMap.set(b.projectId, b);
-          bomMap.set(String(b.projectId).trim().toUpperCase(), b);
+          const upper = String(b.projectId).trim().toUpperCase();
+          registerDisciplineBom(b.projectId, b);
+          registerDisciplineBom(upper, b);
+          if (isMech || !bomMap.has(upper)) {
+            bomMap.set(b.projectId, b);
+            bomMap.set(upper, b);
+          }
         }
         if (b.bomNumber) {
-          bomMap.set(b.bomNumber, b);
-          bomMap.set(String(b.bomNumber).trim().toUpperCase(), b);
+          const upperNo = String(b.bomNumber).trim().toUpperCase();
+          if (isMech || !bomMap.has(upperNo)) {
+            bomMap.set(b.bomNumber, b);
+            bomMap.set(upperNo, b);
+          }
         }
       });
     }
@@ -484,6 +573,12 @@ export const getProjects = async (req, res, next) => {
       projects: projects.map((p) => {
         const k1 = String(p.projectId || '').trim().toUpperCase();
         const k2 = String(p.workOrderNumber || '').trim().toUpperCase();
+        const discEntry =
+          bomsByProjectMap.get(p.projectId) ||
+          bomsByProjectMap.get(p.workOrderNumber) ||
+          bomsByProjectMap.get(k1) ||
+          bomsByProjectMap.get(k2) ||
+          null;
         return formatProject(
           p,
           p.customerPoId ? poMap.get(p.customerPoId) : null,
@@ -492,7 +587,8 @@ export const getProjects = async (req, res, next) => {
             bomMap.get(k1) ||
             bomMap.get(k2) ||
             null,
-          rateLookupMap
+          rateLookupMap,
+          discEntry
         );
       })
     });

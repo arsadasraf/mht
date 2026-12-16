@@ -19,7 +19,8 @@ model DesignCategoryMaster {
 
 model DesignComponentCategory {
   id            String   @id @default(uuid()) @db.Uuid
-  name          String   @unique
+  name          String
+  discipline    String   @default("MECHANICAL") // MECHANICAL, ELECTRICAL, AUTOMATION
   description   String?  @default("")
   isActive      Boolean  @default(true)
 
@@ -31,7 +32,9 @@ model DesignComponentCategory {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  @@unique([name, discipline])
   @@index([name])
+  @@index([discipline])
   @@index([isActive])
   @@map("design_component_categories")
 }

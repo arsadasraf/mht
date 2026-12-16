@@ -10,6 +10,18 @@ export const DESIGN_COMPONENT_CATEGORIES = [
   'Machining Parts'
 ] as const;
 
+export const DESIGN_SERIES_OPTIONS = [
+  'A Series',
+  'B Series',
+  'C Series',
+  'D Series',
+  'Z Series',
+  'Common Components',
+  'Standard BO'
+] as const;
+
+export type DesignSeriesOption = (typeof DESIGN_SERIES_OPTIONS)[number];
+
 export type DesignComponentCategory = (typeof DESIGN_COMPONENT_CATEGORIES)[number];
 
 /**
@@ -23,7 +35,7 @@ export function downloadFgTemplateExcel() {
     'Description',
     'Make / Brand',
     'Category *',
-    'Belongs To',
+    'Series',
     'UOM',
     'HSN Code'
   ];
@@ -37,7 +49,7 @@ export function downloadFgTemplateExcel() {
       'Hardened precision flyer shaft for winding unit',
       'In-House / Machine House',
       'Machining Parts',
-      'MHT-2100, MHT-3500',
+      'A Series, B Series',
       'Nos',
       '8479'
     ],
@@ -48,7 +60,7 @@ export function downloadFgTemplateExcel() {
       'Heavy-duty laser cut welded main frame',
       'In-House / Machine House',
       'Fabrication & Laser cuts Parts',
-      'MHT-2100',
+      'A Series',
       'Nos',
       '8479'
     ],
@@ -59,7 +71,7 @@ export function downloadFgTemplateExcel() {
       'Deep Groove Ball Bearing 6205-2RS',
       'SKF',
       'Bought Out Parts',
-      'MHT-2100, Common Spares',
+      'Common Components, Standard BO',
       'Nos',
       '8482'
     ]
@@ -98,7 +110,7 @@ export function exportFgItemsExcel(items: any[]) {
           'Description',
           'Make / Brand',
           'Category',
-          'Belongs To',
+          'Series',
           'UOM',
           'HSN Code',
           'Status'
@@ -111,7 +123,11 @@ export function exportFgItemsExcel(items: any[]) {
           it.description || '',
           it.make || '',
           it.categoryName || it.categoryCode || '',
-          Array.isArray(it.belongsTo) ? it.belongsTo.join(', ') : '',
+          Array.isArray(it.series) && it.series.length > 0
+            ? it.series.join(', ')
+            : Array.isArray(it.belongsTo)
+            ? it.belongsTo.join(', ')
+            : '',
           it.uom || 'Nos',
           it.hsnCode || '',
           it.isActive ? 'Active' : 'Deactivated'

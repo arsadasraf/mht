@@ -2,6 +2,7 @@ import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { ensureDefaultDesignMasters } from './designMaster.controller.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { resolveRequestDiscipline, getDisciplineMeta } from '../utils/designDiscipline.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -166,7 +167,7 @@ export const findMasterDrawing = async (identifier) => {
 
 export const getBoms = async (req, res, next) => {
   try {
-    const { projectId, search } = req.query;
+    const { projectId, search, allDisciplines } = req.query;
     const where = {};
     if (projectId) where.projectId = String(projectId).toUpperCase();
     if (search) where.bomNumber = { contains: String(search), mode: 'insensitive' };
@@ -190,15 +191,16 @@ export const getBomByProject = async (req, res, next) => {
   try {
     const { projectId } = req.params;
     const cleanPrj = String(projectId).toUpperCase().trim();
+    const discipline = resolveRequestDiscipline(req);
 
-    const bom = await prisma.bom.findUnique({
-      where: { projectId: cleanPrj }
+    const bom = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
     });
 
     if (!bom) {
       return res.status(404).json({
         success: false,
-        message: `No BOM found yet for Work Order ${cleanPrj}. Attach an Assembly Machine or add BOM items to begin.`
+        message: `No ${getDisciplineMeta(discipline).label} BOM found yet for Work Order ${cleanPrj}. Attach an Assembly or add BOM items to begin.`
       });
     }
 
@@ -222,9 +224,13 @@ export const createOrUpdateBom = async (req, res, next) => {
     }
 
     const cleanPrj = String(projectId).toUpperCase().trim();
+    const discipline = resolveRequestDiscipline(req);
+    const discMeta = getDisciplineMeta(discipline);
     const actorName = getActorName(req.user);
 
-    const existing = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
+    const existing = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
 
     if (existing && existing.isFrozen && existing.approvalStatus === 'LOCKED_FREEZE') {
       return res.status(400).json({
@@ -241,7 +247,7 @@ export const createOrUpdateBom = async (req, res, next) => {
       const bomNumber = await generateUniqueSequenceCode({
         model: 'bom',
         field: 'bomNumber',
-        prefix: `BOM-${cleanPrj}-`,
+        prefix: discipline === 'MECHANICAL' ? `BOM-${cleanPrj}-` : `BOM-${cleanPrj}-${discMeta.shortCode}-`,
         startSeq: 1,
         padLength: 3
       });
@@ -264,7 +270,7 @@ export const createOrUpdateBom = async (req, res, next) => {
       });
     } else {
       bom = await prisma.bom.update({
-        where: { projectId: cleanPrj },
+        where: { id: existing.id },
         data: {
           items,
           summary,
@@ -324,10 +330,14 @@ export const attachDrawingToProject = async (req, res, next) => {
     }
 
     const cleanPrj = String(projectId).toUpperCase().trim();
+    const discipline = resolveRequestDiscipline(req);
+    const discMeta = getDisciplineMeta(discipline);
     const qtyMultiplier = Math.max(1, Number(machineQuantity) || 1);
     const actorName = getActorName(req.user);
 
-    const existingBom = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
+    const existingBom = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
     if (existingBom && existingBom.isFrozen && existingBom.approvalStatus === 'LOCKED_FREEZE') {
       return res.status(400).json({
         success: false,
@@ -576,7 +586,7 @@ export const attachDrawingToProject = async (req, res, next) => {
       const bomNumber = await generateUniqueSequenceCode({
         model: 'bom',
         field: 'bomNumber',
-        prefix: `BOM-${cleanPrj}-`,
+        prefix: discipline === 'MECHANICAL' ? `BOM-${cleanPrj}-` : `BOM-${cleanPrj}-${discMeta.shortCode}-`,
         startSeq: 1,
         padLength: 3
       });
@@ -605,7 +615,7 @@ export const attachDrawingToProject = async (req, res, next) => {
       });
     } else {
       bom = await prisma.bom.update({
-        where: { projectId: cleanPrj },
+        where: { id: existingBom.id },
         data: {
           attachedAssemblyCode: primaryAsm?.itemCode || existingBom.attachedAssemblyCode || rootMaster.itemCode,
           attachedAssemblyName: primaryAsm?.itemName || existingBom.attachedAssemblyName || rootMaster.itemName,
@@ -713,9 +723,12 @@ export const removeAttachedDrawing = async (req, res, next) => {
     }
 
     const cleanPrj = String(projectId).toUpperCase().trim();
+    const discipline = resolveRequestDiscipline(req);
     const actorName = getActorName(req.user);
 
-    const existingBom = await prisma.bom.findUnique({ where: { projectId: cleanPrj } });
+    const existingBom = await prisma.bom.findFirst({
+      where: { projectId: { equals: cleanPrj, mode: 'insensitive' } }
+    });
     if (!existingBom) {
       return res.status(404).json({ success: false, message: `BOM not found for ${cleanPrj}.` });
     }
@@ -765,7 +778,7 @@ export const removeAttachedDrawing = async (req, res, next) => {
     const primaryAsm = remainingDrawings.find((d) => d.classification === 'ASSEMBLY') || remainingDrawings[0];
 
     const updatedBom = await prisma.bom.update({
-      where: { projectId: cleanPrj },
+      where: { id: existingBom.id },
       data: {
         attachedAssemblyCode: primaryAsm?.itemCode || '',
         attachedAssemblyName: primaryAsm?.itemName || '',
@@ -894,7 +907,7 @@ export const approveBom = async (req, res, next) => {
     };
 
     const updated = await prisma.bom.update({
-      where: { projectId: cleanPrj },
+      where: { id: existing.id },
       data: {
         approvalStatus: 'LOCKED_FREEZE',
         isFrozen: true,
@@ -957,7 +970,7 @@ export const rejectBom = async (req, res, next) => {
     }
 
     const updated = await prisma.bom.update({
-      where: { projectId: cleanPrj },
+      where: { id: existing.id },
       data: {
         approvalStatus: 'REJECTED',
         isFrozen: false,
@@ -1529,7 +1542,9 @@ export const acknowledgeBomRevision = async (req, res, next) => {
     }
 
     const prevSummary = existing.summary && typeof existing.summary === 'object' ? { ...existing.summary } : {};
-    const bomRevisions = Array.isArray(prevSummary.bomRevisions) ? [...prevSummary.bomRevisions] : [];
+    const bomRevisions = Array.isArray(prevSummary.bomRevisions)
+      ? prevSummary.bomRevisions.map((r) => ({ ...r }))
+      : [];
     const targetRev = bomRevisions.find(
       (r) => String(r.revisionCode || '').toUpperCase() === String(revisionCode).toUpperCase()
     );

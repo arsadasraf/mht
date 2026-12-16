@@ -440,6 +440,7 @@ export default function ProjectCostingTab() {
                   bomStatus={selectedProject.bomStatus}
                   bomAttached={selectedProject.bomAttached}
                   attachedDrawingsCount={selectedProject.attachedDrawingsCount}
+                  bomsByDiscipline={(selectedProject as any).bomsByDiscipline}
                 />
                 {selectedProject.customerPoNumber && (
                   <span className="text-[11px] font-mono font-semibold text-slate-500">

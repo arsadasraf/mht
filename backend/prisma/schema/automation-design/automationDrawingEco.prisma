@@ -1,0 +1,89 @@
+model AutomationDrawing {
+  id                String    @id @default(uuid()) @db.Uuid
+  projectId         String
+  designItemCode    String    @default("")
+  drawingNumber     String
+  title             String
+  revision          String    @default("v1")
+  versionNumber     Int       @default(1)
+  category          String    @default("2D_MANUFACTURING")
+  status            String    @default("DRAFT")
+  isReleased        Boolean   @default(false)
+  releasedAt        DateTime?
+  releasedByName    String    @default("")
+  modellingProgress Float     @default(0)
+  draftingProgress  Float     @default(0)
+  fileKey           String    @default("")
+  fileUrl           String    @default("")
+  fileName          String    @default("")
+  mimeType          String    @default("application/pdf")
+  fileSizeBytes     Int       @default(0)
+
+  createdById       String?   @db.Uuid
+  createdByName     String    @default("")
+  updatedById       String?   @db.Uuid
+  updatedByName     String    @default("")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId])
+  @@index([drawingNumber])
+  @@index([status])
+  @@index([isReleased])
+  @@map("automation_drawings")
+}
+
+model AutomationDrawingRevision {
+  id            String   @id @default(uuid()) @db.Uuid
+  drawingId     String?  @db.Uuid
+  drawingNumber String
+  title         String   @default("")
+  revision      String   @default("v1")
+  changeSummary String   @default("")
+  ecoNumber     String   @default("")
+  dcrNumber     String   @default("")
+  fileUrl       String   @default("")
+  fileName      String   @default("")
+  revisedById   String?  @db.Uuid
+  revisedByName String   @default("")
+  reviewerName  String   @default("")
+
+  createdById   String?  @db.Uuid
+  createdByName String   @default("")
+  updatedById   String?  @db.Uuid
+  updatedByName String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([drawingId])
+  @@index([drawingNumber])
+  @@map("automation_drawing_revisions")
+}
+
+model AutomationEco {
+  id                String    @id @default(uuid()) @db.Uuid
+  ecoNumber         String    @unique
+  projectId         String
+  title             String
+  reasonForChange   String
+  changeType        String    @default("DIMENSIONAL_CHANGE")
+  affectedItemCodes String[]  @default([])
+  status            String    @default("PENDING_APPROVAL")
+  freezeActionTaken Boolean   @default(false)
+  approvedById      String?   @db.Uuid
+  approvedByName    String    @default("")
+  approvedAt        DateTime?
+  approvalNotes     String    @default("")
+
+  createdById       String?   @db.Uuid
+  createdByName     String    @default("")
+  updatedById       String?   @db.Uuid
+  updatedByName     String    @default("")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId])
+  @@index([ecoNumber])
+  @@index([status])
+  @@map("automation_engineering_change_orders")
+}

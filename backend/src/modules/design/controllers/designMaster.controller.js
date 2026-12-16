@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/db.config.js';
 import { logAuditEvent } from '../../../services/audit.service.js';
 import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js';
+import { resolveRequestDiscipline, getDisciplineMeta } from '../utils/designDiscipline.js';
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -26,15 +27,14 @@ export const DEFAULT_DESIGN_PREFIX_POLICY = {
   ecrRequiredAfterLock: true
 };
 
-export const ensureDefaultDesignMasters = async (user = null) => {
+export const ensureDefaultDesignMasters = async (user = null, discipline = 'MECHANICAL') => {
   const actorName = getActorName(user);
-  let config = await prisma.designMasterConfig.findUnique({
-    where: { configKey: 'GLOBAL_DESIGN_MASTER_CONFIG' }
-  });
+  const configKey = getDisciplineMeta(discipline).configKey;
+  let config = await prisma.designMasterConfig.findUnique({ where: { configKey } });
   if (!config) {
     config = await prisma.designMasterConfig.create({
       data: {
-        configKey: 'GLOBAL_DESIGN_MASTER_CONFIG',
+        configKey,
         prefixLockPolicy: DEFAULT_DESIGN_PREFIX_POLICY,
         createdById: user?.id || null,
         createdByName: actorName,
@@ -57,7 +57,7 @@ const formatDesignItem = (it) => ({
 
 export const getDesignMasters = async (req, res, next) => {
   try {
-    const config = await ensureDefaultDesignMasters(req.user);
+    const config = await ensureDefaultDesignMasters(req.user, resolveRequestDiscipline(req));
     const { itemType, search } = req.query;
     const where = { isActive: true };
     if (itemType) {
@@ -1006,7 +1006,7 @@ export const deleteDesignItem = async (req, res, next) => {
 
 export const updateDesignMasterConfig = async (req, res, next) => {
   try {
-    const config = await ensureDefaultDesignMasters(req.user);
+    const config = await ensureDefaultDesignMasters(req.user, resolveRequestDiscipline(req));
     const actorName = getActorName(req.user);
     const nextPolicy = {
       ...DEFAULT_DESIGN_PREFIX_POLICY,

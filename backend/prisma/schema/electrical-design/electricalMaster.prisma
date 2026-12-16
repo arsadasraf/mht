@@ -1,0 +1,77 @@
+model ElectricalItemMaster {
+  id               String                       @id @default(uuid()) @db.Uuid
+  itemCode         String                       @unique
+  itemName         String
+  itemType         String                       @default("COMPONENT")
+  category         String                       @default("Electrical")
+  subAssemblyGroup String                       @default("")
+  makeOrBuy        String                       @default("BUY")
+  baseUom          String                       @default("Nos")
+  altUom           String                       @default("Nos")
+  conversionRatio  Float                        @default(1)
+  hsnCode          String                       @default("8479")
+  standardRateINR  Float                        @default(0)
+  drawingNumber    String                       @default("")
+  currentVersion   String                       @default("v1")
+  specifications   String                       @default("")
+  primaryPhotoUrl  String                       @default("")
+  primaryPdfUrl    String                       @default("")
+  primaryCadUrl    String                       @default("")
+  childItems       Json                         @default("[]")
+  isActive         Boolean                      @default(true)
+  fileVersions     ElectricalItemFileVersion[]
+
+  createdById      String?                      @db.Uuid
+  createdByName    String                       @default("")
+  updatedById      String?                      @db.Uuid
+  updatedByName    String                       @default("")
+  createdAt        DateTime                     @default(now())
+  updatedAt        DateTime                     @updatedAt
+
+  @@index([itemType])
+  @@index([itemCode])
+  @@index([isActive])
+  @@map("electrical_item_masters")
+}
+
+model ElectricalItemFileVersion {
+  id              String                @id @default(uuid()) @db.Uuid
+  designItemId    String                @db.Uuid
+  designItem      ElectricalItemMaster   @relation(fields: [designItemId], references: [id], onDelete: Cascade)
+  itemCode        String
+  versionNumber   Int                   @default(1)
+  versionCode     String                @default("v1")
+  fileCategory    String                @default("PDF_2D")
+  fileName        String
+  fileUrl         String                @default("")
+  s3Key           String                @default("")
+  mimeType        String                @default("application/pdf")
+  changeNotes     String                @default("")
+  isLatestVersion Boolean               @default(true)
+
+  createdById     String?               @db.Uuid
+  createdByName   String                @default("")
+  updatedById     String?               @db.Uuid
+  updatedByName   String                @default("")
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@index([designItemId])
+  @@index([itemCode])
+  @@map("electrical_item_file_versions")
+}
+
+model ElectricalMasterConfig {
+  id               String   @id @default(uuid()) @db.Uuid
+  configKey        String   @unique @default("GLOBAL_ELECTRICAL_MASTER_CONFIG")
+  prefixLockPolicy Json
+
+  createdById      String?  @db.Uuid
+  createdByName    String   @default("")
+  updatedById      String?  @db.Uuid
+  updatedByName    String   @default("")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("electrical_master_configs")
+}

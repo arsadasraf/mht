@@ -1,10 +1,11 @@
 import { apiSlice } from '../../../store/apiSlice';
+import { getActiveDesignApiBase } from '../context/DesignDisciplineContext';
 
 export const designDashboardApi = apiSlice.injectEndpoints({
   endpoints: (builder) => ({
     getEngineerPerformance: builder.query<any, { projectId?: string; engineerId?: string; month?: string } | void>({
       query: (params) => ({
-        url: '/design/dashboard/engineer-performance',
+        url: `/design/dashboard/engineer-performance`,
         params: params || {}
       }),
       providesTags: ['DesignDashboard', 'Milestone']
@@ -12,7 +13,7 @@ export const designDashboardApi = apiSlice.injectEndpoints({
 
     getActivityReports: builder.query<any, { projectId?: string } | void>({
       query: (params) => ({
-        url: '/design/dashboard/activity-reports',
+        url: `/design/dashboard/activity-reports`,
         params: params || {}
       }),
       providesTags: ['DesignDashboard', 'Drawing', 'Eco']
@@ -20,7 +21,7 @@ export const designDashboardApi = apiSlice.injectEndpoints({
 
     getDocumentControl: builder.query<any, { projectId?: string; category?: string; search?: string } | void>({
       query: (params) => ({
-        url: '/design/dashboard/document-control',
+        url: `/design/dashboard/document-control`,
         params: params || {}
       }),
       providesTags: ['DesignDashboard', 'Drawing']
@@ -36,7 +37,7 @@ export const designDashboardApi = apiSlice.injectEndpoints({
 
     createDrawingRevision: builder.mutation<any, any>({
       query: (body) => ({
-        url: '/design/dashboard/revisions',
+        url: `/design/dashboard/revisions`,
         method: 'POST',
         body
       }),

@@ -53,6 +53,8 @@ import {
   useDeleteSubStageMutation
 } from '../../project-setup/api/projectApi';
 import { useGetBomsQuery, useGetFgItemsQuery } from '../../design/api/designApi';
+import { useGetElectricalBomsQuery, useGetElectricalFgItemsQuery } from '../../electrical-design/api/designApi';
+import { useGetAutomationBomsQuery, useGetAutomationFgItemsQuery } from '../../automation-design/api/designApi';
 import {
   useGetVendorsQuery,
   useGetPriceAgreementsQuery,
@@ -89,6 +91,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const urlProjectId = searchParams?.get('projectId') || searchParams?.get('workOrder') || '';
+  const urlDisciplineRaw = String(searchParams?.get('discipline') || '').toUpperCase();
+  const urlDiscipline: 'ALL' | 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION' =
+    urlDisciplineRaw === 'MECHANICAL' || urlDisciplineRaw === 'ELECTRICAL' || urlDisciplineRaw === 'AUTOMATION'
+      ? urlDisciplineRaw
+      : 'ALL';
 
   const activeSubTab: 'work-orders' | 'material-planning' | 'kanban' =
     initialSubTab ||
@@ -139,6 +146,13 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   const [activeBomCategoryTab, setActiveBomCategoryTab] = useState<'ALL' | 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY'>('ALL');
   const [procurementMode, setProcurementMode] = useState<'ALL' | 'SEPARATE'>('ALL');
   const [selectedAssemblyScopeId, setSelectedAssemblyScopeId] = useState<string>('');
+  const [activeDisciplineFilter, setActiveDisciplineFilter] = useState<'ALL' | 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION'>(urlDiscipline);
+
+  useEffect(() => {
+    if (urlDisciplineRaw === 'MECHANICAL' || urlDisciplineRaw === 'ELECTRICAL' || urlDisciplineRaw === 'AUTOMATION' || urlDisciplineRaw === 'ALL') {
+      setActiveDisciplineFilter(urlDisciplineRaw as any);
+    }
+  }, [urlDisciplineRaw]);
   const [designDrawingViewMode, setDesignDrawingViewMode] = useState<'tree' | 'flat'>('tree');
   const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
   const [bomSearchTerm, setBomSearchTerm] = useState('');
@@ -149,6 +163,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   useEffect(() => {
     setProcurementMode('ALL');
     setSelectedAssemblyScopeId('');
+    setActiveDisciplineFilter('ALL');
     setSelectedItemKeys({});
   }, [selectedPlanningProjectId]);
 
@@ -184,6 +199,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         projectId,
         itemCode: buildScopedTrackingCode(baseCode),
         itemName: item.itemName || item.itemCode || '',
+        discipline: activeDisciplineFilter === 'ALL' ? 'MECHANICAL' : activeDisciplineFilter,
         notes: editingBomNoteValue.trim()
       }).unwrap();
       setToastMessage(res.message || 'All set! Note saved.');
@@ -208,6 +224,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         projectId,
         itemCode: buildScopedTrackingCode(baseCode),
         itemName: item.itemName || item.itemCode || '',
+        discipline: activeDisciplineFilter === 'ALL' ? 'MECHANICAL' : activeDisciplineFilter,
         manualStatus: nextStatus,
         autoRankAtOverride: item.autoRank ?? 0
       }).unwrap();
@@ -295,12 +312,16 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   });
   const { data: deptUsersData } = useGetDepartmentUsersQuery();
   const { data: bomsData } = useGetBomsQuery({});
+  const { data: electricalBomsData } = useGetElectricalBomsQuery({});
+  const { data: automationBomsData } = useGetAutomationBomsQuery({});
   const { data: vendorsData } = useGetVendorsQuery({ includeInactive: false });
   const { data: priceAgreementsData } = useGetPriceAgreementsQuery({});
   const { data: rfqsData } = useGetRfqsQuery({});
   const { data: purchaseOrdersData, refetch: refetchPurchaseOrders } = useGetPurchaseOrdersQuery({});
   const { data: grnRecordsData } = useGetGrnRecordsQuery({});
   const { data: fgItemsData } = useGetFgItemsQuery(undefined);
+  const { data: electricalFgItemsData } = useGetElectricalFgItemsQuery(undefined);
+  const { data: automationFgItemsData } = useGetAutomationFgItemsQuery(undefined);
 
   // Mutations
   const [addSubStage, { isLoading: isAddingSubStage }] = useAddSubStageToMilestoneMutation();
@@ -323,18 +344,40 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     [grnRecordsData]
   );
   const rmItems = useMemo<any[]>(() => [], []);
-  const fgItems = useMemo(() => fgItemsData?.items || [], [fgItemsData]);
+  const fgItems = useMemo(
+    () => [
+      ...(fgItemsData?.items || []),
+      ...(electricalFgItemsData?.items || []),
+      ...(automationFgItemsData?.items || [])
+    ],
+    [fgItemsData, electricalFgItemsData, automationFgItemsData]
+  );
 
-  // Map BOMs by uppercase projectId
-  const bomsMap = useMemo(() => {
+  // Map BOMs from all 3 independent design APIs (Mechanical, Electrical, Automation) by uppercase projectId
+  const { bomsMap, bomsByDisciplineMap } = useMemo(() => {
     const map = new Map<string, any>();
-    if (bomsData?.boms) {
-      for (const b of bomsData.boms) {
-        if (b.projectId) map.set(b.projectId.toUpperCase(), b);
+    const discMap = new Map<string, { MECHANICAL: any | null; ELECTRICAL: any | null; AUTOMATION: any | null }>();
+
+    const registerList = (list: any[] | undefined, disc: 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION') => {
+      if (!Array.isArray(list)) return;
+      for (const b of list) {
+        if (!b?.projectId) continue;
+        const key = String(b.projectId).toUpperCase();
+        const entry = discMap.get(key) || { MECHANICAL: null, ELECTRICAL: null, AUTOMATION: null };
+        entry[disc] = { ...b, discipline: disc };
+        discMap.set(key, entry);
+        if (disc === 'MECHANICAL' || !map.has(key)) {
+          map.set(key, { ...b, discipline: disc });
+        }
       }
-    }
-    return map;
-  }, [bomsData]);
+    };
+
+    registerList(bomsData?.boms, 'MECHANICAL');
+    registerList(electricalBomsData?.boms, 'ELECTRICAL');
+    registerList(automationBomsData?.boms, 'AUTOMATION');
+
+    return { bomsMap: map, bomsByDisciplineMap: discMap };
+  }, [bomsData, electricalBomsData, automationBomsData]);
 
   // Filter purchase-eligible team users
   const purchaseUsers = useMemo(() => {
@@ -383,15 +426,35 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         const progressPercent =
           totalSubStages > 0 ? Math.round((completedCount / totalSubStages) * 100) : 0;
 
-        // Join live BOM record
-        const rawBom = bomsMap.get(String(proj.projectId).toUpperCase());
-        const attachedDrawings = Array.isArray(rawBom?.attachedDrawings) ? rawBom.attachedDrawings : [];
-        const hasBom = Boolean(
-          rawBom &&
-            (attachedDrawings.length > 0 || rawBom.attachedAssemblyCode || (rawBom.items && rawBom.items.length > 0))
+        // Join live BOM records across all 3 design disciplines (Mechanical, Electrical, Automation)
+        const prjKeyUpper = String(proj.projectId || '').toUpperCase();
+        const woKeyUpper = String(proj.workOrderNumber || '').toUpperCase();
+        const liveDiscEntry = bomsByDisciplineMap.get(prjKeyUpper) || bomsByDisciplineMap.get(woKeyUpper) || null;
+        const bomsByDiscipline = {
+          MECHANICAL: liveDiscEntry?.MECHANICAL || proj.bomsByDiscipline?.MECHANICAL || null,
+          ELECTRICAL: liveDiscEntry?.ELECTRICAL || proj.bomsByDiscipline?.ELECTRICAL || null,
+          AUTOMATION: liveDiscEntry?.AUTOMATION || proj.bomsByDiscipline?.AUTOMATION || null
+        };
+        const allDisciplineBoms = [bomsByDiscipline.MECHANICAL, bomsByDiscipline.ELECTRICAL, bomsByDiscipline.AUTOMATION].filter(Boolean);
+        const rawBom = bomsByDiscipline.MECHANICAL || allDisciplineBoms[0] || bomsMap.get(prjKeyUpper) || null;
+        const totalDrawingsCount = allDisciplineBoms.reduce(
+          (sum: number, b: any) => sum + (Array.isArray(b?.attachedDrawings) ? b.attachedDrawings.length : 0),
+          0
         );
-        const approvalStatus = rawBom?.approvalStatus || (rawBom?.isFrozen ? 'LOCKED_FREEZE' : hasBom ? 'DRAFT' : 'NO_DRAWING');
-        const isBomLocked = Boolean(rawBom?.isFrozen || approvalStatus === 'LOCKED_FREEZE');
+        const hasBom = allDisciplineBoms.some((b: any) => {
+          const drgs = Array.isArray(b?.attachedDrawings) ? b.attachedDrawings : [];
+          return drgs.length > 0 || Boolean(b?.attachedAssemblyCode) || (Array.isArray(b?.items) && b.items.length > 0);
+        });
+        const isBomLocked = allDisciplineBoms.some(
+          (b: any) => Boolean(b?.isFrozen) || String(b?.approvalStatus || '').toUpperCase() === 'LOCKED_FREEZE'
+        );
+        const approvalStatus = isBomLocked
+          ? 'LOCKED_FREEZE'
+          : allDisciplineBoms.some((b: any) => String(b?.approvalStatus || '').toUpperCase() === 'PENDING_APPROVAL')
+          ? 'PENDING_APPROVAL'
+          : hasBom
+          ? 'DRAFT'
+          : 'NO_DRAWING';
 
         return {
           ...proj,
@@ -408,10 +471,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           totalSubStages,
           progressPercent,
           bom: rawBom,
+          bomsByDiscipline,
           hasBom,
           isBomLocked,
           drawingApprovalStatus: approvalStatus,
-          drawingsCount: attachedDrawings.length
+          drawingsCount: totalDrawingsCount
         };
       })
       .sort(
@@ -702,12 +766,20 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     return activePreviewProject;
   }, [activeSubTab, activePlanningProject, activePreviewProject]);
 
-  const isCurrentProjectBomLive = Boolean(
-    activeTargetProject?.isBomLocked ||
-    activeTargetProject?.drawingApprovalStatus === 'LOCKED_FREEZE' ||
-    activeTargetProject?.bom?.approvalStatus === 'LOCKED_FREEZE' ||
-    activeTargetProject?.bom?.isFrozen
-  );
+  const isCurrentProjectBomLive = useMemo(() => {
+    if (!activeTargetProject) return false;
+    const discMap = activeTargetProject.bomsByDiscipline || {};
+    if (activeDisciplineFilter !== 'ALL') {
+      const targetBom = discMap[activeDisciplineFilter];
+      return Boolean(targetBom && (targetBom.isFrozen || String(targetBom.approvalStatus || '').toUpperCase() === 'LOCKED_FREEZE'));
+    }
+    return Boolean(
+      activeTargetProject.isBomLocked ||
+        activeTargetProject.drawingApprovalStatus === 'LOCKED_FREEZE' ||
+        activeTargetProject.bom?.approvalStatus === 'LOCKED_FREEZE' ||
+        activeTargetProject.bom?.isFrozen
+    );
+  }, [activeTargetProject, activeDisciplineFilter]);
 
   const workOrderOptions = useMemo<SearchableSelectOption[]>(() => {
     return purchaseProjects.map((p: any) => {
@@ -820,7 +892,8 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     const poScopeByNumber = new Map<string, { scopeIds: string[] }>();
 
     const extractScopeKeys = (it: any): string[] => {
-      const keys = [it?.sourceAssemblyId, it?.sourceAssemblyCode]
+      const discTag = it?.sourceDiscipline ? `DISC_${String(it.sourceDiscipline).toUpperCase().trim()}` : '';
+      const keys = [it?.sourceAssemblyId, it?.sourceAssemblyCode, discTag]
         .map((v) => String(v || '').toUpperCase().trim())
         .filter(Boolean);
       return Array.from(new Set(keys));
@@ -974,7 +1047,37 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     }
 
     const machineQty = Number(activeTargetProject.quantity || 1);
-    const bom = activeTargetProject.bom;
+    const discMap = activeTargetProject.bomsByDiscipline || {};
+    const bom = (() => {
+      if (activeDisciplineFilter !== 'ALL') {
+        return discMap[activeDisciplineFilter] || null;
+      }
+      const allDiscBoms = [discMap.MECHANICAL, discMap.ELECTRICAL, discMap.AUTOMATION].filter(Boolean);
+      if (allDiscBoms.length === 0) return activeTargetProject.bom || null;
+      if (allDiscBoms.length === 1) return allDiscBoms[0];
+      const liveBoms = allDiscBoms.filter(
+        (b: any) => Boolean(b.isFrozen) || String(b.approvalStatus || '').toUpperCase() === 'LOCKED_FREEZE'
+      );
+      const activeBoms = liveBoms.length > 0 ? liveBoms : allDiscBoms;
+      const mergedTracking: Record<string, any> = {};
+      activeBoms.forEach((b: any) => {
+        if (b?.summary?.materialPlanningTracking && typeof b.summary.materialPlanningTracking === 'object') {
+          Object.assign(mergedTracking, b.summary.materialPlanningTracking);
+        }
+      });
+      return {
+        ...activeBoms[0],
+        isFrozen: liveBoms.length > 0,
+        approvalStatus: liveBoms.length > 0 ? 'LOCKED_FREEZE' : activeBoms[0].approvalStatus,
+        attachedDrawings: activeBoms.flatMap((b: any) => (Array.isArray(b.attachedDrawings) ? b.attachedDrawings : [])),
+        items: activeBoms.flatMap((b: any) => (Array.isArray(b.items) ? b.items : [])),
+        summary: {
+          ...(activeBoms[0].summary || {}),
+          frozenSnapshot: liveBoms.length > 0,
+          materialPlanningTracking: mergedTracking
+        }
+      };
+    })();
     const rawItems: any[] = Array.isArray(bom?.items) ? bom.items : [];
 
     const findRm = (codeOrName: string) => {
@@ -1445,7 +1548,18 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
 
     const scopedSourceLines = matchedScopeEntry ? [matchedScopeEntry.line] : allSourceLines;
     const activeScopeContext = matchedScopeEntry
-      ? { scopeIds: matchedScopeEntry.scopeIds, primaryScopeId: matchedScopeEntry.scopeId }
+      ? {
+          scopeIds: [
+            ...matchedScopeEntry.scopeIds,
+            ...(activeDisciplineFilter !== 'ALL' ? [`DISC_${activeDisciplineFilter}`] : [])
+          ],
+          primaryScopeId: matchedScopeEntry.scopeId
+        }
+      : activeDisciplineFilter !== 'ALL'
+      ? {
+          scopeIds: [`DISC_${activeDisciplineFilter}`],
+          primaryScopeId: ''
+        }
       : null;
 
     const tree = parseLines(
@@ -1593,7 +1707,8 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     priceAgreements,
     procurementStatusData,
     procurementMode,
-    selectedAssemblyScopeId
+    selectedAssemblyScopeId,
+    activeDisciplineFilter
   ]);
 
   // Current active classification tab dataset
@@ -2064,9 +2179,18 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
     if (selectedItemsList.length === 0) return;
     const scope = sourcingBomData.activeAssemblyScope;
     const woRef = activeTargetProject?.workOrderNumber || 'Work Order';
+    const discLabel =
+      activeDisciplineFilter === 'ELECTRICAL'
+        ? 'Electrical'
+        : activeDisciplineFilter === 'AUTOMATION'
+        ? 'Automation'
+        : activeDisciplineFilter === 'MECHANICAL'
+        ? 'Mechanical'
+        : '';
+    const scopeTag = [discLabel, scope?.itemCode].filter(Boolean).join(' / ');
     setRfqTitle(
-      scope
-        ? `Sourcing RFQ for ${woRef} [${scope.itemCode}] - ${selectedItemsList.length} Items`
+      scopeTag
+        ? `Sourcing RFQ [${scopeTag}] for ${woRef} - ${selectedItemsList.length} Items`
         : `Sourcing RFQ for ${woRef} - ${selectedItemsList.length} Items`
     );
 
@@ -2079,9 +2203,11 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       if (it.assignedVendorId) suggestedVendorIds.add(it.assignedVendorId);
     });
     setRfqSelectedVendors(Array.from(suggestedVendorIds));
-    setRfqNotes(
+    const noteParts = [
+      discLabel ? `Design Discipline: ${discLabel} Design` : '',
       scope ? `Assembly / Line Item: ${scope.itemCode}${scope.itemName && scope.itemName !== scope.itemCode ? ` — ${scope.itemName}` : ''}` : ''
-    );
+    ].filter(Boolean);
+    setRfqNotes(noteParts.join(' | '));
     setIsRfqModalOpen(true);
   };
 
@@ -2132,6 +2258,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
           make: it.make,
           category: it.category,
           procurementScope: scope ? 'SEPARATE' : 'ALL',
+          ...(activeDisciplineFilter !== 'ALL' ? { sourceDiscipline: activeDisciplineFilter } : {}),
           ...(scope
             ? {
                 sourceAssemblyId: scope.scopeId,
@@ -2157,11 +2284,19 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
   const proceedOpenPoModal = () => {
     const scope = sourcingBomData.activeAssemblyScope;
     const woRef = activeTargetProject?.workOrderNumber || activeTargetProject?.projectId || '';
-    setPoNotes(
-      scope
-        ? `Procurement for ${woRef} — Assembly: ${scope.itemCode}${scope.itemName && scope.itemName !== scope.itemCode ? ` (${scope.itemName})` : ''}`
-        : `Procurement for ${woRef}`
-    );
+    const discLabel =
+      activeDisciplineFilter === 'ELECTRICAL'
+        ? 'Electrical Design'
+        : activeDisciplineFilter === 'AUTOMATION'
+        ? 'Automation Design'
+        : activeDisciplineFilter === 'MECHANICAL'
+        ? 'Mechanical Design'
+        : '';
+    const suffixParts = [
+      discLabel ? `Discipline: ${discLabel}` : '',
+      scope ? `Assembly: ${scope.itemCode}${scope.itemName && scope.itemName !== scope.itemCode ? ` (${scope.itemName})` : ''}` : ''
+    ].filter(Boolean);
+    setPoNotes(suffixParts.length > 0 ? `Procurement for ${woRef} — ${suffixParts.join(' | ')}` : `Procurement for ${woRef}`);
     setUnassignedVendorOverrides({});
     setIsPoModalOpen(true);
   };
@@ -2612,6 +2747,99 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
       );
     }
 
+    const bomHasContent = (b: any) =>
+      Boolean(
+        b &&
+          ((Array.isArray(b.attachedDrawings) && b.attachedDrawings.length > 0) ||
+            Boolean(b.attachedAssemblyCode) ||
+            (Array.isArray(b.items) && b.items.length > 0))
+      );
+
+    const activeDisciplineLabel =
+      activeDisciplineFilter === 'MECHANICAL'
+        ? 'Mechanical Design'
+        : activeDisciplineFilter === 'ELECTRICAL'
+        ? 'Electrical Design'
+        : activeDisciplineFilter === 'AUTOMATION'
+        ? 'Automation Design'
+        : 'All Disciplines';
+
+    const activeDisciplineBom =
+      activeDisciplineFilter !== 'ALL'
+        ? p.bomsByDiscipline?.[activeDisciplineFilter] || null
+        : p.bom;
+
+    const hasActiveDisciplineBom =
+      activeDisciplineFilter !== 'ALL'
+        ? bomHasContent(p.bomsByDiscipline?.[activeDisciplineFilter])
+        : Boolean(p.hasBom);
+
+    const activeDrawingsCount =
+      activeDisciplineFilter !== 'ALL'
+        ? Array.isArray(activeDisciplineBom?.attachedDrawings)
+          ? activeDisciplineBom.attachedDrawings.length
+          : 0
+        : p.drawingsCount || 0;
+
+    const activeItemsCount =
+      activeDisciplineFilter !== 'ALL'
+        ? Array.isArray(activeDisciplineBom?.items)
+          ? activeDisciplineBom.items.length
+          : 0
+        : [p.bomsByDiscipline?.MECHANICAL, p.bomsByDiscipline?.ELECTRICAL, p.bomsByDiscipline?.AUTOMATION]
+            .filter(Boolean)
+            .reduce((sum: number, b: any) => sum + (Array.isArray(b?.items) ? b.items.length : 0), 0);
+
+    const activeDraftItems: any[] =
+      activeDisciplineFilter !== 'ALL'
+        ? Array.isArray(activeDisciplineBom?.items)
+          ? activeDisciplineBom.items
+          : []
+        : [p.bomsByDiscipline?.MECHANICAL, p.bomsByDiscipline?.ELECTRICAL, p.bomsByDiscipline?.AUTOMATION]
+            .filter(Boolean)
+            .flatMap((b: any) => (Array.isArray(b?.items) ? b.items : []));
+
+    const handleSelectDiscipline = (disc: 'ALL' | 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION') => {
+      setActiveDisciplineFilter(disc);
+      setProcurementMode('ALL');
+      setSelectedAssemblyScopeId('');
+      setSelectedItemKeys({});
+      setBomColumnFilters({});
+      router.replace(
+        `/purchase/projects/material-planning?projectId=${encodeURIComponent(p.projectId)}&discipline=${disc}`
+      );
+    };
+
+    const disciplineDropdownOptions = (() => {
+      const discs = [
+        { key: 'MECHANICAL' as const, label: 'Mechanical Design' },
+        { key: 'ELECTRICAL' as const, label: 'Electrical Design' },
+        { key: 'AUTOMATION' as const, label: 'Automation Design' }
+      ];
+      let totalItems = 0;
+      const mapped = discs.map((d) => {
+        const discBom = p.bomsByDiscipline?.[d.key];
+        const discLive = Boolean(
+          discBom && (discBom.isFrozen || String(discBom.approvalStatus || '').toUpperCase() === 'LOCKED_FREEZE')
+        );
+        const discPending = Boolean(
+          discBom && !discLive && String(discBom.approvalStatus || '').toUpperCase() === 'PENDING_APPROVAL'
+        );
+        const discDraft = Boolean(discBom && !discLive && !discPending);
+        const itemsCnt = Array.isArray(discBom?.items) ? discBom.items.length : 0;
+        totalItems += itemsCnt;
+        const statusText = discLive ? 'BOM Live' : discPending ? 'Pending' : discDraft ? 'Draft' : 'No BOM';
+        return {
+          value: d.key,
+          label: `${d.label} — ${statusText} (${itemsCnt} ${itemsCnt === 1 ? 'Item' : 'Items'})`
+        };
+      });
+      return [
+        { value: 'ALL', label: `All Disciplines (${totalItems} ${totalItems === 1 ? 'Item' : 'Items'})` },
+        ...mapped
+      ];
+    })();
+
     return (
       <div className="space-y-4">
         {/* Top Work Order Selector Bar & Summary Card */}
@@ -2628,8 +2856,8 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
               </Link>
               <span className="text-slate-300">|</span>
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-700">Select Work Order:</span>
-                <div className="w-72 sm:w-80">
+                <span className="text-xs font-bold text-slate-700">Work Order:</span>
+                <div className="w-64 sm:w-72">
                   <SearchableSelect
                     label="Work Order"
                     placeholder="Search Work Order..."
@@ -2639,6 +2867,22 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                       setSelectedPlanningProjectId(val);
                       router.push(`/purchase/projects/material-planning?projectId=${encodeURIComponent(val)}`);
                     }}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-700">Design Type:</span>
+                <div className="w-64 sm:w-72">
+                  <SearchableSelect
+                    label="Design Type"
+                    placeholder="Search design type..."
+                    value={activeDisciplineFilter}
+                    options={disciplineDropdownOptions}
+                    onChange={(val) =>
+                      handleSelectDiscipline(
+                        (val as 'ALL' | 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION') || 'ALL'
+                      )
+                    }
                   />
                 </div>
               </div>
@@ -2677,7 +2921,10 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                   isBomLocked={p.isBomLocked}
                   bomStatus={p.drawingApprovalStatus || p.bom?.approvalStatus}
                   attachedDrawingsCount={p.drawingsCount}
+                  bomsByDiscipline={p.bomsByDiscipline}
+                  showAllDisciplines
                   size="sm"
+                  onSelectDiscipline={(disc) => handleSelectDiscipline(disc)}
                 />
               </div>
             </div>
@@ -2713,7 +2960,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">BOM Drawings / Items</span>
               <span className="text-xs font-extrabold text-slate-900 font-mono block mt-1">
-                {p.drawingsCount || 0} Drawings • {p.bom?.items?.length || 0} Items
+                {activeDrawingsCount} Drawings • {activeItemsCount} Items
               </span>
             </div>
 
@@ -2729,12 +2976,18 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
         {/* SOURCING CONTENT */}
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
 <div className="space-y-4">
-                  {!p.hasBom ? (
+                  {!hasActiveDisciplineBom ? (
                     <div className="py-12 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50">
                       <FileCode2 size={32} className="mx-auto text-slate-300 mb-2" />
-                      <div className="text-xs font-bold text-slate-600">No BOM attached yet</div>
+                      <div className="text-xs font-bold text-slate-600">
+                        {activeDisciplineFilter === 'ALL'
+                          ? 'No BOM attached yet'
+                          : `No ${activeDisciplineLabel} BOM attached yet`}
+                      </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        Design engineers are currently working on drawings and BOM for this Work Order.
+                        {activeDisciplineFilter === 'ALL'
+                          ? 'Design teams have not attached drawings or BOM for this Work Order yet.'
+                          : `${activeDisciplineLabel} team has not attached a BOM for this Work Order yet.`}
                       </div>
                     </div>
                   ) : !isCurrentProjectBomLive ? (
@@ -2747,19 +3000,21 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                           </div>
                           <div>
                             <div className="text-xs font-extrabold text-amber-950">
-                              Engineering BOM in Draft / Review
+                              {activeDisciplineFilter === 'ALL'
+                                ? 'Engineering BOM in Draft / Review'
+                                : `${activeDisciplineLabel} BOM in Draft / Review`}
                             </div>
                             <div className="text-[11px] text-amber-700 mt-0.5">
-                              The interactive Sourcing Tree, Multiple Make filters, and direct RFQ/PO generation unlock automatically once Engineering marks the BOM as BOM Live (Locked &amp; Approved).
+                              Sourcing and direct RFQ/PO generation unlock once the BOM is marked BOM Live.
                             </div>
                           </div>
                         </div>
                         <span className="font-mono text-xs font-bold text-amber-800 bg-white px-2.5 py-1 rounded-lg border border-amber-200 shrink-0">
-                          {p.bom?.bomNumber || 'Draft BOM'}
+                          {activeDisciplineBom?.bomNumber || 'Draft BOM'}
                         </span>
                       </div>
 
-                      {Array.isArray(p.bom?.items) && p.bom.items.length > 0 ? (
+                      {activeDraftItems.length > 0 ? (
                         <div className="rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
                           <table className="w-full text-left text-xs">
                             <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
@@ -2773,7 +3028,7 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                              {p.bom.items.map((item: any, iIdx: number) => (
+                              {activeDraftItems.map((item: any, iIdx: number) => (
                                 <tr key={iIdx} className="hover:bg-slate-50/60">
                                   <td className="py-2.5 px-3 text-center font-mono text-slate-400">{iIdx + 1}</td>
                                   <td className="py-2.5 px-3">
@@ -4000,6 +4255,14 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                               bomStatus={p.drawingApprovalStatus || p.bom?.approvalStatus}
                               bomAttached={p.hasBom}
                               attachedDrawingsCount={p.drawingsCount}
+                              bomsByDiscipline={p.bomsByDiscipline}
+                              onSelectDiscipline={(disc) => {
+                                setSelectedPlanningProjectId(p.projectId);
+                                setActiveDisciplineFilter(disc);
+                                router.push(
+                                  `/purchase/projects/material-planning?projectId=${encodeURIComponent(p.projectId)}&discipline=${disc}`
+                                );
+                              }}
                               size="sm"
                             />
                           </div>
@@ -4506,6 +4769,8 @@ function PurchaseProjectsTabInner({ initialSubTab }: PurchaseProjectsTabProps) {
                       bomStatus={activePreviewProject.drawingApprovalStatus || activePreviewProject.bom?.approvalStatus}
                       bomAttached={activePreviewProject.hasBom}
                       attachedDrawingsCount={activePreviewProject.drawingsCount}
+                      bomsByDiscipline={activePreviewProject.bomsByDiscipline}
+                      showAllDisciplines
                       size="sm"
                     />
                   </div>

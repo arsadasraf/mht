@@ -277,6 +277,7 @@ export const purchaseApi = apiSlice.injectEndpoints({
         projectId: string;
         itemCode: string;
         itemName?: string;
+        discipline?: 'MECHANICAL' | 'ELECTRICAL' | 'AUTOMATION';
         manualStatus?: 'AUTO' | 'PENDING' | 'RFQ_RAISED' | 'PO_SENT' | 'COMPLETED';
         autoRankAtOverride?: number;
         notes?: string;
@@ -287,7 +288,7 @@ export const purchaseApi = apiSlice.injectEndpoints({
         method: 'PATCH',
         body
       }),
-      invalidatesTags: ['Bom']
+      invalidatesTags: ['Bom', 'ElectricalBom', 'AutomationBom']
     }),
     uploadDirectToS3: builder.mutation<
       { success: boolean; key: string; url?: string; permanentUrl?: string; s3Url?: string; message?: string },
