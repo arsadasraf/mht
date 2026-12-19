@@ -136,3 +136,64 @@ export function exportFgItemsExcel(items: any[]) {
     ]
   });
 }
+
+export function downloadBomImportTemplateExcel() {
+  const headers = [
+    'Part Number / Item Name *',
+    'Qty *',
+    'Revision',
+    'Classification',
+    'Description',
+    'Make / Brand',
+    'Category',
+    'Series',
+    'UOM',
+    'HSN Code'
+  ];
+
+  const sampleRows = [
+    headers,
+    [
+      'RRO420-01-02-00-01',
+      2,
+      'Rev 1.0',
+      'COMPONENT',
+      'Hardened precision flyer shaft for winding unit',
+      'In-House / Machine House',
+      'Machining Parts',
+      'A Series',
+      'Nos',
+      '8479'
+    ],
+    [
+      'SKF-6205-2RS',
+      4,
+      'Rev 1.0',
+      'COMPONENT',
+      'Deep Groove Ball Bearing 6205-2RS',
+      'SKF',
+      'Bought Out Parts',
+      'Common Components, Standard BO',
+      'Nos',
+      '8482'
+    ]
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(sampleRows);
+  ws['!cols'] = [
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 42 },
+    { wch: 24 },
+    { wch: 28 },
+    { wch: 26 },
+    { wch: 10 },
+    { wch: 12 }
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'BOM_Import_Template');
+  XLSX.writeFile(wb, 'MH_Mechanical_BOM_Import_Template.xlsx');
+}

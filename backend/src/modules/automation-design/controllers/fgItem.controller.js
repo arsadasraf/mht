@@ -1259,3 +1259,189 @@ export const bulkImportFgItems = async (req, res, next) => {
   }
 };
 
+/**
+ * POST /api/v1/automation-design/fg-items/resolve-or-create-bom-items
+ * Resolves Excel BOM rows against Automation Design Master; auto-creates missing components and returns ready-to-attach BOM lines.
+ */
+export const resolveOrCreateBomItems = async (req, res, next) => {
+  try {
+    const { items = [], parentName = '' } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No BOM rows were provided to import.'
+      });
+    }
+
+    const actorName = getActorName(req.user);
+    const cleanParentKey = String(parentName || '').trim().toLowerCase();
+    const skippedItems = [];
+    const consolidatedMap = new Map();
+
+    for (let i = 0; i < items.length; i++) {
+      const raw = items[i] || {};
+      const cleanName = String(raw.name || raw.itemName || raw.partNumber || '').trim();
+      const qtyNum = Number(raw.quantity ?? raw.qty);
+
+      if (!cleanName) {
+        skippedItems.push({ row: i + 1, name: '', reason: 'Part Number / Item Name is required.' });
+        continue;
+      }
+      if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+        skippedItems.push({ row: i + 1, name: cleanName, reason: 'Quantity must be greater than 0.' });
+        continue;
+      }
+      const key = cleanName.toLowerCase();
+      if (cleanParentKey && key === cleanParentKey) {
+        skippedItems.push({ row: i + 1, name: cleanName, reason: 'Cannot attach a component to itself.' });
+        continue;
+      }
+
+      if (consolidatedMap.has(key)) {
+        const prev = consolidatedMap.get(key);
+        prev.quantity = Math.round((prev.quantity + qtyNum) * 1000) / 1000;
+      } else {
+        const rawClass = String(raw.classification || 'COMPONENT').trim().toUpperCase().replace(/[-\s]+/g, '_');
+        const safeClass =
+          rawClass === 'ASSEMBLY' || rawClass === 'FG'
+            ? 'ASSEMBLY'
+            : rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUBASSEMBLY'
+            ? 'SUB_ASSEMBLY'
+            : 'COMPONENT';
+        consolidatedMap.set(key, {
+          name: cleanName,
+          quantity: Math.round(qtyNum * 1000) / 1000,
+          revision: String(raw.revision || '').trim(),
+          classification: safeClass,
+          description: String(raw.description || '').trim(),
+          make: String(raw.make || '').trim(),
+          categoryName: normalizeCategory(raw.categoryName || raw.category || ''),
+          series: normalizeSeries(raw.series || []),
+          uom: String(raw.uom || 'Nos').trim() || 'Nos',
+          hsnCode: String(raw.hsnCode || '8479').trim() || '8479'
+        });
+      }
+    }
+
+    const consolidatedRows = Array.from(consolidatedMap.values());
+    if (consolidatedRows.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No valid BOM rows found to attach.',
+        skippedItems
+      });
+    }
+
+    const existingRecords = await prisma.automationFgItemMaster.findMany({
+      orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }]
+    });
+
+    const byNameMap = new Map();
+    for (const rec of existingRecords) {
+      const k = String(rec.name || '').trim().toLowerCase();
+      if (!byNameMap.has(k)) byNameMap.set(k, []);
+      byNameMap.get(k).push(rec);
+    }
+
+    const resolvedItems = [];
+    let matchedCount = 0;
+    let createdCount = 0;
+
+    for (const row of consolidatedRows) {
+      const key = row.name.toLowerCase();
+      const candidates = byNameMap.get(key) || [];
+      let matched = null;
+
+      if (candidates.length > 0) {
+        if (row.revision) {
+          matched =
+            candidates.find((c) => String(c.revision || '').trim().toLowerCase() === row.revision.toLowerCase()) ||
+            candidates[0];
+        } else {
+          matched = candidates.find((c) => c.isActive) || candidates[0];
+        }
+      }
+
+      if (matched) {
+        matchedCount++;
+        resolvedItems.push({
+          status: 'MATCHED',
+          itemType: 'FG',
+          itemId: matched.id,
+          itemName: matched.name,
+          quantity: row.quantity,
+          uom: matched.uom || row.uom || 'Nos',
+          description: matched.description || row.description || '',
+          revision: matched.revision || 'Rev 1.0',
+          classification: matched.classification || 'COMPONENT'
+        });
+      } else {
+        const created = await prisma.automationFgItemMaster.create({
+          data: {
+            name: row.name,
+            classification: row.classification,
+            categoryCode: row.categoryName,
+            categoryName: row.categoryName,
+            series: row.series,
+            revision: row.revision || 'Rev 1.0',
+            description: row.description,
+            make: row.make,
+            uom: row.uom,
+            hsnCode: row.hsnCode,
+            photos: [],
+            bomItems: [],
+            isActive: true,
+            createdById: req.user?.id || null,
+            createdByName: actorName,
+            updatedById: req.user?.id || null,
+            updatedByName: actorName
+          }
+        });
+        createdCount++;
+        byNameMap.set(key, [created]);
+        resolvedItems.push({
+          status: 'CREATED',
+          itemType: 'FG',
+          itemId: created.id,
+          itemName: created.name,
+          quantity: row.quantity,
+          uom: created.uom || 'Nos',
+          description: created.description || '',
+          revision: created.revision || 'Rev 1.0',
+          classification: created.classification || 'COMPONENT'
+        });
+      }
+    }
+
+    if (createdCount > 0) {
+      await logAuditEvent({
+        userId: req.user?.id,
+        userName: actorName,
+        action: 'FG_BOM_EXCEL_IMPORT_AUTO_CREATED',
+        entityType: 'AUTOMATION_FG_ITEM_MASTER',
+        details: {
+          parentName: parentName || '',
+          matchedCount,
+          createdCount,
+          skippedCount: skippedItems.length
+        }
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message:
+        createdCount > 0
+          ? `All set! Created ${createdCount} new automation component(s) and prepared ${resolvedItems.length} BOM item(s).`
+          : `All set! Matched ${matchedCount} existing automation component(s) for BOM attachment.`,
+      resolvedItems,
+      matchedCount,
+      createdCount,
+      skippedCount: skippedItems.length,
+      skippedItems
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+

@@ -392,6 +392,35 @@ export const designApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['DesignMaster']
     }),
+    resolveOrCreateBomItems: builder.mutation<
+      {
+        success: boolean;
+        message: string;
+        resolvedItems: Array<{
+          status: 'MATCHED' | 'CREATED';
+          itemType: 'FG';
+          itemId: string;
+          itemName: string;
+          quantity: number;
+          uom: string;
+          description: string;
+          revision: string;
+          classification: string;
+        }>;
+        matchedCount: number;
+        createdCount: number;
+        skippedCount: number;
+        skippedItems: Array<{ row: number; name: string; reason: string }>;
+      },
+      { parentName?: string; items: any[] }
+    >({
+      query: (body) => ({
+        url: `/design/masters/fg/resolve-or-create-bom-items`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['DesignMaster']
+    }),
     uploadDirectToS3: builder.mutation<
       { success: boolean; key: string; url?: string; message?: string },
       { key: string; contentType?: string; base64Data: string; fileData?: string }
@@ -460,5 +489,6 @@ export const {
   useGetFgWhereUsedQuery,
   useLazyGetFgWhereUsedQuery,
   useBulkImportFgItemsMutation,
+  useResolveOrCreateBomItemsMutation,
   useUploadDirectToS3Mutation
 } = designApi;

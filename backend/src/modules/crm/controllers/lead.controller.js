@@ -5,6 +5,11 @@ import { generateUniqueSequenceCode } from '../../../utils/sequenceGenerator.js'
 import { generateLeadsExportWorkbook } from '../utils/leadExcel.service.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_LEAD_ZONES = ['NORTH', 'EAST', 'WEST', 'SOUTH'];
+const normalizeLeadZone = (val) => {
+  const clean = String(val || '').trim().toUpperCase();
+  return VALID_LEAD_ZONES.includes(clean) ? clean : '';
+};
 
 const getActorName = (user) => {
   if (!user) return 'System';
@@ -136,13 +141,17 @@ async function generateNextLeadNumber(user) {
  */
 export const getLeads = async (req, res, next) => {
   try {
-    const { stage, status, priority, source, machineModel, search, page = 1, limit = 100 } = req.query;
+    const { stage, status, priority, source, zone, machineModel, search, page = 1, limit = 100 } = req.query;
     const where = {};
 
     if (stage && stage !== 'ALL') where.stage = stage;
     if (status && status !== 'ALL') where.status = status;
     if (priority && priority !== 'ALL') where.priority = priority;
     if (source && source !== 'ALL') where.source = source;
+    if (zone && zone !== 'ALL') {
+      const normalizedZone = normalizeLeadZone(zone);
+      if (normalizedZone) where.zone = normalizedZone;
+    }
     if (machineModel && machineModel !== 'ALL') where.machineModel = { contains: machineModel, mode: 'insensitive' };
 
     if (search && search.trim()) {
@@ -153,6 +162,7 @@ export const getLeads = async (req, res, next) => {
         { companyName: { contains: s, mode: 'insensitive' } },
         { contactPhone: { contains: s, mode: 'insensitive' } },
         { contactEmail: { contains: s, mode: 'insensitive' } },
+        { zone: { contains: s, mode: 'insensitive' } },
         { queryId: { contains: s, mode: 'insensitive' } },
         { machineRequirement: { contains: s, mode: 'insensitive' } }
       ];
@@ -190,7 +200,7 @@ export const getLeads = async (req, res, next) => {
  */
 export const getCrmOverview = async (req, res, next) => {
   try {
-    const { dateScope, fromDate, toDate, assignedTo, source } = req.query;
+    const { dateScope, fromDate, toDate, assignedTo, source, zone } = req.query;
     const leadWhere = {};
     const quoteWhere = { isLatestRevision: true };
 
@@ -206,6 +216,14 @@ export const getCrmOverview = async (req, res, next) => {
 
     if (source && source !== 'ALL') {
       leadWhere.source = source;
+    }
+
+    if (zone && zone !== 'ALL') {
+      const normalizedZone = normalizeLeadZone(zone);
+      if (normalizedZone) {
+        leadWhere.zone = normalizedZone;
+        quoteWhere.lead = { zone: normalizedZone };
+      }
     }
 
     const now = new Date();
@@ -273,6 +291,7 @@ export const getCrmOverview = async (req, res, next) => {
     };
 
     const sourceDistribution = {};
+    const zoneDistribution = { NORTH: 0, EAST: 0, WEST: 0, SOUTH: 0 };
     const lossReasons = {};
     const machinePopularity = {};
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -309,6 +328,11 @@ export const getCrmOverview = async (req, res, next) => {
       const src = ld.source || 'DIRECT_SALES';
       sourceDistribution[src] = (sourceDistribution[src] || 0) + 1;
       if (src === 'INDIAMART') indiaMartCount++;
+
+      const zn = normalizeLeadZone(ld.zone);
+      if (zn && zoneDistribution[zn] !== undefined) {
+        zoneDistribution[zn] += 1;
+      }
 
       // Dynamic machine popularity from actual lead products or machineModel (zero hardcoded fallback)
       const leadProducts = Array.isArray(ld.products) ? ld.products : [];
@@ -366,6 +390,7 @@ export const getCrmOverview = async (req, res, next) => {
       },
       stageDistribution,
       sourceDistribution,
+      zoneDistribution,
       lossReasons,
       machinePopularity,
       stalledAlerts: stalledAlerts.slice(0, 10)
@@ -408,6 +433,14 @@ export const createLead = async (req, res, next) => {
         ? products.map((p) => p.modelCode || p.modelName).join(', ')
         : body.machineModel || 'MHT-2100';
 
+    const normalizedZone = normalizeLeadZone(body.zone);
+    if (!normalizedZone) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a Zone (North, East, West, or South).'
+      });
+    }
+
     const initialStage = body.stage || 'NEW';
     const initialNote = (body.notes || '').trim();
 
@@ -423,6 +456,7 @@ export const createLead = async (req, res, next) => {
         city: (body.city || 'Bengaluru').trim(),
         state: (body.state || 'Karnataka').trim(),
         country: (body.country || 'India').trim(),
+        zone: normalizedZone,
         gstin: (body.gstin || '').trim().toUpperCase(),
         machineModel: primaryMachineModel,
         machineRequirement: (body.machineRequirement || primaryMachineModel).trim(),
@@ -608,6 +642,18 @@ export const updateLead = async (req, res, next) => {
       ? body.priority
       : existing.priority;
 
+    let resolvedZone = existing.zone || '';
+    if (body.zone !== undefined) {
+      const nz = normalizeLeadZone(body.zone);
+      if (!nz) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please select a valid Zone (North, East, West, or South).'
+        });
+      }
+      resolvedZone = nz;
+    }
+
     const updated = await prisma.lead.update({
       where: { id },
       data: {
@@ -628,6 +674,7 @@ export const updateLead = async (req, res, next) => {
         city: body.city ?? existing.city,
         state: body.state ?? existing.state,
         country: body.country ?? existing.country,
+        zone: resolvedZone,
         gstin: body.gstin !== undefined ? body.gstin.trim().toUpperCase() : existing.gstin,
         source: body.source ?? existing.source,
         machineModel: derivedPrimaryModel,
@@ -905,6 +952,7 @@ export const bulkImportLeads = async (req, res, next) => {
 
       const city = String(row['City'] || row.city || 'Bengaluru').trim();
       const country = String(row['Country'] || row.country || 'India').trim();
+      const zone = normalizeLeadZone(row['Zone *'] || row['Zone'] || row.zone || '');
       const source = String(row['Source'] || row.source || defaultSource).trim();
       const estValue = Number(row['Estimated Value (₹)'] || row['Estimated Value'] || row.estimatedValue || 250000);
 
@@ -971,6 +1019,7 @@ export const bulkImportLeads = async (req, res, next) => {
           contactEmail: contactEmail || '',
           city,
           country,
+          zone,
           machineModel: row.machineModel || 'MHT-2100',
           machineRequirement,
           estimatedValue: {

@@ -918,7 +918,11 @@ export default function DesignMastersTab({
   }, []);
 
   const handleBulkApplyBomItems = useCallback(
-    (newItems: BomLineItem[], increments: Array<{ index: number; addQty: number }>) => {
+    (
+      newItems: BomLineItem[],
+      increments: Array<{ index: number; addQty: number }>,
+      replacements: Array<{ index: number; newQty: number }> = []
+    ) => {
       setFgForm((prev) => {
         const nextBom = prev.bomItems.map((row) => ({ ...row }));
         increments.forEach(({ index, addQty }) => {
@@ -926,6 +930,14 @@ export default function DesignMastersTab({
             nextBom[index] = {
               ...nextBom[index],
               quantity: Math.round((Number(nextBom[index].quantity || 0) + addQty) * 1000) / 1000
+            };
+          }
+        });
+        replacements.forEach(({ index, newQty }) => {
+          if (nextBom[index]) {
+            nextBom[index] = {
+              ...nextBom[index],
+              quantity: Math.round(Number(newQty) * 1000) / 1000
             };
           }
         });

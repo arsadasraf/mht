@@ -136,3 +136,64 @@ export function exportFgItemsExcel(items: any[]) {
     ]
   });
 }
+
+export function downloadBomImportTemplateExcel() {
+  const headers = [
+    'Part Number / Item Name *',
+    'Qty *',
+    'Revision',
+    'Classification',
+    'Description',
+    'Make / Brand',
+    'Category',
+    'Series',
+    'UOM',
+    'HSN Code'
+  ];
+
+  const sampleRows = [
+    headers,
+    [
+      'ELC-MCB-3P-32A',
+      2,
+      'Rev 1.0',
+      'COMPONENT',
+      '3-Pole 32A Miniature Circuit Breaker C-Curve',
+      'Schneider Electric',
+      'Bought Out Parts',
+      'Common Components, Standard BO',
+      'Nos',
+      '8536'
+    ],
+    [
+      'ELC-SMPS-24V-10A',
+      1,
+      'Rev 1.0',
+      'COMPONENT',
+      '24V DC 10A DIN Rail Power Supply',
+      'Mean Well',
+      'Bought Out Parts',
+      'Standard BO',
+      'Nos',
+      '8504'
+    ]
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(sampleRows);
+  ws['!cols'] = [
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 42 },
+    { wch: 24 },
+    { wch: 28 },
+    { wch: 26 },
+    { wch: 10 },
+    { wch: 12 }
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'BOM_Import_Template');
+  XLSX.writeFile(wb, 'MH_Electrical_BOM_Import_Template.xlsx');
+}

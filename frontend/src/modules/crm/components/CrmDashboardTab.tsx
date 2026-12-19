@@ -17,7 +17,8 @@ import {
   AlertTriangle,
   RotateCcw,
   Calendar,
-  ChevronRight
+  ChevronRight,
+  MapPin
 } from 'lucide-react';
 import { useGetCrmOverviewQuery } from '../api/crmApi';
 import SalesDashboardSubTab from './SalesDashboardSubTab';
@@ -70,6 +71,13 @@ const SOURCE_OPTIONS: SearchableSelectOption[] = [
   { value: 'WEBSITE', label: 'Website Portal' }
 ];
 
+const ZONE_OPTIONS: SearchableSelectOption[] = [
+  { value: 'NORTH', label: 'North' },
+  { value: 'EAST', label: 'East' },
+  { value: 'WEST', label: 'West' },
+  { value: 'SOUTH', label: 'South' }
+];
+
 export default function CrmDashboardTab({
   initialSubTab
 }: {
@@ -85,13 +93,15 @@ export default function CrmDashboardTab({
   const [toDate, setToDate] = useState('');
   const [assignedTo, setAssignedTo] = useState('ALL');
   const [source, setSource] = useState('ALL');
+  const [zone, setZone] = useState('ALL');
 
   const queryParams = {
     dateScope: dateScope !== 'custom' ? dateScope : undefined,
     fromDate: dateScope === 'custom' && fromDate ? fromDate : undefined,
     toDate: dateScope === 'custom' && toDate ? toDate : undefined,
     assignedTo: assignedTo !== 'ALL' ? assignedTo : undefined,
-    source: source !== 'ALL' ? source : undefined
+    source: source !== 'ALL' ? source : undefined,
+    zone: zone !== 'ALL' ? zone : undefined
   };
 
   const { data, isFetching, refetch } = useGetCrmOverviewQuery(queryParams, {
@@ -238,6 +248,19 @@ export default function CrmDashboardTab({
                   allOptionLabel="All Reps"
                   placeholder="Search rep..."
                   icon={User}
+                  align="right"
+                />
+              </div>
+
+              <div className="w-40 shrink-0">
+                <SearchableSelect
+                  label="Zone"
+                  value={zone}
+                  onChange={(val) => setZone(val || 'ALL')}
+                  options={ZONE_OPTIONS}
+                  allOptionLabel="All Zones"
+                  placeholder="Search zone..."
+                  icon={MapPin}
                   align="right"
                 />
               </div>

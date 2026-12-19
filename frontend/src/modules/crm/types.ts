@@ -16,6 +16,7 @@ export interface GetLeadsParams {
   search?: string;
   stage?: string;
   source?: string;
+  zone?: string;
   priority?: string;
   assignedTo?: string;
   fromDate?: string;

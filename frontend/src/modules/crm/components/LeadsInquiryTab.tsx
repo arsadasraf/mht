@@ -508,6 +508,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   const [leadColumnFilters, setLeadColumnFilters] = useState<{
     leadNumber: string[] | null;
     companyName: string[] | null;
+    zone: string[] | null;
     category: string[] | null;
     requirement: string[] | null;
     source: string[] | null;
@@ -515,6 +516,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
   }>({
     leadNumber: null,
     companyName: null,
+    zone: null,
     category: null,
     requirement: null,
     source: null,
@@ -568,6 +570,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     city: 'Bengaluru',
     state: 'Karnataka',
     country: 'India',
+    zone: '',
     gstin: '',
     source: 'DIRECT_SALES',
     priority: 'MEDIUM',
@@ -606,8 +609,27 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     return Array.from(map.entries()).map(([value, count]) => ({ value, count }));
   };
 
+  const formatLeadZone = (z?: string): string => {
+    const clean = String(z || '').trim().toUpperCase();
+    if (clean === 'NORTH') return 'North';
+    if (clean === 'EAST') return 'East';
+    if (clean === 'WEST') return 'West';
+    if (clean === 'SOUTH') return 'South';
+    return '—';
+  };
+
+  const getZoneBadgeClass = (z?: string): string => {
+    const clean = String(z || '').trim().toUpperCase();
+    if (clean === 'NORTH') return 'bg-sky-50 text-sky-700 border-sky-200';
+    if (clean === 'EAST') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    if (clean === 'WEST') return 'bg-amber-50 text-amber-700 border-amber-200';
+    if (clean === 'SOUTH') return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+    return 'bg-slate-50 text-slate-400 border-slate-200';
+  };
+
   const distinctLeadNumbers = useMemo(() => buildLeadDistinct(leads.map((l) => l.leadNumber || '—')), [leads]);
   const distinctLeadCompanies = useMemo(() => buildLeadDistinct(leads.map((l) => l.companyName || '—')), [leads]);
+  const distinctLeadZones = useMemo(() => buildLeadDistinct(leads.map((l) => formatLeadZone(l.zone))), [leads]);
   const distinctLeadCategories = useMemo(() => {
     const all: string[] = [];
     leads.forEach((l) => {
@@ -635,6 +657,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
       selectedSource ||
       leadColumnFilters.leadNumber ||
       leadColumnFilters.companyName ||
+      leadColumnFilters.zone ||
       leadColumnFilters.category ||
       leadColumnFilters.requirement ||
       leadColumnFilters.source ||
@@ -647,6 +670,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     setLeadColumnFilters({
       leadNumber: null,
       companyName: null,
+      zone: null,
       category: null,
       requirement: null,
       source: null,
@@ -663,6 +687,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         const reqSummary = getLeadRequirementSummary(ld);
         const stageTitle = KANBAN_STAGES.find((s) => s.id === ld.stage)?.title || ld.stage || 'New';
         const srcVal = ld.source || 'DIRECT_SALES';
+        const zoneLabel = formatLeadZone(ld.zone);
 
         if (searchTerm.trim()) {
           const q = searchTerm.toLowerCase();
@@ -670,12 +695,14 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
             ld.leadNumber?.toLowerCase().includes(q) ||
             ld.customerName?.toLowerCase().includes(q) ||
             ld.companyName?.toLowerCase().includes(q) ||
+            zoneLabel.toLowerCase().includes(q) ||
             reqSummary.toLowerCase().includes(q) ||
             catDisplay.some((c) => c.toLowerCase().includes(q));
           if (!match) return false;
         }
         if (leadColumnFilters.leadNumber && !leadColumnFilters.leadNumber.includes(ld.leadNumber || '—')) return false;
         if (leadColumnFilters.companyName && !leadColumnFilters.companyName.includes(ld.companyName || '—')) return false;
+        if (leadColumnFilters.zone && !leadColumnFilters.zone.includes(zoneLabel)) return false;
         if (leadColumnFilters.category && !catDisplay.some((c) => leadColumnFilters.category!.includes(c))) return false;
         if (leadColumnFilters.requirement && !leadColumnFilters.requirement.includes(reqSummary)) return false;
         if (leadColumnFilters.source && !leadColumnFilters.source.includes(srcVal)) return false;
@@ -691,6 +718,9 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
         } else if (leadSortField === 'companyName') {
           va = a.companyName || '';
           vb = b.companyName || '';
+        } else if (leadSortField === 'zone') {
+          va = formatLeadZone(a.zone);
+          vb = formatLeadZone(b.zone);
         } else if (leadSortField === 'category') {
           va = getLeadCategoryLabels(a)[0] || '';
           vb = getLeadCategoryLabels(b)[0] || '';
@@ -1007,6 +1037,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
       city: 'Bengaluru',
       state: 'Karnataka',
       country: 'India',
+      zone: '',
       gstin: '',
       source: 'DIRECT_SALES',
       priority: 'MEDIUM',
@@ -1063,6 +1094,7 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
       city: ld.city || 'Bengaluru',
       state: ld.state || 'Karnataka',
       country: ld.country || 'India',
+      zone: ld.zone || '',
       gstin: ld.gstin || '',
       source: ld.source || 'DIRECT_SALES',
       priority: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(ld.priority) ? ld.priority : 'MEDIUM',
@@ -1082,8 +1114,8 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
     e.preventDefault();
     setLeadFormSubmitted(true);
 
-    if (!newLead.customerName.trim() || !newLead.companyName.trim() || !newLead.contactPhone.trim()) {
-      showToast('Please fill in all required fields marked with *.', 'error');
+    if (!newLead.customerName.trim() || !newLead.companyName.trim() || !newLead.contactPhone.trim() || !newLead.zone) {
+      showToast('Please fill in all required fields marked with * (including Zone).', 'error');
       return;
     }
 
@@ -1869,6 +1901,21 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   </th>
                   <th className="py-3 px-4">
                     <ExcelColumnFilter
+                      title="Zone"
+                      columnKey="zone"
+                      distinctValues={distinctLeadZones}
+                      selectedValues={leadColumnFilters.zone}
+                      onFilterChange={(vals) => setLeadColumnFilters((p) => ({ ...p, zone: vals }))}
+                      currentSortField={leadSortField}
+                      currentSortDirection={leadSortDirection}
+                      onSortChange={(f, d) => {
+                        setLeadSortField(f);
+                        setLeadSortDirection(d);
+                      }}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ExcelColumnFilter
                       title="Category"
                       columnKey="category"
                       distinctValues={distinctLeadCategories}
@@ -1934,14 +1981,14 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
               <tbody className="divide-y divide-slate-100">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
                       <Loader2 size={20} className="animate-spin mx-auto mb-2 text-orange-500" />
                       <span>Loading inquiries...</span>
                     </td>
                   </tr>
                 ) : filteredLeads.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
                       No customer leads found matching criteria.
                     </td>
                   </tr>
@@ -2007,6 +2054,16 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                             <span>•</span>
                             <span>{ld.city || 'India'}</span>
                           </div>
+                        </td>
+                        {/* Zone Column */}
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold border ${getZoneBadgeClass(
+                              ld.zone
+                            )}`}
+                          >
+                            {formatLeadZone(ld.zone)}
+                          </span>
                         </td>
                         {/* Category Column */}
                         <td className="py-3 px-4">
@@ -2674,6 +2731,32 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                       </SmartSelect>
                     </div>
 
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Zone <span className="text-red-500 font-bold ml-0.5">*</span>
+                      </label>
+                      <SmartSelect
+                        value={newLead.zone}
+                        onChange={(e) => setNewLead({ ...newLead, zone: e.target.value })}
+                        className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all ${
+                          leadFormSubmitted && !newLead.zone
+                            ? 'border-red-400 bg-red-50/60 text-red-950'
+                            : !newLead.zone
+                            ? 'bg-white border-slate-200 border-l-2 border-l-red-400'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <option value="">Select Zone...</option>
+                        <option value="NORTH">North</option>
+                        <option value="EAST">East</option>
+                        <option value="WEST">West</option>
+                        <option value="SOUTH">South</option>
+                      </SmartSelect>
+                      {leadFormSubmitted && !newLead.zone && (
+                        <p className="text-[11px] text-red-600 font-semibold mt-1">Please select a Zone.</p>
+                      )}
+                    </div>
+
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-bold text-slate-700 mb-1.5">City, State &amp; Country</label>
                       <div className="grid grid-cols-3 gap-2">
@@ -3098,9 +3181,20 @@ export default function LeadsInquiryTab({ initialViewMode = 'table' }: LeadsInqu
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">Location</div>
-                  <div className="font-semibold text-slate-800 mt-0.5">
-                    {[previewLead.city, previewLead.state, previewLead.country].filter(Boolean).join(', ') || '—'}
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Location &amp; Zone</div>
+                  <div className="font-semibold text-slate-800 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    <span>
+                      {[previewLead.city, previewLead.state, previewLead.country].filter(Boolean).join(', ') || '—'}
+                    </span>
+                    {previewLead.zone && (
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold border ${getZoneBadgeClass(
+                          previewLead.zone
+                        )}`}
+                      >
+                        {formatLeadZone(previewLead.zone)} Zone
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div>

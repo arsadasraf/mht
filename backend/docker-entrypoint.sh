@@ -54,6 +54,15 @@ BEGIN
     CREATE INDEX IF NOT EXISTS "design_component_categories_discipline_idx"
       ON "design_component_categories" ("discipline");
   END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'crm_leads'
+  ) THEN
+    ALTER TABLE "crm_leads" ADD COLUMN IF NOT EXISTS "zone" TEXT NOT NULL DEFAULT '';
+    CREATE INDEX IF NOT EXISTS "crm_leads_zone_idx"
+      ON "crm_leads" ("zone");
+  END IF;
 END $$;
 SQL
 

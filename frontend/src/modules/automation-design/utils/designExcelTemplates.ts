@@ -136,3 +136,64 @@ export function exportFgItemsExcel(items: any[]) {
     ]
   });
 }
+
+export function downloadBomImportTemplateExcel() {
+  const headers = [
+    'Part Number / Item Name *',
+    'Qty *',
+    'Revision',
+    'Classification',
+    'Description',
+    'Make / Brand',
+    'Category',
+    'Series',
+    'UOM',
+    'HSN Code'
+  ];
+
+  const sampleRows = [
+    headers,
+    [
+      'AUT-PLC-CPU-1214C',
+      1,
+      'Rev 1.0',
+      'COMPONENT',
+      'Siemens S7-1200 CPU 1214C DC/DC/DC',
+      'Siemens',
+      'Bought Out Parts',
+      'Common Components, Standard BO',
+      'Nos',
+      '8537'
+    ],
+    [
+      'AUT-HMI-7INCH',
+      1,
+      'Rev 1.0',
+      'COMPONENT',
+      '7-inch Industrial Touchscreen HMI Panel',
+      'Siemens',
+      'Bought Out Parts',
+      'Standard BO',
+      'Nos',
+      '8537'
+    ]
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(sampleRows);
+  ws['!cols'] = [
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 42 },
+    { wch: 24 },
+    { wch: 28 },
+    { wch: 26 },
+    { wch: 10 },
+    { wch: 12 }
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'BOM_Import_Template');
+  XLSX.writeFile(wb, 'MH_Automation_BOM_Import_Template.xlsx');
+}

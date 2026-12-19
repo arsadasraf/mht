@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Plus,
   Search,
@@ -9,11 +10,17 @@ import {
   Layers,
   ChevronDown,
   Check,
-  ClipboardPaste,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  FileSpreadsheet,
+  Upload,
+  Download,
+  Loader2,
+  Sparkles
 } from 'lucide-react';
 import { smartMatch } from '../../../utils/smartSearch';
+import { downloadBomImportTemplateExcel } from '../utils/designExcelTemplates';
+import { useResolveOrCreateBomItemsMutation } from '../api/designApi';
 
 export interface BomLineItem {
   itemType: 'RM-BO' | 'FG';
@@ -277,47 +284,12 @@ interface FgBomEditorPanelProps {
   onUpdateBomItem: (index: number, updates: Partial<BomLineItem>) => void;
   onBulkApplyBomItems: (
     newItems: BomLineItem[],
-    increments: Array<{ index: number; addQty: number }>
+    increments: Array<{ index: number; addQty: number }>,
+    replacements?: Array<{ index: number; newQty: number }>
   ) => void;
 }
 
 const normalizeKey = (val: string) => val.trim().toLowerCase().replace(/\s+/g, ' ');
-
-const parseBulkPasteText = (raw: string): Array<{ rawToken: string; code: string; qty: number }> => {
-  const results: Array<{ rawToken: string; code: string; qty: number }> = [];
-  if (!raw.trim()) return results;
-
-  const lines = raw.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-
-    // Support Excel tab-separated: "PART-001\t2" or "PART-001\t2\tNos"
-    if (trimmed.includes('\t')) {
-      const cols = trimmed.split('\t').map((c) => c.trim());
-      const code = cols[0];
-      if (!code) continue;
-      const parsedQty = cols[1] && !Number.isNaN(Number(cols[1])) && Number(cols[1]) > 0 ? Number(cols[1]) : 1;
-      results.push({ rawToken: trimmed, code, qty: parsedQty });
-      continue;
-    }
-
-    // Support single line with comma-separated multiple codes OR "PART-001, 2"
-    const commaParts = trimmed.split(',').map((c) => c.trim()).filter(Boolean);
-    if (
-      commaParts.length === 2 &&
-      !Number.isNaN(Number(commaParts[1])) &&
-      Number(commaParts[1]) > 0
-    ) {
-      results.push({ rawToken: trimmed, code: commaParts[0], qty: Number(commaParts[1]) });
-    } else {
-      for (const part of commaParts) {
-        results.push({ rawToken: part, code: part, qty: 1 });
-      }
-    }
-  }
-  return results;
-};
 
 const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
   parentDrawingName,
@@ -331,9 +303,30 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
   onBulkApplyBomItems
 }: FgBomEditorPanelProps) {
   const [attachedSearch, setAttachedSearch] = useState('');
-  const [isBulkOpen, setIsBulkOpen] = useState(false);
-  const [bulkText, setBulkText] = useState('');
-  const [incrementDuplicates, setIncrementDuplicates] = useState(true);
+
+  // Excel BOM Import with Auto-Create Missing Components
+  const [resolveOrCreateBomItems, { isLoading: isImportingExcelBom }] = useResolveOrCreateBomItemsMutation();
+  const [isExcelOpen, setIsExcelOpen] = useState(false);
+  const [excelFileName, setExcelFileName] = useState('');
+  const [excelParseError, setExcelParseError] = useState('');
+  const [excelSuccessMsg, setExcelSuccessMsg] = useState('');
+  const [excelExistingMode, setExcelExistingMode] = useState<'REPLACE' | 'INCREMENT' | 'SKIP'>('REPLACE');
+  const [excelRawRows, setExcelRawRows] = useState<
+    Array<{
+      rowNum: number;
+      name: string;
+      quantity: number;
+      revision: string;
+      classification: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY';
+      description: string;
+      make: string;
+      categoryName: string;
+      series: string[];
+      uom: string;
+      hsnCode: string;
+    }>
+  >([]);
+  const excelInputRef = useRef<HTMLInputElement>(null);
 
   // Pre-index Design Drawings (Components, Sub-Assemblies & Assemblies) once
   const indexedFg = useMemo<CatalogOption[]>(() => {
@@ -411,84 +404,278 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
     };
   }, [bomItems]);
 
-  // Live Bulk Paste Matching Preview
-  const bulkMatchResult = useMemo(() => {
-    const parsed = parseBulkPasteText(bulkText);
-    const matched: Array<{
-      code: string;
-      qty: number;
-      option: CatalogOption;
-      existingIndex: number | null;
-    }> = [];
-    const notFound: Array<{ code: string; qty: number }> = [];
+  // Excel BOM File Upload & Parse
+  const handleExcelFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setExcelParseError('');
+    setExcelSuccessMsg('');
+    setExcelFileName(file.name);
 
-    // Aggregate duplicate pasted codes within the same paste batch
-    const batchMap = new Map<string, { code: string; qty: number; option: CatalogOption; existingIndex: number | null }>();
-
-    for (const row of parsed) {
-      const norm = normalizeKey(row.code);
-      if (!norm) continue;
-
-      let opt = exactLookupMap.get(norm) || null;
-      if (!opt) {
-        // Fallback: unambiguous substring match in Design & Drawing Components
-        const fgHits = indexedFg.filter((o) => o.name.toLowerCase().includes(norm));
-        if (fgHits.length === 1) {
-          opt = fgHits[0];
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const buffer = evt.target?.result;
+        const workbook = XLSX.read(buffer, { type: 'array' });
+        const sheetName = workbook.SheetNames[0];
+        if (!sheetName) {
+          setExcelParseError('No worksheet found in the uploaded Excel file.');
+          setExcelRawRows([]);
+          return;
         }
-      }
+        const sheet = workbook.Sheets[sheetName];
+        const jsonRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+        if (!jsonRows || jsonRows.length === 0) {
+          setExcelParseError('The uploaded Excel file has no data rows.');
+          setExcelRawRows([]);
+          return;
+        }
 
-      if (!opt) {
-        notFound.push({ code: row.code, qty: row.qty });
+        const getCol = (row: Record<string, any>, aliases: string[]): string => {
+          const keys = Object.keys(row);
+          for (const alias of aliases) {
+            const target = alias.toLowerCase().replace(/[^a-z0-9]/g, '');
+            const foundKey = keys.find((k) => k.toLowerCase().replace(/[^a-z0-9]/g, '') === target);
+            if (foundKey !== undefined && String(row[foundKey] ?? '').trim() !== '') {
+              return String(row[foundKey]).trim();
+            }
+          }
+          return '';
+        };
+
+        const parsed = jsonRows
+          .map((row, idx) => {
+            const name = getCol(row, [
+              'Part Number / Item Name *',
+              'Part Number / Item Name',
+              'Part Number',
+              'Item Name',
+              'Drawing Number',
+              'Name',
+              'Code'
+            ]);
+            const qtyStr = getCol(row, ['Qty *', 'Qty', 'Quantity', 'Required Qty', 'BOM Qty']);
+            const quantity = qtyStr === '' ? 1 : Number(qtyStr);
+            const revision = getCol(row, ['Revision', 'Rev']);
+            const rawClass = getCol(row, ['Classification', 'Classification *', 'Type', 'Item Type'])
+              .toUpperCase()
+              .replace(/[-\s]+/g, '_');
+            const classification: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY' =
+              rawClass === 'ASSEMBLY' || rawClass === 'FG'
+                ? 'ASSEMBLY'
+                : rawClass === 'SUB_ASSEMBLY' || rawClass === 'SUBASSEMBLY'
+                ? 'SUB_ASSEMBLY'
+                : 'COMPONENT';
+            const description = getCol(row, ['Description', 'Desc', 'Item Description']);
+            const make = getCol(row, ['Make / Brand', 'Make', 'Brand', 'Manufacturer']);
+            const categoryName = getCol(row, ['Category', 'Category *', 'Category Name']);
+            const seriesRaw = getCol(row, ['Series', 'Belongs To']);
+            const series = seriesRaw
+              ? seriesRaw
+                  .split(/[,;|]/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [];
+            const uom = getCol(row, ['UOM', 'Unit']) || 'Nos';
+            const hsnCode = getCol(row, ['HSN Code', 'HSN']) || '8479';
+
+            return {
+              rowNum: idx + 2,
+              name,
+              quantity,
+              revision,
+              classification,
+              description,
+              make,
+              categoryName,
+              series,
+              uom,
+              hsnCode
+            };
+          })
+          .filter((r) => r.name !== '' || !Number.isNaN(r.quantity));
+
+        if (parsed.length === 0) {
+          setExcelParseError('No valid rows detected. Please use the provided BOM Excel template.');
+          setExcelRawRows([]);
+          return;
+        }
+        setExcelRawRows(parsed);
+      } catch {
+        setExcelParseError('We could not read this Excel file. Please upload a valid .xlsx or .xls file.');
+        setExcelRawRows([]);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = '';
+  };
+
+  // Live Preview for Excel BOM Import (auto-sums duplicate Part Numbers inside the Excel sheet)
+  const excelPreview = useMemo(() => {
+    const parentNorm = normalizeKey(parentDrawingName || '');
+    const invalid: Array<{ rowNum: number; name: string; reason: string }> = [];
+    const consolidatedMap = new Map<
+      string,
+      {
+        name: string;
+        quantity: number;
+        revision: string;
+        classification: 'COMPONENT' | 'SUB_ASSEMBLY' | 'ASSEMBLY';
+        description: string;
+        make: string;
+        categoryName: string;
+        series: string[];
+        uom: string;
+        hsnCode: string;
+        mergedCount: number;
+      }
+    >();
+    let duplicateRowsSummed = 0;
+
+    for (const row of excelRawRows) {
+      if (!row.name) {
+        invalid.push({ rowNum: row.rowNum, name: '—', reason: 'Missing Part Number / Item Name' });
+        continue;
+      }
+      if (!Number.isFinite(row.quantity) || row.quantity <= 0) {
+        invalid.push({ rowNum: row.rowNum, name: row.name, reason: 'Quantity must be greater than 0' });
+        continue;
+      }
+      const norm = normalizeKey(row.name);
+      if (parentNorm && norm === parentNorm) {
+        invalid.push({ rowNum: row.rowNum, name: row.name, reason: 'Cannot attach a component to itself' });
         continue;
       }
 
-      const optKey = normalizeKey(opt.name);
-      const prev = batchMap.get(optKey);
-      if (prev) {
-        prev.qty += row.qty;
+      if (consolidatedMap.has(norm)) {
+        const prev = consolidatedMap.get(norm)!;
+        prev.quantity = Math.round((prev.quantity + row.quantity) * 1000) / 1000;
+        prev.mergedCount += 1;
+        duplicateRowsSummed += 1;
       } else {
-        const existingIdx = existingBomIndexMap.has(optKey) ? existingBomIndexMap.get(optKey)! : null;
-        batchMap.set(optKey, {
-          code: row.code,
-          qty: row.qty,
-          option: opt,
-          existingIndex: existingIdx
+        consolidatedMap.set(norm, {
+          ...row,
+          quantity: Math.round(row.quantity * 1000) / 1000,
+          mergedCount: 1
         });
       }
     }
 
-    batchMap.forEach((v) => matched.push(v));
+    const fgByNorm = new Map<string, CatalogOption>();
+    indexedFg.forEach((opt) => {
+      const k = normalizeKey(opt.name);
+      if (!fgByNorm.has(k)) fgByNorm.set(k, opt);
+    });
 
-    const newMatches = matched.filter((m) => m.existingIndex === null);
-    const existingMatches = matched.filter((m) => m.existingIndex !== null);
-    const actionableCount = newMatches.length + (incrementDuplicates ? existingMatches.length : 0);
+    const bomIndexByNorm = new Map<string, number>();
+    bomItems.forEach((b, idx) => {
+      const k = normalizeKey(b.itemName || '');
+      if (k && !bomIndexByNorm.has(k)) bomIndexByNorm.set(k, idx);
+    });
 
-    return { matched, newMatches, existingMatches, notFound, actionableCount };
-  }, [bulkText, exactLookupMap, indexedFg, existingBomIndexMap, incrementDuplicates]);
+    const rows = Array.from(consolidatedMap.entries()).map(([norm, item]) => {
+      const matchedOpt = fgByNorm.get(norm) || null;
+      const existingBomIndex = bomIndexByNorm.has(norm) ? bomIndexByNorm.get(norm)! : null;
+      const currentBomQty = existingBomIndex !== null ? Number(bomItems[existingBomIndex]?.quantity || 0) : 0;
+      return {
+        ...item,
+        existsInMaster: Boolean(matchedOpt),
+        matchedOption: matchedOpt,
+        existingBomIndex,
+        currentBomQty
+      };
+    });
 
-  const handleApplyBulkPaste = () => {
-    if (bulkMatchResult.actionableCount === 0) return;
+    const existingCount = rows.filter((r) => r.existsInMaster).length;
+    const newCreateCount = rows.filter((r) => !r.existsInMaster).length;
+    const alreadyInBomCount = rows.filter((r) => r.existingBomIndex !== null).length;
 
-    const newItems: BomLineItem[] = bulkMatchResult.newMatches.map((m) => ({
-      itemType: m.option.itemType,
-      itemId: m.option.id,
-      itemName: m.option.name,
-      quantity: m.qty,
-      uom: m.option.uom,
-      description: m.option.description
-    }));
+    return {
+      rows,
+      invalid,
+      duplicateRowsSummed,
+      existingCount,
+      newCreateCount,
+      alreadyInBomCount
+    };
+  }, [excelRawRows, indexedFg, bomItems, parentDrawingName]);
 
-    const increments = incrementDuplicates
-      ? bulkMatchResult.existingMatches.map((m) => ({
-          index: m.existingIndex!,
-          addQty: m.qty
+  const handleApplyExcelBom = async () => {
+    setExcelParseError('');
+    const actionableRows = excelPreview.rows.filter(
+      (r) => !(r.existingBomIndex !== null && excelExistingMode === 'SKIP')
+    );
+    if (actionableRows.length === 0) {
+      setExcelParseError('There are no rows to attach with the current selection.');
+      return;
+    }
+
+    try {
+      const res = await resolveOrCreateBomItems({
+        parentName: parentDrawingName,
+        items: actionableRows.map((r) => ({
+          name: r.name,
+          quantity: r.quantity,
+          revision: r.revision,
+          classification: r.classification,
+          description: r.description,
+          make: r.make,
+          categoryName: r.categoryName,
+          series: r.series,
+          uom: r.uom,
+          hsnCode: r.hsnCode
         }))
-      : [];
+      }).unwrap();
 
-    onBulkApplyBomItems(newItems, increments);
-    setBulkText('');
-    setIsBulkOpen(false);
+      const resolvedList = Array.isArray(res?.resolvedItems) ? res.resolvedItems : [];
+      const bomIndexByNorm = new Map<string, number>();
+      bomItems.forEach((b, idx) => {
+        const k = normalizeKey(b.itemName || '');
+        if (k && !bomIndexByNorm.has(k)) bomIndexByNorm.set(k, idx);
+      });
+
+      const newItems: BomLineItem[] = [];
+      const increments: Array<{ index: number; addQty: number }> = [];
+      const replacements: Array<{ index: number; newQty: number }> = [];
+
+      resolvedList.forEach((item: any) => {
+        const norm = normalizeKey(item.itemName || '');
+        if (bomIndexByNorm.has(norm)) {
+          const idx = bomIndexByNorm.get(norm)!;
+          if (excelExistingMode === 'REPLACE') {
+            replacements.push({ index: idx, newQty: Number(item.quantity) || 1 });
+          } else if (excelExistingMode === 'INCREMENT') {
+            increments.push({ index: idx, addQty: Number(item.quantity) || 1 });
+          }
+        } else {
+          newItems.push({
+            itemType: 'FG',
+            itemId: item.itemId,
+            itemName: item.itemName,
+            quantity: Number(item.quantity) || 1,
+            uom: item.uom || 'Nos',
+            description: item.description || ''
+          });
+        }
+      });
+
+      onBulkApplyBomItems(newItems, increments, replacements);
+
+      const createdCnt = Number(res?.createdCount || 0);
+      const totalApplied = newItems.length + increments.length + replacements.length;
+      setExcelSuccessMsg(
+        createdCnt > 0
+          ? `All set! Created ${createdCnt} new component${createdCnt === 1 ? '' : 's'} and attached ${totalApplied} BOM item${totalApplied === 1 ? '' : 's'}.`
+          : `All set! Attached ${totalApplied} BOM item${totalApplied === 1 ? '' : 's'} from Excel.`
+      );
+      setExcelRawRows([]);
+      setExcelFileName('');
+      setIsExcelOpen(false);
+    } catch (err: any) {
+      setExcelParseError(
+        err?.data?.message || 'We could not import the BOM Excel right now. Please check the file and try again.'
+      );
+    }
   };
 
   // Filtered view of attached BOM rows (preserving original index!)
@@ -522,18 +709,21 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={() => setIsBulkOpen((prev) => !prev)}
+            onClick={() => {
+              setIsExcelOpen((prev) => !prev);
+              setExcelParseError('');
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-              isBulkOpen
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-slate-50 hover:bg-orange-50 text-slate-700 hover:text-orange-700 border-slate-200 hover:border-orange-200'
+              isExcelOpen
+                ? 'bg-orange-500 text-white border-orange-500 shadow-xs shadow-orange-500/20'
+                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
             }`}
           >
-            <ClipboardPaste size={13} />
-            <span>Bulk Paste Parts</span>
+            <FileSpreadsheet size={13} />
+            <span>Import BOM Excel</span>
           </button>
 
           <button
@@ -547,125 +737,252 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
         </div>
       </div>
 
-      {/* Bulk Paste Multi-Part Quick Add Panel */}
-      {isBulkOpen && (
-        <div className="p-3.5 rounded-xl bg-orange-50/50 border border-orange-200 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-extrabold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-              <ClipboardPaste size={13} className="text-orange-600" />
-              <span>Paste Part Numbers (One per line, Comma, or Excel Columns)</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setBulkText('');
-                setIsBulkOpen(false);
-              }}
-              className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
-            >
-              <X size={14} />
-            </button>
+      {/* Excel Import Success Notice */}
+      {excelSuccessMsg && (
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+            <span>{excelSuccessMsg}</span>
           </div>
+          <button
+            type="button"
+            onClick={() => setExcelSuccessMsg('')}
+            className="text-emerald-500 hover:text-emerald-800 p-0.5 rounded cursor-pointer"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
-          <textarea
-            rows={4}
-            value={bulkText}
-            onChange={(e) => setBulkText(e.target.value)}
-            placeholder={`PART-1001\nPART-1002\t2\nPART-1003, 4`}
-            className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:border-orange-500 focus:outline-none resize-y"
-          />
-
+      {/* Excel BOM Import Panel (Template + Auto-Create Missing Components) */}
+      {isExcelOpen && (
+        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={incrementDuplicates}
-                onChange={(e) => setIncrementDuplicates(e.target.checked)}
-                className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
-              />
-              <span>Increment quantity if already in BOM</span>
-            </label>
+            <span className="text-[11px] font-extrabold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+              <FileSpreadsheet size={14} className="text-emerald-600" />
+              <span>Import BOM from Excel</span>
+            </span>
 
-            <div className="flex items-center gap-2">
-              {bulkText.trim() && (
-                <button
-                  type="button"
-                  onClick={() => setBulkText('')}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-200/70 cursor-pointer"
-                >
-                  Clear
-                </button>
-              )}
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                disabled={bulkMatchResult.actionableCount === 0}
-                onClick={handleApplyBulkPaste}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                onClick={() => downloadBomImportTemplateExcel()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-bold transition-all cursor-pointer shadow-2xs"
               >
-                <CheckCircle2 size={13} />
-                <span>Add {bulkMatchResult.actionableCount} Matched</span>
+                <Download size={12} className="text-orange-500" />
+                <span>Download Template (.xlsx)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => excelInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-bold shadow-xs shadow-orange-500/20 transition-all cursor-pointer"
+              >
+                <Upload size={12} />
+                <span>{excelFileName ? 'Replace Excel File' : 'Upload Excel (.xlsx)'}</span>
+              </button>
+
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleExcelFileUpload}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsExcelOpen(false);
+                  setExcelRawRows([]);
+                  setExcelFileName('');
+                  setExcelParseError('');
+                }}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
+              >
+                <X size={14} />
               </button>
             </div>
           </div>
 
-          {/* Live Match Preview */}
-          {bulkText.trim() && (
-            <div className="space-y-2 pt-2 border-t border-orange-200/70">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  New: {bulkMatchResult.newMatches.length}
-                </span>
-                {bulkMatchResult.existingMatches.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200">
-                    Already in BOM: {bulkMatchResult.existingMatches.length}{' '}
-                    ({incrementDuplicates ? 'will increment qty' : 'will skip'})
+          {excelParseError && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+              <AlertCircle size={14} className="shrink-0" />
+              <span>{excelParseError}</span>
+            </div>
+          )}
+
+          {excelRawRows.length > 0 && (
+            <div className="space-y-3">
+              {/* Summary & Already-in-BOM Mode Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-slate-200">
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-bold">
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono">
+                    {excelFileName}
                   </span>
-                )}
-                {bulkMatchResult.notFound.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200">
-                    Not Found: {bulkMatchResult.notFound.length}
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Existing: {excelPreview.existingCount}
                   </span>
+                  <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 inline-flex items-center gap-1">
+                    <Sparkles size={11} />
+                    <span>Auto-Create: {excelPreview.newCreateCount}</span>
+                  </span>
+                  {excelPreview.alreadyInBomCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
+                      Already in BOM: {excelPreview.alreadyInBomCount}
+                    </span>
+                  )}
+                  {excelPreview.duplicateRowsSummed > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200">
+                      {excelPreview.duplicateRowsSummed} duplicate row{excelPreview.duplicateRowsSummed === 1 ? '' : 's'} summed
+                    </span>
+                  )}
+                  {excelPreview.invalid.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200">
+                      Skipped: {excelPreview.invalid.length}
+                    </span>
+                  )}
+                </div>
+
+                {excelPreview.alreadyInBomCount > 0 && (
+                  <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
+                    <span className="px-1.5 text-slate-500">If in BOM:</span>
+                    {(
+                      [
+                        { id: 'REPLACE', label: 'Replace Qty' },
+                        { id: 'INCREMENT', label: 'Add Qty' },
+                        { id: 'SKIP', label: 'Skip' }
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setExcelExistingMode(m.id)}
+                        className={`px-2 py-1 rounded-md transition-all cursor-pointer ${
+                          excelExistingMode === m.id
+                            ? 'bg-orange-500 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
 
-              <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
-                {bulkMatchResult.matched.map((m) => (
-                  <div
-                    key={m.option.name}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase border shrink-0 ${getClassificationBadgeStyle(
-                          m.option.classification
-                        )}`}
-                      >
-                        {getClassificationShortLabel(m.option.classification)}
-                      </span>
-                      <span className="font-mono font-bold text-slate-900 truncate">{m.option.name}</span>
-                    </div>
-                    <span className="font-mono font-bold text-emerald-700 shrink-0">
-                      {m.existingIndex !== null
-                        ? incrementDuplicates
-                          ? `+${m.qty} ${m.option.uom}`
-                          : 'Skip'
-                        : `${m.qty} ${m.option.uom}`}
-                    </span>
-                  </div>
-                ))}
+              {/* Preview Table */}
+              <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="py-2 px-2.5">#</th>
+                      <th className="py-2 px-2.5">Part Number / Name</th>
+                      <th className="py-2 px-2.5 text-right">Qty</th>
+                      <th className="py-2 px-2.5">UOM</th>
+                      <th className="py-2 px-2.5">Type</th>
+                      <th className="py-2 px-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {excelPreview.rows.map((r, idx) => (
+                      <tr key={r.name} className="hover:bg-slate-50/70">
+                        <td className="py-1.5 px-2.5 font-mono text-slate-400">{idx + 1}</td>
+                        <td className="py-1.5 px-2.5 font-bold text-slate-900">
+                          <div>{r.name}</div>
+                          {r.description && (
+                            <div className="text-[10px] font-normal text-slate-500 truncate max-w-[240px]">
+                              {r.description}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-mono font-bold text-slate-900">
+                          {r.quantity}
+                          {r.existingBomIndex !== null && (
+                            <span className="block text-[9px] text-amber-600 font-normal">
+                              (curr: {r.currentBomQty})
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-slate-600">{r.matchedOption?.uom || r.uom}</td>
+                        <td className="py-1.5 px-2.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${getClassificationBadgeStyle(
+                              r.matchedOption?.classification || r.classification
+                            )}`}
+                          >
+                            {getClassificationShortLabel(r.matchedOption?.classification || r.classification)}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2.5">
+                          {r.existingBomIndex !== null ? (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                              {excelExistingMode === 'REPLACE'
+                                ? 'In BOM (Replace)'
+                                : excelExistingMode === 'INCREMENT'
+                                ? 'In BOM (+Add)'
+                                : 'In BOM (Skip)'}
+                            </span>
+                          ) : r.existsInMaster ? (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Existing — Attach
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                              New — Auto-Create
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {excelPreview.invalid.map((inv, idx) => (
+                      <tr key={`inv-${idx}`} className="bg-red-50/40">
+                        <td className="py-1.5 px-2.5 font-mono text-red-400">R{inv.rowNum}</td>
+                        <td className="py-1.5 px-2.5 font-bold text-red-800">{inv.name}</td>
+                        <td colSpan={4} className="py-1.5 px-2.5 text-red-600 font-semibold">
+                          Skipped: {inv.reason}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
-                {bulkMatchResult.notFound.map((nf, idx) => (
-                  <div
-                    key={`${nf.code}-${idx}`}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-red-50/70 border border-red-200 text-[11px]"
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0 text-red-700">
-                      <AlertCircle size={12} className="shrink-0" />
-                      <span className="font-mono font-bold truncate">{nf.code}</span>
-                    </div>
-                    <span className="text-[10px] font-bold text-red-600 shrink-0">Not in Master</span>
-                  </div>
-                ))}
+              {/* Action Footer */}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExcelRawRows([]);
+                    setExcelFileName('');
+                    setExcelParseError('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs font-bold cursor-pointer"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  disabled={isImportingExcelBom || excelPreview.rows.length === 0}
+                  onClick={handleApplyExcelBom}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white text-xs font-bold shadow-xs shadow-orange-500/20 transition-all cursor-pointer"
+                >
+                  {isImportingExcelBom ? (
+                    <>
+                      <Loader2 size={13} className="animate-spin" />
+                      <span>Processing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check size={13} />
+                      <span>
+                        {excelPreview.newCreateCount > 0
+                          ? `Create ${excelPreview.newCreateCount} Missing & Attach to BOM`
+                          : `Attach ${excelPreview.rows.length} Item${excelPreview.rows.length === 1 ? '' : 's'} to BOM`}
+                      </span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           )}
@@ -737,11 +1054,11 @@ const FgBomEditorPanel = React.memo(function FgBomEditorPanel({
               </button>
               <button
                 type="button"
-                onClick={() => setIsBulkOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer transition-all"
+                onClick={() => setIsExcelOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-bold cursor-pointer transition-all"
               >
-                <ClipboardPaste size={13} />
-                <span>Bulk Paste Parts</span>
+                <FileSpreadsheet size={13} />
+                <span>Import BOM Excel</span>
               </button>
             </div>
           </div>

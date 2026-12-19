@@ -177,6 +177,7 @@ export async function generateLeadsExportWorkbook({ leads = [], companyInfo = {}
     { header: 'City', width: 15 },
     { header: 'State', width: 15 },
     { header: 'Country', width: 14 },
+    { header: 'Zone', width: 12 },
     { header: 'Source', width: 16 },
     { header: 'Priority', width: 12 },
     { header: 'Stage', width: 18 },
@@ -256,6 +257,7 @@ export async function generateLeadsExportWorkbook({ leads = [], companyInfo = {}
       ld.city || '—',
       ld.state || '—',
       ld.country || '—',
+      ld.zone ? ld.zone.charAt(0) + ld.zone.slice(1).toLowerCase() : '—',
       ld.source || 'DIRECT_SALES',
       ld.priority || 'MEDIUM',
       String(ld.stage || 'NEW').replace(/_/g, ' '),
@@ -272,8 +274,8 @@ export async function generateLeadsExportWorkbook({ leads = [], companyInfo = {}
     ]);
     styleDataRow(row, summaryCols.length, idx % 2 === 1);
     row.getCell(1).alignment = { vertical: 'top', horizontal: 'center' };
-    row.getCell(16).alignment = { vertical: 'top', horizontal: 'right' };
     row.getCell(17).alignment = { vertical: 'top', horizontal: 'right' };
+    row.getCell(18).alignment = { vertical: 'top', horizontal: 'right' };
   });
 
   summarySheet.autoFilter = {

@@ -392,6 +392,35 @@ export const electricalDesignApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['ElectricalMaster']
     }),
+    electrical_resolveOrCreateBomItems: builder.mutation<
+      {
+        success: boolean;
+        message: string;
+        resolvedItems: Array<{
+          status: 'MATCHED' | 'CREATED';
+          itemType: 'FG';
+          itemId: string;
+          itemName: string;
+          quantity: number;
+          uom: string;
+          description: string;
+          revision: string;
+          classification: string;
+        }>;
+        matchedCount: number;
+        createdCount: number;
+        skippedCount: number;
+        skippedItems: Array<{ row: number; name: string; reason: string }>;
+      },
+      { parentName?: string; items: any[] }
+    >({
+      query: (body) => ({
+        url: `/electrical-design/masters/fg/resolve-or-create-bom-items`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['ElectricalMaster']
+    }),
     electrical_uploadDirectToS3: builder.mutation<
       { success: boolean; key: string; url?: string; message?: string },
       { key: string; contentType?: string; base64Data: string; fileData?: string }
@@ -458,6 +487,7 @@ export const useDeleteFgItemMutation = (electricalDesignApi as any).useElectrica
 export const useGetFgWhereUsedQuery = (electricalDesignApi as any).useElectrical_getFgWhereUsedQuery;
 export const useLazyGetFgWhereUsedQuery = (electricalDesignApi as any).useLazyElectrical_getFgWhereUsedQuery;
 export const useBulkImportFgItemsMutation = (electricalDesignApi as any).useElectrical_bulkImportFgItemsMutation;
+export const useResolveOrCreateBomItemsMutation = (electricalDesignApi as any).useElectrical_resolveOrCreateBomItemsMutation;
 export const useUploadDirectToS3Mutation = (electricalDesignApi as any).useElectrical_uploadDirectToS3Mutation;
 export const useApproveEcoMutation = (electricalDesignApi as any).useElectrical_approveEcoMutation;
 export const useGetElectricalBomsQuery = (electricalDesignApi as any).useElectrical_getBomsQuery;

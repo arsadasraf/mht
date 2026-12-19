@@ -392,6 +392,35 @@ export const automationDesignApi = apiSlice.injectEndpoints({
       }),
       invalidatesTags: ['AutomationMaster']
     }),
+    automation_resolveOrCreateBomItems: builder.mutation<
+      {
+        success: boolean;
+        message: string;
+        resolvedItems: Array<{
+          status: 'MATCHED' | 'CREATED';
+          itemType: 'FG';
+          itemId: string;
+          itemName: string;
+          quantity: number;
+          uom: string;
+          description: string;
+          revision: string;
+          classification: string;
+        }>;
+        matchedCount: number;
+        createdCount: number;
+        skippedCount: number;
+        skippedItems: Array<{ row: number; name: string; reason: string }>;
+      },
+      { parentName?: string; items: any[] }
+    >({
+      query: (body) => ({
+        url: `/automation-design/masters/fg/resolve-or-create-bom-items`,
+        method: 'POST',
+        body
+      }),
+      invalidatesTags: ['AutomationMaster']
+    }),
     automation_uploadDirectToS3: builder.mutation<
       { success: boolean; key: string; url?: string; message?: string },
       { key: string; contentType?: string; base64Data: string; fileData?: string }
@@ -458,6 +487,7 @@ export const useDeleteFgItemMutation = (automationDesignApi as any).useAutomatio
 export const useGetFgWhereUsedQuery = (automationDesignApi as any).useAutomation_getFgWhereUsedQuery;
 export const useLazyGetFgWhereUsedQuery = (automationDesignApi as any).useLazyAutomation_getFgWhereUsedQuery;
 export const useBulkImportFgItemsMutation = (automationDesignApi as any).useAutomation_bulkImportFgItemsMutation;
+export const useResolveOrCreateBomItemsMutation = (automationDesignApi as any).useAutomation_resolveOrCreateBomItemsMutation;
 export const useUploadDirectToS3Mutation = (automationDesignApi as any).useAutomation_uploadDirectToS3Mutation;
 export const useApproveEcoMutation = (automationDesignApi as any).useAutomation_approveEcoMutation;
 export const useGetAutomationBomsQuery = (automationDesignApi as any).useAutomation_getBomsQuery;

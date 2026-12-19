@@ -30,7 +30,7 @@ services:
     networks:
       - mht-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-mht_erp}"]
+      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-mht_erp}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -40,7 +40,7 @@ services:
   # 2. Machine House ERP Backend API (Fetches Image, Zero Local Build)
   # ----------------------------------------------------------------------------
   backend:
-    image: minsarsad/mht-backend:${IMAGE_TAG:-v1}
+    image: minsarsad/mht-backend:v13
     container_name: mht-backend
     restart: unless-stopped
     ports:
@@ -53,7 +53,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:5000/api/v1/health || exit 1"]
+      test: [ "CMD-SHELL", "wget -qO- http://localhost:5000/api/v1/health || exit 1" ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -65,7 +65,7 @@ services:
   # 3. Machine House ERP Frontend (Fetches Image, Zero Local Build)
   # ----------------------------------------------------------------------------
   frontend:
-    image: minsarsad/mht-frontend:${IMAGE_TAG:-v1}
+    image: minsarsad/mht-frontend:v13
     container_name: mht-frontend
     restart: unless-stopped
     ports:

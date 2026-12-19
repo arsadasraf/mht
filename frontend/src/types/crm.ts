@@ -65,6 +65,7 @@ export interface Lead {
   city?: string;
   state?: string;
   country?: string;
+  zone?: string;
   source: string;
   priority: LeadPriority;
   stage: LeadStage;
